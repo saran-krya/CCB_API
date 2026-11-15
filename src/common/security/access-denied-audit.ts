@@ -40,8 +40,10 @@ type RequestWithPrincipal = Request & { user?: AuthPrincipal };
  * blank. Auditing customer-portal refusals needs its own actor column/shape and is out of scope for this change.
  *
  * Request context kept: method, matched route PATTERN (never the raw URL — no id, email or query string) and the client
- * address Express already resolved honouring TRUST_PROXY (`req.ip`; see configure-http-security.ts). No request id exists
- * yet to propagate (planned: Phase 6, "structured logging and request IDs") — there is nothing to add until it does.
+ * address Express already resolved honouring TRUST_PROXY (`req.ip`; see configure-http-security.ts). The request id
+ * (Phase 6, "structured logging and request IDs") is NOT added explicitly here either — like ip/user-agent, it reaches
+ * this row for free purely because `SecurityEventService.record()` delegates to `AuditService.record()`, which now reads
+ * `RequestContextService.get()?.requestId` the same ambient way it reads ipAddress/userAgent (see request-context.ts).
  * Never the request body, headers or the guard's own message text: an investigator needs who/what/where, never a payload
  * that might itself carry something sensitive.
  *

@@ -62,6 +62,12 @@ export class HealthService implements BeforeApplicationShutdown {
   private shuttingDown = false;
   private cached: { at: number; report: ReadinessReport } | null = null;
   private migrations: { at: number; state: 'current' | 'pending' | 'unknown' } | null = null;
+  // Phase 6 ("database-down alerting"): probeDatabase/probeRedis used to fail completely silently — an
+  // outage only ever surfaced as a 503 body to whoever happened to be polling /health/ready. Tracking the
+  // PREVIOUS state lets a transition log loudly exactly once (an operator's log-based alert has something to
+  // fire on) without spamming one error line per HEALTH_CACHE_MS poll cycle for the whole outage.
+  private lastDatabaseState: DependencyState | null = null;
+  private lastRedisState: DependencyState | null = null;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -120,8 +126,12 @@ export class HealthService implements BeforeApplicationShutdown {
   private async probeDatabase(): Promise<DependencyState> {
     try {
       await withTimeout(this.dataSource.query('SELECT 1'), HEALTH_PROBE_TIMEOUT_MS);
+      this.logDependencyTransition('database', this.lastDatabaseState, 'up');
+      this.lastDatabaseState = 'up';
       return 'up';
-    } catch {
+    } catch (err) {
+      this.logDependencyTransition('database', this.lastDatabaseState, 'down', err);
+      this.lastDatabaseState = 'down';
       return 'down';
     }
   }
@@ -129,9 +139,27 @@ export class HealthService implements BeforeApplicationShutdown {
   private async probeRedis(): Promise<DependencyState> {
     try {
       await withTimeout(this.redis.ping(), HEALTH_PROBE_TIMEOUT_MS);
+      this.logDependencyTransition('redis', this.lastRedisState, 'up');
+      this.lastRedisState = 'up';
       return 'up';
-    } catch {
+    } catch (err) {
+      this.logDependencyTransition('redis', this.lastRedisState, 'down', err);
+      this.lastRedisState = 'down';
       return 'down';
+    }
+  }
+
+  /** Logs only on an actual UP<->DOWN transition (first probe ever counts as one) — a sustained outage logs
+   *  once when it starts, not once per HEALTH_CACHE_MS cache cycle for its whole duration. A down→up recovery
+   *  is logged too, at the same `error` level as the failure that preceded it, so a log-based alert's "did it
+   *  recover" signal is exactly as loud as the alert that fired. */
+  private logDependencyTransition(dependency: 'database' | 'redis', previous: DependencyState | null, current: DependencyState, err?: unknown): void {
+    if (previous === current) return;
+    if (current === 'down') {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.error(`[health] ${dependency} is DOWN — readiness will report 503 until this recovers. Reason: ${reason}`);
+    } else if (previous !== null) {
+      this.logger.error(`[health] ${dependency} has RECOVERED — was down, now answering probes again.`);
     }
   }
 

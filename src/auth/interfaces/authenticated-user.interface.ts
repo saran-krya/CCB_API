@@ -34,6 +34,10 @@ export interface AuthenticatedUser {
    *  user row on every request by JwtStrategy (never signed into a token), and enforced by
    *  PasswordChangeGuard. */
   mustChangePassword?: boolean;
+  /** Whether MFA is currently enabled on this account. Resolved live by JwtStrategy exactly like
+   *  mustChangePassword above (never signed into a token) — enforced by MfaEnforcementGuard when
+   *  MFA_ENFORCE_FOR_SUPER_ADMIN is on. */
+  mfaEnabled?: boolean;
   /** The session this token belongs to — see AuthenticatedCustomer.sid (identical for both session kinds). */
   sid?: string;
   type?: 'staff';

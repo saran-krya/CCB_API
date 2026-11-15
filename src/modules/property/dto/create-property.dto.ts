@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsEnum,
@@ -44,6 +44,17 @@ export class CreatePropertyDto {
   @IsEnum(PropertyStatus)
   @IsOptional()
   status?: PropertyStatus;
+
+  // Optional — unset means "this property isn't subdivided by Development/Phase", the default and
+  // only option before this field existed. When set, PropertyService validates it belongs to a
+  // Development under this SAME property's communityId. Pass `null` explicitly (as opposed to
+  // omitting the field) to clear a previously-assigned phase back to unset.
+  @ApiPropertyOptional({ example: 1, nullable: true, description: 'Optional Phase this property belongs to' })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  phaseId?: number | null;
 
   @ApiPropertyOptional({ example: 'Residential tower with 24 floors.' })
   @IsString()
@@ -105,7 +116,8 @@ export class CreatePropertyDto {
   contactPhone?: string;
 }
 
-export class UpdatePropertyDto extends PartialType(CreatePropertyDto) {}
+// Deliberately excludes `status` — see UpdateCommunityDto's identical comment (create-community.dto.ts).
+export class UpdatePropertyDto extends PartialType(OmitType(CreatePropertyDto, ['status'] as const)) {}
 
 export class UpdatePropertyStatusDto {
   @ApiProperty({ enum: PropertyStatus })
@@ -130,4 +142,11 @@ export class PropertyQueryDto extends BasePaginationDto {
   @IsEnum(PropertyStatus)
   @IsOptional()
   status?: PropertyStatus;
+
+  @ApiPropertyOptional({ example: 1 })
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  phaseId?: number;
 }

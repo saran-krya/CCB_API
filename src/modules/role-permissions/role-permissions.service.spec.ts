@@ -1,7 +1,7 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { RolePermissionsService } from './role-permissions.service';
 import { RolePermission } from './entities/role-permission.entity';
 import { Role } from '../role/entities/role.entity';
@@ -11,6 +11,9 @@ import { PModule } from '../pmodules/entities/pmodule.entity';
 import { Screen } from '../screens/entities/screen.entity';
 import { AuditService } from '../../audit/audit.service';
 import { IamService } from '../iam/iam.service';
+import { Policy } from '../iam/entities/policy.entity';
+import { PolicyStatement } from '../iam/entities/policy-statement.entity';
+import { RolePolicy } from '../iam/entities/role-policy.entity';
 
 // Isolated unit tests for RolePermissionsService.savePermissions/updateRolePermissions' new audit
 // trail (Phase 0 of the RBAC assessment — the real, confirmed gap: permission grants/revokes were
@@ -34,6 +37,14 @@ describe('RolePermissionsService audit trail', () => {
   let actionCatalog: { find: jest.Mock };
   let subModuleCatalog: { find: jest.Mock };
   let screenCatalog: { find: jest.Mock };
+  // The IAM-sync side of the save (syncManagedPolicyForRole) — the real grant behind the legacy tree write. By
+  // default no managed Policy exists yet for any role, and validateStatements resolves each {resourceCode,
+  // actionCodes} straight through (resourceId 1) — exactly matching resource-catalog.ts's own real mapping is
+  // covered separately in role-permissions-real-grants.spec.ts; this file only needs the flow to not blow up.
+  let policyRepo: { find: jest.Mock; create: jest.Mock; save: jest.Mock; delete: jest.Mock; softRemove: jest.Mock };
+  let statementRepo: { create: jest.Mock; save: jest.Mock; delete: jest.Mock };
+  let rolePolicyRepo: { find: jest.Mock; create: jest.Mock; save: jest.Mock; delete: jest.Mock };
+  let iamService: { validateStatements: jest.Mock };
 
   const ROLE = { id: 5, roleName: 'Finance Reviewer', roleDescription: 'x', userCategoryId: 1 } as Role;
 
@@ -63,10 +74,37 @@ describe('RolePermissionsService audit trail', () => {
       createQueryBuilder: jest.fn().mockReturnValue(queryBuilderStub),
     };
 
+    policyRepo = {
+      find: jest.fn().mockResolvedValue([]),
+      create: jest.fn((data) => data),
+      save: jest.fn().mockImplementation((data) => Promise.resolve({ id: data.id ?? 900, ...data })),
+      delete: jest.fn().mockResolvedValue(undefined),
+      softRemove: jest.fn().mockResolvedValue(undefined),
+    };
+    statementRepo = {
+      create: jest.fn((data) => data),
+      save: jest.fn().mockResolvedValue(undefined),
+      delete: jest.fn().mockResolvedValue(undefined),
+    };
+    rolePolicyRepo = {
+      find: jest.fn().mockResolvedValue([]), // no managed Policy attached yet, by default
+      create: jest.fn((data) => data),
+      save: jest.fn().mockResolvedValue(undefined),
+      delete: jest.fn().mockResolvedValue(undefined),
+    };
+    iamService = {
+      validateStatements: jest.fn().mockImplementation(async (statements: { resourceCode: string; actionCodes: string[] }[]) =>
+        statements.map((s) => ({ resourceId: 1, actions: s.actionCodes })),
+      ),
+    };
+
     manager = {
       getRepository: jest.fn((entity) => {
         if (entity === Role) return roleRepo;
         if (entity === RolePermission) return rolePermissionRepo;
+        if (entity === Policy) return policyRepo;
+        if (entity === PolicyStatement) return statementRepo;
+        if (entity === RolePolicy) return rolePolicyRepo;
         throw new Error(`Unexpected repository requested: ${entity}`);
       }),
     };
@@ -84,7 +122,7 @@ describe('RolePermissionsService audit trail', () => {
         { provide: getRepositoryToken(Screen), useValue: screenCatalog },
         { provide: DataSource, useValue: dataSource },
         { provide: AuditService, useValue: auditService },
-        { provide: IamService, useValue: {} },
+        { provide: IamService, useValue: iamService },
       ],
     }).compile();
 

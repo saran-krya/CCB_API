@@ -1,0 +1,43 @@
+name: CI
+
+# Phase 6 audit finding ("CI quality gates and proper lint/type-check/build validation"): until now, lint,
+# type-check, test and build were only ever run by hand. This gives every push/PR the same four checks this
+# project's own remediation sessions have been running manually throughout — nothing here is a new standard,
+# it is making the existing one enforced instead of optional.
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  quality-gates:
+    name: Lint, type-check, test, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        # Not `npm run lint` — that script runs eslint with --fix, which would silently rewrite files in CI
+        # instead of failing the check. CI must only report, never mutate.
+        run: npx eslint "{src,test}/**/*.ts"
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify build output
+        run: npm run build:check

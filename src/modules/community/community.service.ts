@@ -5,8 +5,19 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AuditService } from '../../audit/audit.service';
+import { Actor } from '../../common/security/actor';
 import { paginate } from '../../common/utils/pagination.util';
+import {
+  generateImportBatchId,
+  ImportColumn,
+  ImportFailedRecord,
+  ImportFailureReason,
+  ImportSummary,
+  parseImportWorkbook,
+} from '../../common/utils/bulk-import.util';
 import { Property } from '../property/entities/property.entity';
 import {
   CommunityQueryDto,
@@ -16,9 +27,29 @@ import {
 } from './dto/create-community.dto';
 import { CommunityDetailDto, CommunityListDto } from './dto/community-response.dto';
 import { Community, CommunityStatus } from './entities/community.entity';
+import { StatusSource } from '../../common/entities/status-source.enum';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
+
+/** The bulk-import template's column set — a flat, all-string shape (every cell comes back as a trimmed
+ *  string or null from `parseImportWorkbook`); coerced into `CreateCommunityDto`'s real types via
+ *  `plainToInstance` + `validate()` before ever reaching `create()`. */
+interface CommunityImportRow {
+  name: string;
+  code: string;
+  status: string;
+  description: string;
+  location: string;
+  address: string;
+  city: string;
+  state: string;
+  zipCode: string;
+  country: string;
+  contactPerson: string;
+  contactEmail: string;
+  contactPhone: string;
+}
 
 @Injectable()
 export class CommunityService {
@@ -56,9 +87,13 @@ export class CommunityService {
     };
   }
 
+  /** `actor`: optional — when given (Phase 2's sync orchestrator passes SYSTEM_ACTOR), every created row's
+   *  audit entry uses it instead of `actorId`. Every existing caller omits it and behaves byte-for-byte as
+   *  before. */
   async create(
     dto: CreateCommunityDto | CreateCommunityDto[],
     actorId?: number,
+    actor?: Actor,
   ) {
     const isBulk = Array.isArray(dto);
     const payload = isBulk ? dto : [dto];
@@ -94,7 +129,7 @@ export class CommunityService {
             action: AUDIT_ACTION.CREATE,
             newValue: { name: c.name, code: c.code, status: c.status },
             performedBy: actorId,
-          }),
+          }, undefined, actor),
         ),
       );
 
@@ -236,7 +271,10 @@ export class CommunityService {
     };
   }
 
-  async update(id: number, dto: UpdateCommunityDto, actorId?: number) {
+  /** `actor`: optional — when given (Phase 2's sync orchestrator passes SYSTEM_ACTOR), it is used for the
+   *  audit row's performedBy/actorType instead of `actorId`, so a sync-driven update is honestly
+   *  attributed. Every existing caller omits it and behaves byte-for-byte as before. */
+  async update(id: number, dto: UpdateCommunityDto, actorId?: number, actor?: Actor) {
     const community = await this.findOneEntity(id);
 
     if (dto.code && dto.code !== community.code) {
@@ -255,7 +293,7 @@ export class CommunityService {
       oldValue,
       newValue: { name: saved.name, code: saved.code, status: saved.status },
       performedBy: actorId,
-    });
+    }, undefined, actor);
 
     return saved;
   }
@@ -264,12 +302,13 @@ export class CommunityService {
     const community = await this.findOneEntity(id);
     const oldStatus = community.status;
     community.status = dto.status;
+    community.statusSource = StatusSource.MANUAL;
     const saved = await this.communities.save(community);
 
     await this.audit.record({
       moduleName: AUDIT_MODULE.COMMUNITIES,
       entityId: id,
-      action: AUDIT_ACTION.UPDATE,
+      action: dto.status === CommunityStatus.ACTIVE ? AUDIT_ACTION.ACTIVATE : AUDIT_ACTION.DEACTIVATE,
       oldValue: { status: oldStatus },
       newValue: { status: saved.status },
       performedBy: actorId,
@@ -297,5 +336,83 @@ export class CommunityService {
     const community = await this.communities.findOne({ where: { id } });
     if (!community) throw new NotFoundException(ERROR_MESSAGES.COMMUNITY_NOT_FOUND);
     return community;
+  }
+
+  /** Phase 4 ("Client Data Management") bulk import — see src/common/utils/bulk-import.util.ts's own doc
+   *  comment for why this is deliberately thin: `parseImportWorkbook` does only the mechanical xlsx
+   *  parsing, and every row's actual validation and creation goes through the EXISTING `create()` above
+   *  (the same method the single-record form uses) — reusing its duplicate-code check, business-code
+   *  generation, and audit logging, not re-deriving any of it. Each row is created and audited
+   *  independently: one bad row (a validation failure, a duplicate code) never blocks any other row,
+   *  mirroring the Meter importer's own partial-success philosophy (meter.service.ts). */
+  async importCommunities(fileBuffer: Buffer, fileName: string, mimeType: string | undefined, actorId?: number): Promise<ImportSummary> {
+    const batchId = generateImportBatchId('IMP-COM');
+    const columns: ImportColumn<CommunityImportRow>[] = [
+      { header: 'Name', field: 'name', required: true },
+      { header: 'Code', field: 'code', required: true },
+      { header: 'Status', field: 'status' },
+      { header: 'Description', field: 'description' },
+      { header: 'Location', field: 'location' },
+      { header: 'Address', field: 'address' },
+      { header: 'City', field: 'city' },
+      { header: 'State', field: 'state' },
+      { header: 'Zip Code', field: 'zipCode' },
+      { header: 'Country', field: 'country' },
+      { header: 'Contact Person', field: 'contactPerson' },
+      { header: 'Contact Email', field: 'contactEmail' },
+      { header: 'Contact Phone', field: 'contactPhone' },
+    ];
+    const rows = await parseImportWorkbook<CommunityImportRow>(fileBuffer, fileName, mimeType, columns);
+
+    const failedRecords: ImportFailedRecord[] = [];
+    const importedIds: number[] = [];
+
+    for (const row of rows) {
+      const dto = plainToInstance(CreateCommunityDto, {
+        name: row.values.name ?? undefined,
+        code: row.values.code ?? undefined,
+        status: row.values.status ?? undefined,
+        description: row.values.description ?? undefined,
+        location: row.values.location ?? undefined,
+        address: row.values.address ?? undefined,
+        city: row.values.city ?? undefined,
+        state: row.values.state ?? undefined,
+        zipCode: row.values.zipCode ?? undefined,
+        country: row.values.country ?? undefined,
+        contactPerson: row.values.contactPerson ?? undefined,
+        contactEmail: row.values.contactEmail ?? undefined,
+        contactPhone: row.values.contactPhone ?? undefined,
+      });
+      const violations = await validate(dto);
+      if (violations.length > 0) {
+        failedRecords.push({
+          rowNumber: row.rowNumber,
+          reason: violations.map((v) => Object.values(v.constraints ?? {}).join('; ')).join('; '),
+          reasonType: ImportFailureReason.OTHER,
+          values: row.values as Record<string, string | null>,
+        });
+        continue;
+      }
+
+      try {
+        const created = await this.create(dto, actorId);
+        importedIds.push((created as Community).id);
+      } catch (error) {
+        const reasonType = error instanceof ConflictException ? ImportFailureReason.DUPLICATE : ImportFailureReason.OTHER;
+        const reason = error instanceof Error ? error.message : 'Failed to create this row';
+        failedRecords.push({ rowNumber: row.rowNumber, reason, reasonType, values: row.values as Record<string, string | null> });
+      }
+    }
+
+    return {
+      batchId,
+      fileName,
+      importType: 'community',
+      totalRows: rows.length,
+      successfulRows: importedIds.length,
+      failedRows: failedRecords.length,
+      importedIds,
+      failedRecords,
+    };
   }
 }

@@ -110,7 +110,7 @@ describe('Live role authorization — the same token, re-evaluated against curre
     strategy = new JwtStrategy({ getOrThrow: () => 'test-secret' } as never, users as never, {} as never, { isLive: jest.fn() } as never);
     permissionGuard = new PermissionGuard(new Reflector(), rolePermissions);
     rolesGuard = new RolesGuard(new Reflector());
-    controller = new AuthController({} as never, rolePermissions);
+    controller = new AuthController({} as never, {} as never, {} as never, rolePermissions);
   });
 
   /** One request: JwtStrategy.validate builds the principal (and may reject the request outright). */

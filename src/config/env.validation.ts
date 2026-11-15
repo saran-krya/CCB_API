@@ -1,6 +1,7 @@
-import { durationToMs, isPlaceholderSecret, resolveAppEnvironment } from './runtime-config';
+import { durationToMs, isPlaceholderSecret, readBoolean, resolveAppEnvironment } from './runtime-config';
 import { isTrustProxyValue } from './trust-proxy';
 import { ENV_KEY, APP_ENVIRONMENT } from '../common/constants/env.constants';
+import { isEncryptionKeyConfigured } from '../common/utils/encryption.util';
 
 /** Secrets that must be a real value in every production-like environment. */
 const REQUIRED_REAL_SECRETS = [ENV_KEY.JWT_SECRET, ENV_KEY.DB_PASSWORD, ENV_KEY.DEFAULT_ADMIN_PASSWORD] as const;
@@ -50,6 +51,16 @@ export function validateEnv(raw: Record<string, unknown>): Record<string, unknow
     if (['1', 'true', 'yes', 'on'].includes((env.DB_SYNCHRONIZE ?? '').trim().toLowerCase())) {
       problems.push('DB_SYNCHRONIZE must not be enabled outside a local developer machine.');
     }
+    // Phase 6 ("Redis security and configuration"): nothing REQUIRES REDIS_PASSWORD to be set — a production
+    // deployment pointed at a real, network-reachable Redis host with no password would run it wide open, with
+    // no warning anywhere. Localhost is exempt: a same-machine Redis with no network exposure is not the risk
+    // this guards against, and this project already accepts that model elsewhere (single shared connection,
+    // no per-feature Redis ACLs — "one installation, one everything").
+    const redisHost = (env.REDIS_HOST ?? 'localhost').trim().toLowerCase();
+    const redisIsLocal = redisHost === 'localhost' || redisHost === '127.0.0.1' || redisHost === '::1';
+    if (!redisIsLocal && !(env.REDIS_PASSWORD ?? '').trim()) {
+      problems.push('REDIS_PASSWORD is required in production when REDIS_HOST points at a non-local host — set a password, or run Redis on the same machine with no network exposure.');
+    }
   }
 
   if ((env.CORS_ORIGINS ?? '').split(',').some((origin) => origin.trim() === '*')) {
@@ -74,6 +85,14 @@ export function validateEnv(raw: Record<string, unknown>): Record<string, unknow
     }
   }
 
+  // X1: enforcement would otherwise refuse every SUPER_ADMIN request (MfaEnforcementGuard) with no way for
+  // anyone to enroll and clear it — ENCRYPTION_KEY is what beginEnrollment needs to store a secret at all, so
+  // this must be caught at start-up, not discovered the first time an administrator tries to enroll.
+  if (readBoolean(env[ENV_KEY.MFA_ENFORCE_FOR_SUPER_ADMIN], false) && !isEncryptionKeyConfigured(env)) {
+    problems.push(`${ENV_KEY.MFA_ENFORCE_FOR_SUPER_ADMIN} is enabled but ${ENV_KEY.ENCRYPTION_KEY} is not set (or is not valid base64 of exactly 32 bytes) — every SUPER_ADMIN would be refused with no way to enroll. Generate one with \`openssl rand -base64 32\`.`);
+  } else if (env[ENV_KEY.ENCRYPTION_KEY] && !isEncryptionKeyConfigured(env)) {
+    problems.push(`${ENV_KEY.ENCRYPTION_KEY} is set but is not valid base64 of exactly 32 bytes. Generate one with \`openssl rand -base64 32\`.`);
+  }
 
   if (problems.length > 0) {
     throw new Error(`Invalid environment configuration:\n - ${problems.join('\n - ')}`);

@@ -16,6 +16,7 @@ import { SubMeter } from '../meter/entities/sub-meter.entity';
 import { DTU_FILENAME_PATTERN as FILENAME_PATTERN } from './filename.util';
 import { ISO_DATE_LENGTH } from '../../common/constants/time.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
+import { TaskRunLogService } from '../../task-run-log/task-run-log.service';
 
 const CONNECTIVITY_RETRY_DELAYS_MS = [1000, 2000, 4000];
 
@@ -33,12 +34,15 @@ export class SftpCronService {
     @InjectRepository(SftpIngestionLog) private readonly ingestionLogs: Repository<SftpIngestionLog>,
     @InjectRepository(MasterMeter) private readonly masterMeters: Repository<MasterMeter>,
     @InjectRepository(SubMeter) private readonly subMeters: Repository<SubMeter>,
+    private readonly taskRunLog: TaskRunLogService,
   ) { }
 
 
   @Cron('30 0 * * *', { timeZone: 'Asia/Dubai' })
   async handleNightlyRun(): Promise<void> {
-    await this.runOnce(TriggerSource.CRON);
+    await this.taskRunLog.record('sftp:nightly-run', () => this.runOnce(TriggerSource.CRON), {
+      summarize: (result) => `${result.processed} processed, ${result.failed} failed, ${result.skipped} skipped`,
+    });
   }
 
 

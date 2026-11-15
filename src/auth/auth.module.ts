@@ -20,12 +20,21 @@ import { RolePermissionsModule } from '../modules/role-permissions/role-permissi
 import { LovModule } from '../modules/lov/lov.module';
 import { RegistrationRequestModule } from '../modules/registration-request/registration-request.module';
 import { UserRoleModule } from '../modules/user-role/user-role.module';
+import { EmailTemplateModule } from '../modules/email-template/email-template.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { MfaService } from './mfa.service';
+import { PasswordRecoveryService } from './password-recovery.service';
+import { SessionRetentionScheduler } from './session-retention.scheduler';
 import { RefreshToken } from './entities/refresh-token.entity';
 import { UserDevice } from './entities/user-device.entity';
 import { UserLoginHistory } from './entities/user-login-history.entity';
+import { MfaChallenge } from './entities/mfa-challenge.entity';
+import { PasswordRecoveryToken } from './entities/password-recovery-token.entity';
+import { PasswordHistory } from './entities/password-history.entity';
+import { PasswordHistoryService } from './password-history.service';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { MfaEnforcementGuard } from './guards/mfa-enforcement.guard';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { ENV_KEY } from '../common/constants/env.constants';
 
@@ -36,7 +45,7 @@ import { ENV_KEY } from '../common/constants/env.constants';
     // Async so the limits are read AFTER ConfigModule has loaded the env file (this module is decorated
     // before AppModule's ConfigModule.forRoot runs).
     ThrottlerModule.forRootAsync({ useFactory: () => throttlerModuleOptions() }),
-    TypeOrmModule.forFeature([RefreshToken, UserDevice, UserLoginHistory]),
+    TypeOrmModule.forFeature([RefreshToken, UserDevice, UserLoginHistory, MfaChallenge, PasswordRecoveryToken, PasswordHistory]),
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
@@ -52,11 +61,16 @@ import { ENV_KEY } from '../common/constants/env.constants';
     LovModule,
     RegistrationRequestModule,
     UserRoleModule,
+    EmailTemplateModule,
   ],
   controllers: [AuthController],
   providers: [
     AuthService,
+    MfaService,
+    PasswordRecoveryService,
+    SessionRetentionScheduler,
     LoginAttemptsService,
+    PasswordHistoryService,
     KnownClientService,
     SessionLivenessService,
     JwtStrategy,
@@ -66,14 +80,17 @@ import { ENV_KEY } from '../common/constants/env.constants';
     //   2. authentication (JWT) — every non-@Public route;
     //   3. customer-portal gate (@CustomerAccessible) — a customer session may reach only opted-in routes;
     //   4. mandatory password change — a flagged staff user may reach only the change-password routes;
-    //   5. @Roles; 6. @Permission / @Authenticated — staff authorization, deny-by-default.
+    //   5. mandatory MFA enrollment (MFA_ENFORCE_FOR_SUPER_ADMIN) — a SUPER_ADMIN without MFA may reach only
+    //      the enrollment routes, same shape as 4;
+    //   6. @Roles; 7. @Permission / @Authenticated — staff authorization, deny-by-default.
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: CustomerAccessGuard },
     { provide: APP_GUARD, useClass: PasswordChangeGuard },
+    { provide: APP_GUARD, useClass: MfaEnforcementGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_GUARD, useClass: PermissionGuard },
   ],
-  exports: [AuthService],
+  exports: [AuthService, MfaService, PasswordRecoveryService],
 })
 export class AuthModule {}

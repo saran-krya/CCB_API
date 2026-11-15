@@ -13,6 +13,13 @@ export class ChannelPreferenceDto {
   inApp!: boolean;
 }
 
+/**
+ * Accepted and stored for every category/channel pair, but only `approvals`/`email` is currently read by a producer
+ * (NotificationPolicyService, WorkflowSlaSchedulerService) — every other combination, and all of `inApp`, has no
+ * notification wired to it yet, so setting it to `true` here is stored but has no observable effect until a producer
+ * exists. The Settings UI shows those controls disabled for the same reason; this endpoint still accepts them (rather
+ * than rejecting the field) so a future producer can read a value the user already set.
+ */
 export class NotificationPreferencesDto {
   @ApiPropertyOptional({ type: ChannelPreferenceDto })
   @IsOptional()

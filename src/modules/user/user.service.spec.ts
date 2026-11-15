@@ -1029,7 +1029,7 @@ describe('UserService', () => {
 
   describe('findAuthState — the lean per-request read behind JwtStrategy', () => {
     it('returns the active flag, the mandatory-password-change flag and the live role refs from two lean queries', async () => {
-      usersRepo.findOne.mockResolvedValue({ id: 5, active: true, mustChangePassword: true });
+      usersRepo.findOne.mockResolvedValue({ id: 5, active: true, mustChangePassword: true, mfaEnabled: false });
       userRoleService.getRoleRefsForUser.mockResolvedValue([
         { id: OPERATIONS_ROLE.id, roleName: ORDINARY_ROLE_NAMES.OPERATIONS },
         { id: SUPER_ADMIN_ROLE.id, roleName: ROLES.SUPER_ADMIN },
@@ -1039,6 +1039,7 @@ describe('UserService', () => {
         id: 5,
         active: true,
         mustChangePassword: true,
+        mfaEnabled: false,
         roles: [
           { id: OPERATIONS_ROLE.id, roleName: ORDINARY_ROLE_NAMES.OPERATIONS },
           { id: SUPER_ADMIN_ROLE.id, roleName: ROLES.SUPER_ADMIN },
@@ -1046,7 +1047,7 @@ describe('UserService', () => {
       });
       expect(usersRepo.findOne).toHaveBeenCalledWith({
         where: { id: 5 },
-        select: { id: true, active: true, mustChangePassword: true },
+        select: { id: true, active: true, mustChangePassword: true, mfaEnabled: true },
         loadEagerRelations: false,
       });
       expect(userRoleService.getRoleRefsForUser).toHaveBeenCalledWith(5);
@@ -1057,6 +1058,12 @@ describe('UserService', () => {
       usersRepo.findOne.mockResolvedValue({ id: 5, active: false, mustChangePassword: false });
 
       await expect(service.findAuthState(5)).resolves.toMatchObject({ active: false });
+    });
+
+    it('carries mfaEnabled live too (MfaEnforcementGuard reads it the same way PasswordChangeGuard reads mustChangePassword)', async () => {
+      usersRepo.findOne.mockResolvedValue({ id: 5, active: true, mustChangePassword: false, mfaEnabled: true });
+
+      await expect(service.findAuthState(5)).resolves.toMatchObject({ mfaEnabled: true });
     });
 
     it('treats anything but a literal true as "no password change required" — a missing/NULL column never locks a user out', async () => {

@@ -1,6 +1,8 @@
 import { Test } from '@nestjs/testing';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { MfaService } from './mfa.service';
+import { PasswordRecoveryService } from './password-recovery.service';
 import { AttributeService } from '../modules/attribute/attribute.service';
 import { RolePermissionsService } from '../modules/role-permissions/role-permissions.service';
 import { AuthenticatedUser, AuthenticatedCustomer } from './interfaces/authenticated-user.interface';
@@ -26,6 +28,8 @@ describe('AuthController.getMyActionCodes', () => {
       controllers: [AuthController],
       providers: [
         { provide: AuthService, useValue: {} },
+        { provide: MfaService, useValue: {} },
+        { provide: PasswordRecoveryService, useValue: {} },
         { provide: AttributeService, useValue: {} },
         { provide: RolePermissionsService, useValue: { getMyActionCodes, getMyActionCodesForRoles, getAllMenus } },
       ],

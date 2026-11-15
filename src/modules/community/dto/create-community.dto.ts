@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType, PartialType } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsEnum,
@@ -87,7 +87,12 @@ export class CreateCommunityDto {
   contactPhone?: string;
 }
 
-export class UpdateCommunityDto extends PartialType(CreateCommunityDto) {}
+// Deliberately excludes `status` — a status change goes exclusively through PATCH /:id/status
+// (UpdateCommunityStatusDto below), gated by the dedicated COMMUNITY_STATUS permission, never through this
+// general edit endpoint's EDIT_COMMUNITY permission (Phase 1 of the source/status architecture closes a
+// verified gap: CreateCommunityDto.status was previously inherited here unchanged, so EDIT_COMMUNITY alone
+// could silently change status too).
+export class UpdateCommunityDto extends PartialType(OmitType(CreateCommunityDto, ['status'] as const)) {}
 
 export class UpdateCommunityStatusDto {
   @ApiProperty({ enum: CommunityStatus })

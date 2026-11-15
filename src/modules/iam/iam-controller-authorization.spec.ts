@@ -20,11 +20,11 @@ describe('IAM controllers — administrator-only boundary', () => {
     rolesGuard = moduleRef.get(RolesGuard);
   });
 
-  function requiredRolesFor(controllerClass: Function): string[] | undefined {
+  function requiredRolesFor(controllerClass: abstract new (...args: any[]) => unknown): string[] | undefined {
     return Reflect.getMetadata(ROLES_KEY, controllerClass);
   }
 
-  function mockContext(controllerClass: Function, handler: Function, roleName: string): ExecutionContext {
+  function mockContext(controllerClass: abstract new (...args: any[]) => unknown, handler: (...args: any[]) => any, roleName: string): ExecutionContext {
     return {
       getHandler: () => handler,
       getClass: () => controllerClass,

@@ -3,6 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
 import { MailMessage, MailTemplate, MailTemplateResult } from './mail.interfaces';
 import { ENV_KEY } from '../common/constants/env.constants';
+import { TaskRunLogService } from '../task-run-log/task-run-log.service';
+import { TaskRunKind } from '../task-run-log/entities/task-run.enums';
+import { EffectiveSmtpConfig, SmtpConfigService } from './smtp-config.service';
 
 @Injectable()
 export class MailService {
@@ -11,11 +14,19 @@ export class MailService {
   /** The SMTP connection/credentials check for the current transporter: started by the first send, shared by every send after it,
    *  cleared on any failure (see verifyOnce). */
   private verification: Promise<void> | null = null;
-  private readonly fromAddress: string;
 
-  constructor(private readonly config: ConfigService) {
-    this.fromAddress = this.config.get<string>('SMTP_FROM') ?? this.config.get<string>(ENV_KEY.SMTP_USER) ?? '';
-  }
+  // `config` (ConfigService) is kept ONLY for `isConfigured()` below, unchanged from before this feature —
+  // its one caller (account-invitation.service.ts's `capability()`) is a synchronous, env-only check that is
+  // out of this feature's scope to touch. Every other read (building the transporter, resolving the "from"
+  // address) goes through `smtpConfig` (SmtpConfigService) instead: DB override where a SUPER_ADMIN set one
+  // via Platform Settings, the same environment variables as before otherwise — see its own doc comment for
+  // the exact fallback contract. `fromAddress` is no longer computed once here: it can now change at runtime
+  // (a DB override), so it is resolved fresh from the effective config on every send instead.
+  constructor(
+    private readonly config: ConfigService,
+    private readonly taskRunLog: TaskRunLogService,
+    private readonly smtpConfig: SmtpConfigService,
+  ) {}
 
   /**
    * Whether the SMTP settings a send needs are all present (the same four getTransporter requires). It reads configuration only — it never
@@ -33,38 +44,52 @@ export class MailService {
   }
 
   /**
-   * Built lazily (not in the constructor) so a missing/invalid SMTP_* config fails the first send
+   * Built lazily (not in the constructor) so a missing/invalid SMTP config fails the first send
    * attempt with a clear, logged error instead of crashing the whole app at boot — SMTP delivery is
    * a best-effort side effect of approval/deposit flows, never something that should stop the API
    * from starting. Logs config as loaded (host/port/user/from — never the password) exactly once,
-   * the first time a transporter is actually needed.
+   * the first time a transporter is actually needed. Takes the already-resolved effective config
+   * (`smtpConfig.getEffectiveConfig()`, awaited by the caller) rather than reading it itself, so this
+   * stays a cheap, synchronous cache check on every send after the first.
    */
-  private getTransporter(): nodemailer.Transporter {
+  private getTransporter(effective: EffectiveSmtpConfig): nodemailer.Transporter {
     if (this.transporter) return this.transporter;
 
-    const host = this.config.get<string>('SMTP_HOST')?.trim();
-    const port = this.config.get<string>('SMTP_PORT')?.trim();
-    const user = this.config.get<string>(ENV_KEY.SMTP_USER)?.trim();
-    const password = this.config.get<string>('SMTP_PASSWORD');
+    const host = effective.host?.trim();
+    const port = effective.port;
+    const user = effective.user?.trim();
+    const password = effective.password;
 
     if (!host || !port || !user || !password) {
       throw new Error(
-        'SMTP is not configured — set SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASSWORD in the environment.',
+        'SMTP is not configured — set SMTP_HOST, SMTP_PORT, SMTP_USER and SMTP_PASSWORD in the environment, or configure them in Platform Settings.',
       );
     }
 
     this.logger.log(
-      `[SMTP] Configuration loaded — host=${host} port=${port} user=${maskEmail(user)} from=${maskEmail(this.fromAddress)}`,
+      `[SMTP] Configuration loaded — host=${host} port=${port} user=${maskEmail(user)} from=${maskEmail(effective.from)}`,
     );
 
     this.transporter = nodemailer.createTransport({
       host,
-      port: Number(port),
-      secure: Number(port) === 465,
+      port,
+      secure: port === 465,
       auth: { user, pass: password },
     });
 
     return this.transporter;
+  }
+
+  /**
+   * Clears the cached transporter and connection check so the NEXT send rebuilds both from the current
+   * effective config instead of reusing stale host/port/credentials. Called by the Platform Settings SMTP
+   * controller right after a config update is saved, so a changed setting takes effect immediately — without
+   * this, a running instance would keep using whatever config it first built a transporter from until it was
+   * restarted. Safe to call even when no transporter has been built yet.
+   */
+  invalidateTransporter(): void {
+    this.transporter = null;
+    this.verification = null;
   }
 
   /**
@@ -88,12 +113,34 @@ export class MailService {
    * The SMTP connection and credentials are verified once per transporter rather than before every message (verifyOnce).
    */
   async send(message: MailMessage): Promise<{ sent: boolean; error?: string }> {
+    const taskName = `email:${message.purpose ?? 'unspecified'}`;
+    return this.taskRunLog.record(taskName, () => this.sendInternal(message), {
+      kind: TaskRunKind.EMAIL,
+      recipientDomain: domainOf(message.to),
+      summarize: (result) => (result.sent ? null : result.error ?? 'send failed'),
+      isFailure: (result) => !result.sent,
+    });
+  }
+
+  private async sendInternal(message: MailMessage): Promise<{ sent: boolean; error?: string }> {
     const maskedTo = maskEmail(message.to);
     this.logger.log(`[SMTP] Attempting to send ${message.purpose ?? 'email'} to: ${maskedTo}`);
 
+    let effective: EffectiveSmtpConfig;
+    try {
+      effective = await this.smtpConfig.getEffectiveConfig();
+    } catch (err) {
+      // Config could not even be resolved (e.g. a stored password override that no longer decrypts) —
+      // reported the same way a missing config is, never thrown out of send().
+      const error = err instanceof Error ? err.message : String(err);
+      this.logger.error('[SMTP] Email sending failed');
+      this.logger.error(`[SMTP] Error: ${error}`);
+      return { sent: false, error };
+    }
+
     let transporter: nodemailer.Transporter;
     try {
-      transporter = this.getTransporter();
+      transporter = this.getTransporter(effective);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       this.logger.error('[SMTP] Email sending failed');
@@ -112,7 +159,7 @@ export class MailService {
 
     try {
       const info = await transporter.sendMail({
-        from: this.fromAddress,
+        from: effective.from,
         to: message.to,
         subject: message.subject,
         html: message.html,
@@ -171,6 +218,15 @@ export class MailService {
     const rendered: MailTemplateResult = template(variables);
     return this.send({ to, ...rendered });
   }
+}
+
+/** The domain portion of a recipient address, for `task_run_logs.recipient_domain` — see TaskRunLog's own
+ *  doc comment on why that persisted, API-queryable table deliberately carries less than this file's own
+ *  masked-address log line (`maskEmail` below). `undefined` (not stored) for a malformed address with no
+ *  '@'. */
+function domainOf(email: string): string | undefined {
+  const at = email.indexOf('@');
+  return at === -1 ? undefined : email.slice(at + 1);
 }
 
 function maskEmail(email: string): string {

@@ -2,6 +2,7 @@ import { HttpException } from '@nestjs/common';
 import { LoginAttemptsService, loginLockoutLimits, lockoutKeys } from './login-attempts.service';
 import type { RedisService } from '../redis/redis.service';
 import type { KnownClientService } from './known-client.service';
+import { NO_SECURITY_POLICY_OVERRIDES, setSecurityPolicyOverrides } from '../modules/security-policy/security-policy.cache';
 
 /** An in-memory stand-in for the Redis counter API the lock-out uses (with real expiry, driven by the faked clock). */
 class FakeRedis {
@@ -64,6 +65,7 @@ describe('sign-in lock-out', () => {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    setSecurityPolicyOverrides(NO_SECURITY_POLICY_OVERRIDES);
   });
 
   const build = (redis?: FakeRedis) => new LoginAttemptsService(redis as unknown as RedisService, knownClients as KnownClientService);
@@ -211,6 +213,46 @@ describe('sign-in lock-out', () => {
     process.env.LOGIN_MAX_FAILED_PER_ACCOUNT = '10';
     process.env.LOGIN_MAX_FAILED_PER_ACCOUNT_ANY_CLIENT = '4';
     expect(loginLockoutLimits().perAccountAnyClient).toBe(11);
+  });
+
+  describe('Security Policy override (zero behaviour change until one is set)', () => {
+    it('falls back to the env defaults exactly as before when no override has ever been set', () => {
+      const limits = loginLockoutLimits();
+      expect(limits.perAccount).toBe(3);
+      expect(limits.perIp).toBe(5);
+      expect(limits.windowSeconds).toBe(60);
+    });
+
+    it('a SUPER_ADMIN override of perAccount/perIp/windowMinutes is reflected immediately, no restart', () => {
+      setSecurityPolicyOverrides({
+        ...NO_SECURITY_POLICY_OVERRIDES,
+        lockoutMaxFailedPerAccount: 7,
+        lockoutMaxFailedPerIp: 40,
+        lockoutWindowMinutes: 30,
+      });
+      const limits = loginLockoutLimits();
+      expect(limits.perAccount).toBe(7);
+      expect(limits.perIp).toBe(40);
+      expect(limits.windowSeconds).toBe(30 * 60);
+      // Not overridden by this feature, but still kept above the (overridden) per-client threshold by its own
+      // existing invariant: env default is 6, below the override's perAccount (7), so it is pushed up to 8.
+      expect(limits.perAccountAnyClient).toBe(8);
+      expect(limits.knownClientDays).toBe(30);
+    });
+
+    it('ignoreOverride=true reports the env-only default even while an override is active (used only to show "the system default")', () => {
+      setSecurityPolicyOverrides({ ...NO_SECURITY_POLICY_OVERRIDES, lockoutMaxFailedPerAccount: 7 });
+      expect(loginLockoutLimits(true).perAccount).toBe(3);
+      expect(loginLockoutLimits().perAccount).toBe(7);
+    });
+
+    it('a partial override (only perAccount set) leaves perIp/windowSeconds at their env defaults', () => {
+      setSecurityPolicyOverrides({ ...NO_SECURITY_POLICY_OVERRIDES, lockoutMaxFailedPerAccount: 8 });
+      const limits = loginLockoutLimits();
+      expect(limits.perAccount).toBe(8);
+      expect(limits.perIp).toBe(5);
+      expect(limits.windowSeconds).toBe(60);
+    });
   });
 
   it('derives the same counter keys the maintenance tool clears', () => {

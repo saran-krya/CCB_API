@@ -57,4 +57,56 @@ describe('start-up environment validation', () => {
     expect(problemsOf(base({ REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN: '30d' }))).toBe('');
     expect(problemsOf(base({ REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN: 'a month' }))).toContain('REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN');
   });
+
+  describe('X1: MFA enforcement needs a working ENCRYPTION_KEY', () => {
+    const VALID_KEY = Buffer.alloc(32, 1).toString('base64');
+
+    it('refuses MFA_ENFORCE_FOR_SUPER_ADMIN=true with no ENCRYPTION_KEY at all — every SUPER_ADMIN would be locked out with no way to enroll', () => {
+      expect(problemsOf(base({ MFA_ENFORCE_FOR_SUPER_ADMIN: 'true' }))).toContain('ENCRYPTION_KEY');
+    });
+
+    it('refuses MFA_ENFORCE_FOR_SUPER_ADMIN=true with a malformed ENCRYPTION_KEY (wrong length)', () => {
+      expect(problemsOf(base({ MFA_ENFORCE_FOR_SUPER_ADMIN: 'true', ENCRYPTION_KEY: Buffer.alloc(16, 1).toString('base64') }))).toContain('ENCRYPTION_KEY');
+    });
+
+    it('accepts MFA_ENFORCE_FOR_SUPER_ADMIN=true with a well-formed ENCRYPTION_KEY', () => {
+      expect(problemsOf(base({ MFA_ENFORCE_FOR_SUPER_ADMIN: 'true', ENCRYPTION_KEY: VALID_KEY }))).toBe('');
+    });
+
+    it('never requires ENCRYPTION_KEY when enforcement is off (the default) — MFA stays optional without any extra configuration', () => {
+      expect(problemsOf(base())).toBe('');
+      expect(problemsOf(base({ MFA_ENFORCE_FOR_SUPER_ADMIN: 'false' }))).toBe('');
+    });
+
+    it('still refuses a malformed ENCRYPTION_KEY even with enforcement off, if one was set at all', () => {
+      expect(problemsOf(base({ ENCRYPTION_KEY: 'not-valid-base64-length' }))).toContain('ENCRYPTION_KEY');
+    });
+
+    it('accepts a well-formed ENCRYPTION_KEY with enforcement off (MFA available, opt-in)', () => {
+      expect(problemsOf(base({ ENCRYPTION_KEY: VALID_KEY }))).toBe('');
+    });
+  });
+
+  // Phase 6 ("Redis security and configuration"): a production Redis pointed at a real network host with no
+  // password would otherwise run wide open with no warning at all.
+  describe('REDIS_PASSWORD required in production for a non-local Redis host', () => {
+    it('requires REDIS_PASSWORD once REDIS_HOST is a real, non-local host', () => {
+      expect(problemsOf(production({ REDIS_HOST: 'redis.internal.example' }))).toContain('REDIS_PASSWORD is required');
+    });
+
+    it('accepts a non-local host once REDIS_PASSWORD is set', () => {
+      expect(problemsOf(production({ REDIS_HOST: 'redis.internal.example', REDIS_PASSWORD: 'a-real-redis-password' }))).toBe('');
+    });
+
+    it('does not require it for localhost/127.0.0.1/::1 — no network exposure to guard against', () => {
+      expect(problemsOf(production({ REDIS_HOST: 'localhost' }))).toBe('');
+      expect(problemsOf(production({ REDIS_HOST: '127.0.0.1' }))).toBe('');
+      expect(problemsOf(production({ REDIS_HOST: '::1' }))).toBe('');
+      expect(problemsOf(production())).toBe(''); // REDIS_HOST unset defaults to localhost
+    });
+
+    it('never applies outside production — a developer machine is not held to this', () => {
+      expect(problemsOf(base({ REDIS_HOST: 'redis.internal.example' }))).toBe('');
+    });
+  });
 });

@@ -4,7 +4,8 @@ import { DataSource, In, Repository } from 'typeorm';
 import { Bill, BillStatus } from './entities/bill.entity';
 import { BillLineItem, BillLineItemType } from './entities/bill-line-item.entity';
 import { BillRun, BillRunStatus } from '../bill-run/entities/bill-run.entity';
-import { Unit, UnitStatus } from '../unit/entities/unit.entity';
+import { Unit } from '../unit/entities/unit.entity';
+import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
 import { MeterReading } from '../sftp/entities/meter-reading.entity';
 import { TariffService } from '../tariff/tariff.service';
 import { TariffRateType, TariffVersion } from '../tariff/entities/tariff-version.entity';
@@ -157,9 +158,10 @@ export class BillingManagementService {
       throw new BadRequestException('Bills can only be generated for an APPROVED bill run');
     }
 
-    const billableUnits = await this.units.find({
-      where: { property: { id: billRun.propertyId }, status: UnitStatus.ACTIVE },
-    });
+    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+      this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: billRun.propertyId }),
+      'u',
+    ).getMany();
     const unitIds = billableUnits.map((u) => u.id);
 
     const alreadyBilled = await this.bills.find({ where: { billRunId, unitId: In(unitIds.length ? unitIds : [0]) } });

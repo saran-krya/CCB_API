@@ -1,17 +1,28 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { BillingCycleService } from './billing-cycle.service';
+import { TaskRunLogService } from '../../task-run-log/task-run-log.service';
 
 @Injectable()
 export class BillingCycleSchedulerService {
   private readonly logger = new Logger(BillingCycleSchedulerService.name);
 
-  constructor(private readonly billingCycles: BillingCycleService) {}
+  constructor(
+    private readonly billingCycles: BillingCycleService,
+    private readonly taskRunLog: TaskRunLogService,
+  ) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
   async run(): Promise<void> {
-    await this.autoActivatePendingVersions();
-    await this.autoDeprecateScheduledCycles();
+    await this.taskRunLog.record(
+      'billing-cycle:run',
+      async () => {
+        const activated = await this.autoActivatePendingVersions();
+        const deprecated = await this.autoDeprecateScheduledCycles();
+        return { activated, deprecated };
+      },
+      { summarize: ({ activated, deprecated }) => `${activated} activated, ${deprecated} deprecated` },
+    );
   }
 
   async autoActivatePendingVersions(): Promise<number> {

@@ -1,6 +1,7 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn } from 'typeorm';
 
 @Entity('user_login_history')
+@Index(['principalType', 'userId'])
 export class UserLoginHistory {
   @PrimaryGeneratedColumn()
   id!: number;

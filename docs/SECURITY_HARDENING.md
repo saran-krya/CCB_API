@@ -112,6 +112,79 @@ The acting user is passed to the services as an `Actor` built from the live prin
   closed with it). Sign-out, "sign out others", a revoke from Active Sessions and the admin revokes work on a remembered
   session exactly as on any other, because a session is the token family whichever lifetime it has.
 
+### MFA / 2FA (X1)
+
+TOTP (RFC 6238, HMAC-SHA1, 6 digits, 30s step, ±1 step clock-drift tolerance) plus 10 single-use recovery codes,
+for STAFF accounts only (Customer accounts have no MFA). Implemented directly against Node's own `crypto`
+(`common/utils/totp.util.ts`) rather than a third-party TOTP library — verified against the official RFC 4226/6238
+test vectors in its own spec, not merely self-consistent.
+
+* **Available to every staff account, enforced only for SUPER_ADMIN, and only when an operator turns it on**
+  (`MFA_ENFORCE_FOR_SUPER_ADMIN=true`): a SUPER_ADMIN without MFA enrolled is refused every route except
+  enrolling (403 `MFA_ENROLLMENT_REQUIRED`, `MfaEnforcementGuard` — the same shape `PasswordChangeGuard`/
+  `PASSWORD_CHANGE_REQUIRED` already uses, registered right after it in the guard chain). Unset/false (the
+  default): MFA stays fully available but entirely optional, so an existing installation upgrading to this
+  release is never locked out by it alone.
+* **At-rest encryption**: the TOTP secret is AES-256-GCM encrypted (`common/utils/encryption.util.ts`,
+  `ENCRYPTION_KEY` — base64 of exactly 32 random bytes, the same "operator generates it, never in this repo"
+  contract as `JWT_SECRET`) — unlike a password, it must be DECRYPTED to check a code, so it cannot be merely
+  hashed. Start-up (`validateEnv`) refuses `MFA_ENFORCE_FOR_SUPER_ADMIN=true` with a missing or malformed
+  `ENCRYPTION_KEY` outright — that combination would lock out every SUPER_ADMIN with no way to enroll.
+  `npm run preflight` reports the same as its own "MFA (SUPER_ADMIN)" row.
+* **Enrollment** (`POST /auth/mfa/enroll` → `POST /auth/mfa/enroll/confirm`): a new secret and recovery codes are
+  generated but `mfaEnabled` stays false until a REAL code proves the user actually captured the secret — there
+  is never a window where the flag is true but the stored secret is one nobody has confirmed. No "re-enroll
+  while already enabled" path exists: a lost device is `POST /auth/mfa/disable` (proves control with a CURRENT
+  TOTP code — never a recovery code, so re-authenticating for a management action never burns one meant for
+  recovering a lost device) followed by a fresh enrollment, or an administrator's reset (below) when nothing is
+  left to prove control with.
+* **Login**: `POST /auth/login` returns `{ mfaRequired: true, mfaToken }` instead of tokens for an MFA-enabled
+  account — no access or refresh token, login-history row or `lastLogin` update exists yet. `mfaToken` names a
+  server-side challenge (`mfa_login_challenges`, hash-at-rest like every other opaque token in this codebase),
+  5 minutes, capped at 5 wrong codes before the challenge is discarded outright (independent of, and in addition
+  to, the account-wide sign-in lock-out, which only ever saw the password step). `POST /auth/mfa/verify-login`
+  completes it with a TOTP code or a recovery code (consumed on match) and only then runs the exact same
+  token-issuing step a direct login would have.
+* **Administrator reset** (`POST /auth/users/:id/mfa/reset`, `RESET_USER_PASSWORD`): same shape as
+  `adminResetPassword` (M10) — a delegated administrator may only reset MFA on an account whose permissions it
+  holds itself, and the installation's INITIAL administrator can never have its MFA reset by anyone else,
+  including a peer SUPER_ADMIN (removing a security control is a takeover-adjacent action, the same reasoning
+  M10 applied to a password reset and an e-mail change).
+* **Audit**: `MFA_ENROLLED`, `MFA_DISABLED`, `MFA_VERIFY_FAILED`, `MFA_RECOVERY_CODE_USED`,
+  `MFA_RECOVERY_CODES_REGENERATED`, `MFA_RESET_BY_ADMINISTRATOR` (module `security`, `audit.constants.ts`) — never
+  the secret, a code, or a recovery code itself.
+* **Known limitation**: no notification e-mail to the account holder when an administrator resets their MFA —
+  becomes actionable once SMTP/e-mail delivery for this kind of notice is built (Phase 5).
+
+### Password recovery (X2)
+
+Self-service "forgot password" (`PasswordRecoveryService`), for an account holder who does not know their CURRENT
+password — distinct from `changePassword` (needs the current password) and `adminResetPassword` (needs an
+administrator). Both principal kinds (staff and customer), through one shared flow — the same dual-principal
+pattern `login()`/`changePassword()` already use.
+
+* **Request** (`POST /auth/password-recovery/request`, public): answers identically — `{"message": "If an
+  account exists for that address, a password-reset e-mail has been sent."}` — whichever of these is true: no
+  such account, an inactive/sign-in-disabled staff account, an overdue customer account, or a genuinely eligible
+  one. Rate-limited by `LoginAttemptsService`'s existing `'recovery'` scope (the same counters the service was
+  already written to expose for this), counted against unconditionally so the endpoint cannot be used to spam
+  one inbox or probe many addresses at volume. The e-mail itself is sent best-effort and NOT awaited into the
+  response — an SMTP hiccup never turns this into a 500, and its latency (which can be seconds) never leaks into
+  how long the identical response takes.
+* **Token**: 32 random bytes, only its SHA-256 stored (`password_recovery_tokens`) — the exact recipe
+  `common/utils/secure-token.util.ts` already gave account-invitation links and MFA login challenges. One hour
+  lifetime (shorter than an invitation's 24h: self-triggered, acted on immediately). At most one live token per
+  account — a new request replaces the previous one.
+* **Reset** (`POST /auth/password-recovery/reset`, public): sets the new password, revokes every existing
+  session for the account (`AuthService.logoutAll`) and is audited (`PASSWORD_RECOVERY_COMPLETED`). **When the
+  staff account has MFA enabled, `mfaCode` is REQUIRED too** (a current TOTP code or a recovery code, consumed
+  on match) — recovering a forgotten password must never also be a way to bypass a second factor. Customer
+  accounts have no MFA (X1 is staff-only), so this step never applies to them.
+* **A deliberate, documented trade-off**: the request step does not pad the "no such account" path to match the
+  "real account" path's timing exactly (unlike the login-timing fix above) — the gap here is a DB write vs. no
+  write (low single-digit milliseconds), not bcrypt's cost (100+ ms), and the response message is already
+  identical either way. A stricter match was judged not worth the added complexity at this size of gap.
+
 ## 4. HTTP surface and configuration
 
 * Helmet headers, no `X-Powered-By`, CORS limited to `CORS_ORIGINS` (no wildcard; credentials allowed for those
@@ -209,6 +282,38 @@ Every variable is listed, with comments and placeholders only, in `.env.example`
 11. **Open business decisions** (reversible, each a one-line change in `business-approval-actions.ts`):
     `REGISTRATION_APPROVAL_DEPOSIT_MANAGE` was left out of the restricted set (see section 10);
     `WORKFLOW_MANAGE_APPROVERS` stays with SUPER_ADMIN (it configures who approves, it approves nothing).
+
+## 8a. Editable security policy (Phase 5)
+
+A SUPER_ADMIN may now override, from Settings, the password minimum length/character-class count, the sign-in
+lock-out thresholds, the sign-in request-rate limit, and the refresh-token lifetime, within a safe floor/ceiling
+enforced by `SecurityPolicyService` regardless of what is requested (see
+`src/modules/security-policy/security-policy.constants.ts` for the exact bounds and reasoning). Every value
+defaults to `null` (no override): an installation that never opens the new screen is enforced exactly as before
+this feature. Gated `@Roles(SUPER_ADMIN)`, not a delegable permission code. Every change is audit-logged
+(`moduleName: security_policy`, action `SECURITY_POLICY_UPDATED`). This is additive — it widens what an already-
+trusted SUPER_ADMIN can configure within fixed safe bounds, it never weakens what the platform enforces by
+default, and the bounds themselves cannot be changed by the API caller.
+
+## 8b. SMTP configuration — password handling (Phase 5)
+
+The new `GET/PATCH /settings/smtp` and `POST /settings/smtp/test` endpoints are SUPER_ADMIN-only (no granular
+permission code, matching System Settings). The SMTP password is AES-256-GCM-encrypted at rest (same recipe and
+`ENCRYPTION_KEY` as the MFA secret) and is never returned to any client — reads expose only a `passwordSet`
+boolean. Every config change is audited without ever logging the password value. Test-email sends are audited
+too (`TEST_EMAIL_SENT`/`TEST_EMAIL_FAILED`), with the recipient masked the same way `MailService`'s own send log
+already masks addresses.
+
+## 8c. Redis security and configuration (Phase 6)
+
+Redis holds rate-limit counters and cache data only (no session tokens, no secrets) — confirmed by reading every
+call site in this codebase. Startup validation now refuses a production boot with `REDIS_HOST` pointed at a
+non-local host (anything other than `localhost`/`127.0.0.1`/`::1`) and no `REDIS_PASSWORD` set, so a
+network-reachable Redis can no longer run wide open unnoticed; a same-machine Redis is exempt (no network
+exposure to guard against, consistent with this project's single-installation model). `REDIS_TLS=true` opts
+into an encrypted connection (Node's default CA trust store) for a Redis reached across a less-trusted network
+boundary. No per-feature Redis ACLs exist — one shared connection with full command access, matching this
+project's existing "one installation, one everything" reasoning (already accepted for the MySQL side too).
 
 ## 9. Known limitations
 

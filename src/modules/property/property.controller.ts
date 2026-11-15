@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -8,9 +9,13 @@ import {
   Patch,
   Post,
   Query,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiConsumes,
   ApiOkResponse,
   ApiOperation,
   ApiParam,
@@ -19,6 +24,8 @@ import {
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
+import { MAX_IMPORT_FILE_SIZE_BYTES } from '../../common/constants/file.constants';
+import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import {
   CreatePropertyDto,
   PropertyQueryDto,
@@ -43,6 +50,16 @@ export class PropertyController {
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     return this.properties.create(dto, user?.sub);
+  }
+
+  @Post('import')
+  @Permission(ACTION_CODES.IMPORT_PROPERTY, ACTION_CODES.CREATE_PROPERTY)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMPORT_FILE_SIZE_BYTES } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Bulk import properties from an uploaded Excel (.xlsx) file' })
+  importProperties(@UploadedFile() file: Express.Multer.File, @CurrentUser() user?: AuthenticatedUser) {
+    if (!file) throw new BadRequestException(ERROR_MESSAGES.NO_FILE_UPLOADED);
+    return this.properties.importProperties(file.buffer, file.originalname, file.mimetype, user?.sub);
   }
 
   // Also CREATE_REGISTRATION_REQUEST/EDIT_REGISTRATION_REQUEST and TARIFF_CREATE/TARIFF_EDIT: same

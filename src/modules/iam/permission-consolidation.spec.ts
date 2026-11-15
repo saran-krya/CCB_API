@@ -58,13 +58,13 @@ describe('Permission consolidation — duplicate Action codes retired onto one s
     guard = moduleRef.get(PermissionGuard);
   });
 
-  function requiredCodesFor(controllerClass: Function, methodName: string): string[] {
+  function requiredCodesFor(controllerClass: abstract new (...args: any[]) => unknown, methodName: string): string[] {
     const codes = Reflect.getMetadata(PERMISSION_KEY, (controllerClass.prototype as any)[methodName]);
     expect(codes).toBeDefined();
     return codes as string[];
   }
 
-  function mockContext(controllerClass: Function, methodName: string, roleId = 1): ExecutionContext {
+  function mockContext(controllerClass: abstract new (...args: any[]) => unknown, methodName: string, roleId = 1): ExecutionContext {
     const handler = (controllerClass.prototype as any)[methodName];
     return {
       getHandler: () => handler,

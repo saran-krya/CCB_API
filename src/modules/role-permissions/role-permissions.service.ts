@@ -1,12 +1,13 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import {
   CreateRolePermissionDto,
 
@@ -19,7 +20,7 @@ import { PModule } from '../pmodules/entities/pmodule.entity';
 import { Screen } from '../screens/entities/screen.entity';
 import { SaveRoleWithPermissionsDto } from './dto/save-role-with-permissions.dto';
 import { AuditService } from '../../audit/audit.service';
-import { ADMINISTRATOR_ROLES, AdministratorRole, isAdministratorRoleName } from '../../common/security/administrator-roles';
+import { ADMINISTRATOR_ROLES, AdministratorRole, isAdministratorRoleName, isReservedRoleName } from '../../common/security/administrator-roles';
 import { IamService } from '../iam/iam.service';
 import { BUSINESS_APPROVAL_ACTION_CODES } from '../iam/business-approval-actions';
 import {
@@ -28,9 +29,39 @@ import {
   administrationGrantMessage,
   isAdministrationActionCode,
 } from '../iam/administration-permissions';
+import { Policy } from '../iam/entities/policy.entity';
+import { PolicyStatement } from '../iam/entities/policy-statement.entity';
+import { RolePolicy } from '../iam/entities/role-policy.entity';
+import { ACTION_TO_RESOURCE_CODE } from '../iam/resource-catalog';
+import { POLICY_EFFECT } from '../iam/iam.constants';
+import { MYSQL_ERROR_CODE } from '../../common/constants/database.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
+
+/**
+ * The marker every Policy this editor creates carries in its `description` (prefixed, so the real,
+ * human-readable description stays readable in the Policy console too). It is how a role's OWN
+ * managed Policy is found again on the next save — NEVER by Policy name (which changes whenever the
+ * role is renamed) and NEVER by assuming "the role's first attached Policy" (an administrator may
+ * separately attach other Policies to this same role via the IAM console; those must never be
+ * touched, renamed or have their statements replaced by this editor). Exactly one managed Policy
+ * per role: re-saving replaces its statements wholesale, and deselecting every permission removes
+ * the Policy (and its RolePolicy attachment) entirely rather than leaving an empty policy with zero
+ * statements, which the Policy engine's own CreatePolicyDto/UpdatePolicyDto never allow.
+ */
+const MANAGED_POLICY_MARKER = '[role-permissions-editor]';
+
+const managedPolicyName = (roleName: string): string => `${roleName} — Role Permissions`.slice(0, 150);
+
+const managedPolicyDescription = (roleName: string): string =>
+  `${MANAGED_POLICY_MARKER} Auto-managed by the Role Permissions editor for role "${roleName}". Its statements are replaced ` +
+  'wholesale on every save there — edit this role\'s permissions from Role Permissions, not from the Policy console.';
+
+const isDuplicateKeyError = (err: unknown): boolean =>
+  /duplicate entry/i.test(err instanceof Error ? err.message : '') ||
+  (err as { code?: string; driverError?: { code?: string } })?.code === MYSQL_ERROR_CODE.DUP_ENTRY ||
+  (err as { driverError?: { code?: string } })?.driverError?.code === MYSQL_ERROR_CODE.DUP_ENTRY;
 
 @Injectable()
 export class RolePermissionsService {
@@ -88,6 +119,138 @@ export class RolePermissionsService {
       ...screens.filter((screen) => ADMINISTRATION_SCREEN_CODES.has(screen.code)).map((screen) => screen.code),
     ];
     if (offending.length > 0) throw new BadRequestException(administrationGrantMessage([...new Set(offending)].sort()));
+  }
+
+  /** Throws the exact same (403) RoleService.create/update throws for a reserved-SUPER_ADMIN-look-alike `roleName` —
+   *  this editor's own create (savePermissions) and rename (updateRolePermissions) paths call it so a look-alike can
+   *  never slip past THIS write path even though it never goes through RoleService itself. isReservedRoleName is the
+   *  single shared definition (common/security/administrator-roles.ts); a bare no-op for a non-reserved name. */
+  private assertNotReservedRoleName(roleName: string | undefined): void {
+    if (isReservedRoleName(roleName)) {
+      throw new ForbiddenException(`"${roleName}" is a reserved system role name and cannot be used.`);
+    }
+  }
+
+  /**
+   * Translates the tree selection just saved to `role_permissions` above into the REAL grant: a single Policy this
+   * method alone owns and fully manages for `role`, attached to it via RolePolicy — the only thing
+   * IamService.getActionCodesGrantedByPoliciesForRoles (the live authorization engine) actually reads. Runs inside
+   * the SAME transaction as the legacy `role_permissions` write (the caller's open `manager`), so the legacy rows
+   * and the real grant always commit — or roll back — together; there is never a moment where one reflects a save
+   * the other doesn't.
+   *
+   * `grantedActionIds`: the actionId of every leaf action row just written with real access (i.e. every entry of
+   * the `permissions` array that carries an `actionId` — a bare module/sub-module/screen row with no actionId is
+   * nav-visibility-only in the legacy tree and was never a real capability, so it grants nothing here either).
+   *
+   * SUPER_ADMIN (and any other administrator role) is skipped entirely: its real access already comes from the
+   * boot-time system Policy (IamService.ensureAdminPolicyGrants), which this method must never duplicate or
+   * interfere with — and IamService.validateStatements refuses the USER/ROLE resources this role's tree legitimately
+   * includes for ANY policy, managed or not (they are SUPER_ADMIN's alone — see administration-permissions.ts).
+   *
+   * Finding "this role's managed Policy" again on a later save is done by a MARKER in the Policy's own description
+   * (MANAGED_POLICY_MARKER), never by name (which must change whenever the role is renamed) and never by assuming
+   * "the role's only/first attached Policy" — an administrator may separately attach other Policies to this same
+   * role from the IAM console, and those must never be touched by this editor.
+   */
+  private async syncManagedPolicyForRole(
+    manager: EntityManager,
+    role: Pick<Role, 'id' | 'roleName'>,
+    grantedActionIds: readonly number[],
+    actorId?: number,
+  ): Promise<void> {
+    // SUPER_ADMIN (the only administrator role) is granted everything it may hold through its own boot-time system
+    // Policy — this editor's tree is shown to it purely for visibility/consistency and must never create a second,
+    // competing Policy for it (nor could it: USER/ROLE are refused by validateStatements for every other policy).
+    if (isAdministratorRoleName(role.roleName)) return;
+
+    const policyRepo = manager.getRepository(Policy);
+    const statementRepo = manager.getRepository(PolicyStatement);
+    const rolePolicyRepo = manager.getRepository(RolePolicy);
+
+    // This role's own managed Policy, if this editor has ever saved one for it before — found by the marker in its
+    // description, never by name or by "first attached", so an administrator's own separately-attached Policies on
+    // this same role are never touched, renamed, or have their statements replaced.
+    const attachments = await rolePolicyRepo.find({ where: { roleId: role.id }, relations: { policy: true } });
+    const existing = attachments.find((attachment) => attachment.policy?.description?.startsWith(MANAGED_POLICY_MARKER));
+
+    const uniqueActionIds = [...new Set(grantedActionIds)];
+    const grantedActions = uniqueActionIds.length > 0
+      ? await this.actionRepository.find({ where: { id: In(uniqueActionIds) }, select: { id: true, code: true } })
+      : [];
+
+    // Group the granted Action codes by the Resource they belong to (resource-catalog.ts's own, already-reviewed
+    // mapping — the exact mapping the Policy editor itself uses, so a selection made here means exactly what the
+    // same selection would mean if made there). A code with no Resource mapping is one of the five deliberately
+    // nav-only codes (VIEW_POLICY, ...) — never reachable from this non-SUPER_ADMIN tree in practice (Policy/Resource
+    // administration is excluded from it), but skipped defensively rather than crashing the save if it ever is.
+    const codesByResource = new Map<string, Set<string>>();
+    for (const action of grantedActions) {
+      const resourceCode = ACTION_TO_RESOURCE_CODE[action.code];
+      if (!resourceCode) continue;
+      if (!codesByResource.has(resourceCode)) codesByResource.set(resourceCode, new Set());
+      codesByResource.get(resourceCode)!.add(action.code);
+    }
+
+    if (codesByResource.size === 0) {
+      // Nothing is actually granted any more — remove the managed Policy entirely (deny-by-default), rather than
+      // leave a zero-statement Policy behind: the Policy engine's own CreatePolicyDto/UpdatePolicyDto never allow
+      // one, and an empty Policy left attached would be a dead row implying a grant that isn't there.
+      if (existing?.policy) {
+        await statementRepo.delete({ policyId: existing.policy.id });
+        await rolePolicyRepo.delete({ id: existing.id });
+        await policyRepo.softRemove(existing.policy);
+        await this.audit.record(
+          { moduleName: AUDIT_MODULE.POLICIES, entityId: existing.policy.id, action: AUDIT_ACTION.DELETE, oldValue: { roleId: role.id, roleName: role.roleName }, performedBy: actorId },
+          manager,
+        );
+      }
+      return;
+    }
+
+    const statementsInput = [...codesByResource.entries()].map(([resourceCode, codes]) => ({ resourceCode, actionCodes: [...codes] }));
+    // Re-validates against the real Resource/Action catalog (unknown codes, administration resources, cross-resource
+    // mismatches) — the exact same check every other Policy write in the system goes through, never trusted as
+    // already-safe just because it came from this editor's own tree.
+    const resolved = await this.iamService.validateStatements(statementsInput);
+
+    try {
+      if (existing?.policy) {
+        existing.policy.name = managedPolicyName(role.roleName);
+        existing.policy.description = managedPolicyDescription(role.roleName);
+        await policyRepo.save(existing.policy);
+
+        await statementRepo.delete({ policyId: existing.policy.id });
+        await statementRepo.save(
+          resolved.map((s) => statementRepo.create({ policyId: existing.policy!.id, resourceId: s.resourceId, effect: POLICY_EFFECT.ALLOW, actions: s.actions })),
+        );
+
+        await this.audit.record(
+          { moduleName: AUDIT_MODULE.POLICIES, entityId: existing.policy.id, action: AUDIT_ACTION.UPDATE, newValue: { roleId: role.id, roleName: role.roleName, statements: statementsInput }, performedBy: actorId },
+          manager,
+        );
+      } else {
+        const policy = await policyRepo.save(
+          policyRepo.create({ name: managedPolicyName(role.roleName), description: managedPolicyDescription(role.roleName), isSystem: false }),
+        );
+        await statementRepo.save(
+          resolved.map((s) => statementRepo.create({ policyId: policy.id, resourceId: s.resourceId, effect: POLICY_EFFECT.ALLOW, actions: s.actions })),
+        );
+        await rolePolicyRepo.save(rolePolicyRepo.create({ roleId: role.id, policyId: policy.id }));
+
+        await this.audit.record(
+          { moduleName: AUDIT_MODULE.POLICIES, entityId: policy.id, action: AUDIT_ACTION.CREATE, newValue: { roleId: role.id, roleName: role.roleName, statements: statementsInput }, performedBy: actorId },
+          manager,
+        );
+      }
+    } catch (err) {
+      if (isDuplicateKeyError(err)) {
+        throw new ConflictException(
+          `Could not save this role's permissions — a Policy named "${managedPolicyName(role.roleName)}" already exists. Rename or remove the conflicting Policy in the IAM console and try again.`,
+        );
+      }
+      throw err;
+    }
   }
 
   async create(dto: CreateRolePermissionDto) {
@@ -156,6 +319,12 @@ export class RolePermissionsService {
     dto: SaveRoleWithPermissionsDto,
     actorId?: number,
   ) {
+    // Before any write: the same homoglyph-resistant reserved-name check RoleService.create enforces on the
+    // primary Roles screen — this editor creates a Role row directly (see the transaction below), rather than
+    // calling RoleService.create itself (its DTO has no canBeFieldInspector field yet, and its own transaction
+    // would nest awkwardly with this one), so it must apply the identical guard itself rather than skip it.
+    this.assertNotReservedRoleName(dto.roleName);
+
     return this.dataSource.transaction(async (manager) => {
     const roleRepo = manager.getRepository(Role);
     const rolePermissionRepo = manager.getRepository(RolePermission);
@@ -304,6 +473,16 @@ export class RolePermissionsService {
         permissions,
       );
     }
+
+    // THE REAL GRANT: translates the same selection just written above (for the read-only tree/menu display) into
+    // actual access through the live authorization engine — a Policy this method owns, attached to the role via
+    // RolePolicy. Same transaction as the legacy rows above, so the two can never go out of sync with each other.
+    await this.syncManagedPolicyForRole(
+      manager,
+      role,
+      permissions.filter((p): p is RolePermission & { actionId: number } => p.actionId != null).map((p) => p.actionId),
+      actorId,
+    );
 
     // Audited inside the SAME transaction as the role + permission rows above — a thrown error
     // anywhere before this point rolls back the whole transaction, so this call only ever runs
@@ -726,6 +905,14 @@ export class RolePermissionsService {
       );
     }
 
+    // ...and the mirror image: an ORDINARY role (this one is not SUPER_ADMIN, or the branch above would already
+    // have thrown) can never be renamed INTO SUPER_ADMIN or a Unicode look-alike of it — the same homoglyph-resistant
+    // guard RoleService.update applies on the primary Roles screen, reused here (isReservedRoleName) rather than
+    // skipped just because this write path creates/updates the Role row directly instead of calling RoleService.
+    if (dto.roleName !== role.roleName) {
+      this.assertNotReservedRoleName(dto.roleName);
+    }
+
     // Captured BEFORE the delete below, as the audit's oldValue — action codes only (not full
     // RolePermission rows with their internal ids), so the audit log reads as "which actions this
     // role could do before" rather than opaque foreign-key numbers.
@@ -873,6 +1060,17 @@ export class RolePermissionsService {
       .select('a.code', 'code')
       .getRawMany<{ code: string }>()
       .then((rows) => rows.map((r) => r.code));
+
+    // THE REAL GRANT — see savePermissions' identical call for the full explanation. A re-save that deselects a
+    // permission previously granted correctly REMOVES it here too: syncManagedPolicyForRole always replaces the
+    // managed Policy's statements wholesale (or removes the Policy entirely once nothing is left), it never merges
+    // onto whatever was there before.
+    await this.syncManagedPolicyForRole(
+      manager,
+      role,
+      permissions.filter((p): p is RolePermission & { actionId: number } => p.actionId != null).map((p) => p.actionId),
+      actorId,
+    );
 
     // Same in-transaction audit guarantee as savePermissions above — only runs after the delete +
     // re-insert above have actually succeeded within this same transaction, so a thrown error

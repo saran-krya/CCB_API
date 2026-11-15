@@ -5,7 +5,8 @@ import { BillingCycleService } from '../billing-cycle/billing-cycle.service';
 import { TariffService } from '../tariff/tariff.service';
 import { CustomerService } from '../customer/customer.service';
 import { Property } from '../property/entities/property.entity';
-import { Unit, UnitStatus } from '../unit/entities/unit.entity';
+import { Unit } from '../unit/entities/unit.entity';
+import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
 import { SubMeter } from '../meter/entities/sub-meter.entity';
 import { MeterReading, ReadingApprovalStatus, ReadingValidationStatus } from '../sftp/entities/meter-reading.entity';
 import { AnomalySeverity } from '../sftp/validation.service';
@@ -96,9 +97,10 @@ export class BillingReadinessService {
   private async evaluateProperty(property: Property): Promise<BillingReadinessItem> {
     const reasons: BillingReadinessReason[] = [];
 
-    const billableUnits = await this.units.find({
-      where: { property: { id: property.id }, status: UnitStatus.ACTIVE },
-    });
+    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+      this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: property.id }),
+      'u',
+    ).getMany();
     const unitIds = billableUnits.map((u) => u.id);
 
     const cycleInfo = await this.billingCycleService.getReadingPeriodForProperty(property.id);
@@ -370,9 +372,10 @@ export class BillingReadinessService {
 
     const blockingReasons: string[] = [];
 
-    const billableUnits = await this.units.find({
-      where: { property: { id: property.id }, status: UnitStatus.ACTIVE },
-    });
+    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+      this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: property.id }),
+      'u',
+    ).getMany();
     const unitIds = billableUnits.map((u) => u.id);
 
     // ANY prior Bill Run for this exact (property, cycleVersionId) — regardless of status, and

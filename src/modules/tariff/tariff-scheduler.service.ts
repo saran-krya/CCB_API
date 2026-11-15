@@ -6,6 +6,7 @@ import { AuditService } from '../../audit/audit.service';
 import { TariffStatus, TariffVersion } from './entities/tariff-version.entity';
 import { TARIFF_AUDIT_MODULE_NAME, TariffAuditAction } from './tariff.constants';
 import { ISO_DATE_LENGTH } from '../../common/constants/time.constants';
+import { TaskRunLogService } from '../../task-run-log/task-run-log.service';
 
 @Injectable()
 export class TariffSchedulerService {
@@ -14,12 +15,20 @@ export class TariffSchedulerService {
   constructor(
     @InjectRepository(TariffVersion) private readonly versions: Repository<TariffVersion>,
     private readonly auditService: AuditService,
+    private readonly taskRunLog: TaskRunLogService,
   ) {}
 
   @Cron(CronExpression.EVERY_DAY_AT_MIDNIGHT)
   async run(): Promise<void> {
-    await this.autoDeprecateSupersededVersions();
-    await this.autoExpirePastEffectiveTo();
+    await this.taskRunLog.record(
+      'tariff:run',
+      async () => {
+        const deprecated = await this.autoDeprecateSupersededVersions();
+        const expired = await this.autoExpirePastEffectiveTo();
+        return { deprecated, expired };
+      },
+      { summarize: ({ deprecated, expired }) => `${deprecated} deprecated, ${expired} expired` },
+    );
   }
 
   async autoDeprecateSupersededVersions(): Promise<number> {

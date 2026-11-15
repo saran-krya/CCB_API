@@ -7,6 +7,7 @@ import {
 } from 'typeorm';
 
 @Entity('refresh_tokens')
+@Index(['principalType', 'userId'])
 export class RefreshToken {
   @PrimaryGeneratedColumn()
   id!: number;

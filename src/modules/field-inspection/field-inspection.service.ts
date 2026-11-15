@@ -12,6 +12,8 @@ import { UserRoleService } from '../user-role/user-role.service';
 import { LOV_CATEGORY } from '../lov/lov.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
+import { AuditService } from '../../audit/audit.service';
+import { FIELD_INSPECTION_AUDIT_MODULE_NAME, FieldInspectionAuditAction } from './field-inspection.constants';
 
 const LOV_TYPE_CATEGORY = LOV_CATEGORY.FIELD_INSPECTION_TYPE;
 const LOV_PRIORITY_CATEGORY = LOV_CATEGORY.FIELD_INSPECTION_PRIORITY;
@@ -26,6 +28,7 @@ export class FieldInspectionService {
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly lov: LovService,
     private readonly userRoles: UserRoleService,
+    private readonly audit: AuditService,
   ) {}
 
   // Every currently-anomalous, not-yet-approved reading for this property that isn't ALREADY
@@ -144,7 +147,39 @@ export class FieldInspectionService {
       where: { id: saved.id },
       relations: { property: true, assignedTo: true, requestedBy: true, readings: true },
     });
+
+    await this.recordAudit(FieldInspectionAuditAction.CREATE, saved.id, null, {
+      businessCode: saved.businessCode,
+      propertyId: saved.propertyId,
+      inspectionType: saved.inspectionType,
+      priority: saved.priority,
+      inspectionDate: saved.inspectionDate,
+      assignedToUserId: saved.assignedToUserId,
+      resolutionBy: saved.resolutionBy,
+      status: saved.status,
+      meterReadingIds: readingsWithProperty.map((r) => r.id),
+    }, requestedById ?? undefined);
+
     return this.toResponseShape(full!);
+  }
+
+  // Mirrors TariffService's own private `audit` helper (tariff.service.ts) — one call site per
+  // state-changing action, same shape passed straight to AuditService.record.
+  private async recordAudit(
+    action: FieldInspectionAuditAction,
+    entityId: number,
+    oldValue: unknown,
+    newValue: unknown,
+    performedBy?: number,
+  ): Promise<void> {
+    await this.audit.record({
+      moduleName: FIELD_INSPECTION_AUDIT_MODULE_NAME,
+      entityId,
+      action,
+      oldValue,
+      newValue,
+      performedBy,
+    });
   }
 
   private toResponseShape(r: FieldInspectionRequest) {

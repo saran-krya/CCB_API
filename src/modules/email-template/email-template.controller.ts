@@ -103,4 +103,25 @@ export class EmailTemplateController {
   reset(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser) {
     return this.templates.resetToDefault(id, user);
   }
+
+  @Get(':id/versions')
+  @ApiParam({ name: 'id', type: Number })
+  @ApiOperation({
+    summary:
+      "This template's past versions, newest first. A version is saved automatically every time the name, subject, body or active state actually changes (an edit, a reset to default, or a rollback) — never on a no-op save.",
+  })
+  listVersions(@Param('id', ParseIntPipe) id: number) {
+    return this.templates.listVersions(id);
+  }
+
+  @Post(':id/versions/:versionId/restore')
+  @ApiParam({ name: 'id', type: Number })
+  @ApiParam({ name: 'versionId', type: Number })
+  @ApiOperation({
+    summary:
+      'Makes a past version the current content again. Never destructive: the content it replaces is itself saved as a new version first, so nothing is ever lost by restoring.',
+  })
+  restoreVersion(@Param('id', ParseIntPipe) id: number, @Param('versionId', ParseIntPipe) versionId: number, @CurrentUser() user: AuthenticatedUser) {
+    return this.templates.restoreVersion(id, versionId, user);
+  }
 }

@@ -30,7 +30,8 @@ import {
   resolveSwaggerEnabled,
   resolveTrustProxy,
 } from '../../src/config/runtime-config';
-import { APP_ENVIRONMENT } from '../../src/common/constants/env.constants';
+import { APP_ENVIRONMENT, ENV_KEY } from '../../src/common/constants/env.constants';
+import { isEncryptionKeyConfigured } from '../../src/common/utils/encryption.util';
 
 type Level = 'PASS' | 'WARN' | 'FAIL' | 'INFO';
 interface Check {
@@ -120,6 +121,21 @@ async function main(): Promise<void> {
   // 7. SMTP.
   const smtp = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD'].filter((key) => !present(env[key]));
   add('Mail server (environment)', smtp.length === 0 ? 'PASS' : 'INFO', smtp.length === 0 ? 'SMTP_HOST/PORT/USER/PASSWORD are set' : `not set in the environment (${smtp.join(', ')}): e-mails (invitations, password recovery) cannot be sent until a mail server is configured`);
+
+  // 8. MFA (X1). validateEnv (above, start-up validation) already refuses MFA_ENFORCE_FOR_SUPER_ADMIN=true with
+  // no working ENCRYPTION_KEY at start-up — this is the same fact, read again here so it shows up as its own
+  // named row instead of only inside "Start-up validation"'s combined pass/fail.
+  const mfaEnforced = readBoolean(env[ENV_KEY.MFA_ENFORCE_FOR_SUPER_ADMIN], false);
+  const encryptionKeyOk = isEncryptionKeyConfigured(env);
+  if (mfaEnforced && !encryptionKeyOk) {
+    add('MFA (SUPER_ADMIN)', 'FAIL', 'MFA_ENFORCE_FOR_SUPER_ADMIN is enabled but ENCRYPTION_KEY is missing or malformed — every SUPER_ADMIN would be refused with no way to enroll. Generate one with `openssl rand -base64 32`.');
+  } else if (mfaEnforced) {
+    add('MFA (SUPER_ADMIN)', 'PASS', 'enforced — ENCRYPTION_KEY is configured');
+  } else if (encryptionKeyOk) {
+    add('MFA (SUPER_ADMIN)', 'INFO', 'available and ENCRYPTION_KEY is configured, but not enforced (MFA_ENFORCE_FOR_SUPER_ADMIN is unset) — every staff account may still enroll voluntarily');
+  } else {
+    add('MFA (SUPER_ADMIN)', 'INFO', 'not enforced and ENCRYPTION_KEY is not set — nobody can enroll until one is configured');
+  }
 
   if (!args.has('--skip-db')) await checkDependencies(env, productionLike);
 

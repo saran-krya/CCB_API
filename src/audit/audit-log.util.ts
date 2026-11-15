@@ -44,3 +44,21 @@ export function parseAuditValue(raw: string | null | undefined): unknown {
     return raw;
   }
 }
+
+/** One CSV field, RFC 4180 style: wrapped in double quotes (and every internal quote doubled) whenever it contains a
+ *  comma, a quote or a newline — never otherwise, so an ordinary cell stays readable unquoted. `null`/`undefined`
+ *  become an empty cell. */
+function csvField(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  const text = String(value);
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** Renders rows as CSV text (header row + one row each, CRLF line endings), picking each column's cell out of a row
+ *  with `columns`' accessor. Used only by the audit-log export route — kept generic (not audit-log-specific) in
+ *  case a second export ever needs the same rendering. */
+export function toCsv<T>(columns: { header: string; value: (row: T) => string | number | null | undefined }[], rows: T[]): string {
+  const lines = [columns.map((column) => csvField(column.header)).join(',')];
+  for (const row of rows) lines.push(columns.map((column) => csvField(column.value(row))).join(','));
+  return lines.join('\r\n') + '\r\n';
+}

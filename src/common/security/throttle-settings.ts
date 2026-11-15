@@ -1,5 +1,6 @@
 import { ThrottlerModuleOptions } from '@nestjs/throttler';
 import { MS_PER_SECOND } from '../constants/time.constants';
+import { getSecurityPolicyOverrides } from '../../modules/security-policy/security-policy.cache';
 
 const intFromEnv = (name: string, fallback: number): number => {
   const parsed = Number.parseInt(process.env[name] ?? '', 10);
@@ -38,12 +39,26 @@ export function throttlerModuleOptions(): ThrottlerModuleOptions {
 /**
  * The stricter per-IP limit for routes an attacker would hammer: sign-in, token refresh, customer
  * activation, password change and the admin credential actions. Resolved per request so the limits can be
- * tuned (THROTTLE_AUTH_LIMIT, default 10; THROTTLE_AUTH_TTL_SECONDS, default 60) without a rebuild. It
- * works alongside LoginAttemptsService, which locks an ACCOUNT after repeated failures regardless of IP.
+ * tuned (THROTTLE_AUTH_LIMIT, default 10; THROTTLE_AUTH_TTL_SECONDS, default 60 — or a SUPER_ADMIN's Security
+ * Policy override of either, security_policy_settings.sign_in_rate_limit_*, via SecurityPolicyService) without
+ * a rebuild or even a restart: `@Throttle(strictRateLimit())` hands NestJS's ThrottlerGuard the `limit`/`ttl`
+ * closures below AS FUNCTIONS, which it calls fresh on every single request (ThrottlerGuard.resolveValue) —
+ * never a value baked in once when this controller module first loaded. It works alongside
+ * LoginAttemptsService, which locks an ACCOUNT after repeated failures regardless of IP.
+ *
+ * `ignoreOverride`: true returns the env-only numbers as if no override existed — used only by
+ * SecurityPolicyService to show an administrator the SYSTEM DEFAULT next to their override. Every `@Throttle`
+ * call site leaves this false (the default).
  */
-export const strictRateLimit = () => ({
+export const strictRateLimit = (ignoreOverride = false) => ({
   default: {
-    limit: () => intFromEnv('THROTTLE_AUTH_LIMIT', 10),
-    ttl: () => windowMsFromEnv('THROTTLE_AUTH_TTL_SECONDS', 60),
+    limit: () => {
+      const override = ignoreOverride ? null : getSecurityPolicyOverrides().signInRateLimitMaxAttempts;
+      return override ?? intFromEnv('THROTTLE_AUTH_LIMIT', 10);
+    },
+    ttl: () => {
+      const override = ignoreOverride ? null : getSecurityPolicyOverrides().signInRateLimitWindowSeconds;
+      return override != null ? override * MS_PER_SECOND : windowMsFromEnv('THROTTLE_AUTH_TTL_SECONDS', 60);
+    },
   },
 });

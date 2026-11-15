@@ -35,8 +35,13 @@ const MAX_REMEMBERED_KEYS = 2_000;
 
 /**
  * The ONE way security-relevant events enter the audit trail (module "security", verbs in SECURITY_EVENT), so they are filterable together, carry the
- * request context (IP address, client, request id) the audit service adds, and are written best-effort: a security flow (a sign-in, a refresh, a
- * lock-out) is never failed because its trail entry could not be written — the failure is logged for the operator instead.
+ * request context (IP address, user agent, and a request id — Phase 6) the audit service adds, and are written best-effort: a
+ * security flow (a sign-in, a refresh, a lock-out) is never failed because its trail entry could not be written — the failure is logged for the
+ * operator instead.
+ *
+ * The request context itself is never looked up here: this service persists purely by calling `AuditService.record()`, which reads
+ * `RequestContextService` (src/common/context/request-context.ts) ambiently and attaches `ipAddress`/`userAgent`/`requestId` to the row when a
+ * request is in flight — exactly the same for a security event as for any other audit entry, so there is one place, not two, that does this.
  */
 @Injectable()
 export class SecurityEventService {

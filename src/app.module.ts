@@ -4,6 +4,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuditModule } from './audit/audit.module';
+import { TaskRunLogModule } from './task-run-log/task-run-log.module';
 import { RedisModule } from './redis/redis.module';
 import { AuthModule } from './auth/auth.module';
 import { BootstrapModule } from './bootstrap/bootstrap.module';
@@ -12,6 +13,9 @@ import { typeOrmConfig } from './config/typeorm.config';
 import { resolveEnvFilePath } from './config/env-file';
 import { validateEnv } from './config/env.validation';
 import { CommunityModule } from './modules/community/community.module';
+import { DevelopmentModule } from './modules/development/development.module';
+import { PhaseModule } from './modules/phase/phase.module';
+import { ProviderModule } from './modules/provider/provider.module';
 import { PropertyModule } from './modules/property/property.module';
 import { RoleModule } from './modules/role/role.module';
 import { UnitModule } from './modules/unit/unit.module';
@@ -48,7 +52,12 @@ import { GlobalSearchModule } from './modules/global-search/global-search.module
 import { SystemHealthModule } from './modules/system-health/system-health.module';
 import { EmailTemplateModule } from './modules/email-template/email-template.module';
 import { AccountInvitationModule } from './modules/account-invitation/account-invitation.module';
+import { AppBrandingModule } from './modules/app-branding/app-branding.module';
+import { SecurityPolicyModule } from './modules/security-policy/security-policy.module';
+import { IntegrationModule } from './modules/integration/integration.module';
+import { CoolingServiceModule } from './modules/cooling-service/cooling-service.module';
 import { HealthModule } from './health/health.module';
+import { MetricsModule } from './metrics/metrics.module';
 
 @Module({
   imports: [
@@ -57,6 +66,7 @@ import { HealthModule } from './health/health.module';
     ScheduleModule.forRoot(),
     TypeOrmModule.forRootAsync(typeOrmConfig),
     AuditModule,
+    TaskRunLogModule,
     RedisModule,
     MailModule,
     AuthModule,
@@ -64,6 +74,9 @@ import { HealthModule } from './health/health.module';
     UserModule,
     UserRoleModule,
     CommunityModule,
+    DevelopmentModule,
+    PhaseModule,
+    ProviderModule,
     PropertyModule,
     UnitModule,
     CustomerModule,
@@ -98,7 +111,12 @@ import { HealthModule } from './health/health.module';
     SystemHealthModule,
     EmailTemplateModule,
     AccountInvitationModule,
+    AppBrandingModule,
+    SecurityPolicyModule,
+    IntegrationModule,
+    CoolingServiceModule,
     HealthModule,
+    MetricsModule,
   ],
 })
 export class AppModule {}

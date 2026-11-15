@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 import type { RedisService } from '../redis/redis.service';
 import { HEALTH_CACHE_MS, HEALTH_MIGRATION_CACHE_MS, HEALTH_PROBE_TIMEOUT_MS, HealthService } from './health.service';
@@ -132,5 +133,80 @@ describe('HealthService', () => {
     await jest.advanceTimersByTimeAsync(5000);
     expect(exit).toHaveBeenCalledWith(1);
     exit.mockRestore();
+  });
+
+  // Phase 6 ("database-down alerting"): a DB outage used to be entirely silent in the logs — only ever a 503
+  // body to whoever happened to be polling. These confirm it now logs loudly, exactly once per transition
+  // (never once per poll for the whole outage), so a log-based alert has something real to fire on.
+  describe('dependency-down logging (database/redis)', () => {
+    let errorSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => {
+      errorSpy.mockRestore();
+    });
+
+    it('logs once, at error level, the moment the database goes down — and includes the real reason', async () => {
+      const service = make();
+      await service.ready(); // first probe, up: no transition, nothing logged for it
+
+      dataSource.query!.mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.5:3306'));
+      await jest.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      await service.ready();
+
+      const databaseLogs = errorSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.includes('database is DOWN'));
+      expect(databaseLogs).toHaveLength(1);
+      expect(databaseLogs[0][0]).toContain('ECONNREFUSED');
+    });
+
+    it('does not log again on a sustained outage — only the transition, not every poll', async () => {
+      const service = make();
+      await service.ready();
+      dataSource.query!.mockRejectedValue(new Error('still down'));
+      await jest.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      await service.ready();
+      await jest.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      await service.ready();
+      await jest.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      await service.ready();
+
+      const databaseLogs = errorSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.includes('database is DOWN'));
+      expect(databaseLogs).toHaveLength(1);
+    });
+
+    it('logs a recovery when the database comes back up after being down', async () => {
+      const service = make();
+      dataSource.query!.mockRejectedValue(new Error('down'));
+      await service.ready();
+
+      dataSource.query!.mockResolvedValue([{ 1: 1 }]);
+      await jest.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      await service.ready();
+
+      const recoveryLogs = errorSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.includes('database has RECOVERED'));
+      expect(recoveryLogs).toHaveLength(1);
+    });
+
+    it('the very first probe ever being up logs nothing — a normal boot is silent', async () => {
+      await make().ready();
+      expect(errorSpy).not.toHaveBeenCalled();
+    });
+
+    it('tracks Redis the same way, independently of the database', async () => {
+      const service = make();
+      await service.ready();
+
+      redis.ping!.mockRejectedValue(new Error('redis connection refused'));
+      await jest.advanceTimersByTimeAsync(HEALTH_CACHE_MS + 1);
+      await service.ready();
+
+      const redisLogs = errorSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.includes('redis is DOWN'));
+      const databaseLogs = errorSpy.mock.calls.filter(([msg]) => typeof msg === 'string' && msg.includes('database is DOWN'));
+      expect(redisLogs).toHaveLength(1);
+      expect(databaseLogs).toHaveLength(0);
+    });
   });
 });

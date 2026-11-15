@@ -65,12 +65,26 @@ export const PMODULES: SeedPModule[] = [
     displayOrder: 1,
   },
   {
+    // No url of its own any more — Community, Development, Phase, Property and Unit are five
+    // independent, peer business-configuration modules (confirmed requirement), not a single page
+    // with nested drill-down. This now groups them the same way SYSTEM_ADMIN/METER_MANAGEMENT group
+    // their own independent children: each child SubModule below carries its own url, including
+    // Community's own ('COMMUNITY' -> '/communities', already seeded further down this file).
     moduleName: 'Community Management',
     code: 'COMMUNITY_MANAGEMENT',
-    type: 'PAGE',
+    type: 'MENU',
     icon: 'Building2',
-    url: '/communities',
     displayOrder: 2,
+  },
+  {
+    moduleName: 'Provider Management',
+    code: 'PROVIDER_MANAGEMENT',
+    type: 'PAGE',
+    icon: 'Handshake',
+    url: '/providers',
+    // A distinctly high, collision-free value — sorts after every existing module without needing
+    // to renumber the rest of this already-large, order-sensitive array for a cosmetic nav position.
+    displayOrder: 100,
   },
   {
     moduleName: 'Customer Management',
@@ -536,16 +550,50 @@ export const SCREENS: SeedScreen[] = [
     displayOrder: 1,
   },
   {
+    // Independent top-level sidebar entry (own url), same as Community's row above — these five
+    // sub-modules are peer business-configuration modules, not a drill-down tree rooted at Community
+    // (confirmed business requirement: each must be independently reachable from the sidebar, with
+    // Community/Development/Phase relationships preserved via contextual links instead of nested URLs).
     pModuleCode: 'COMMUNITY_MANAGEMENT',
     name: 'Property',
     code: 'PROPERTY',
+    url: '/properties',
     displayOrder: 2,
   },
   {
     pModuleCode: 'COMMUNITY_MANAGEMENT',
     name: 'Unit',
     code: 'UNIT',
+    url: '/units',
     displayOrder: 3,
+  },
+  {
+    pModuleCode: 'COMMUNITY_MANAGEMENT',
+    name: 'Development',
+    code: 'DEVELOPMENT',
+    url: '/developments',
+    displayOrder: 4,
+  },
+  {
+    pModuleCode: 'COMMUNITY_MANAGEMENT',
+    name: 'Phase',
+    code: 'PHASE',
+    url: '/phases',
+    displayOrder: 5,
+  },
+  {
+    pModuleCode: 'PROVIDER_MANAGEMENT',
+    name: 'Provider',
+    code: 'PROVIDER',
+    url: '/providers',
+    displayOrder: 1,
+  },
+  {
+    pModuleCode: 'PROVIDER_MANAGEMENT',
+    name: 'Provider Assignment',
+    code: 'PROVIDER_ASSIGNMENT',
+    url: '/providers/assignments',
+    displayOrder: 2,
   },
 
   {
@@ -1072,6 +1120,142 @@ export const ACTIONS: SeedAction[] = [
     code: ACTION_CODES.COMMUNITY_STATUS,
     description: 'Activate or deactivate a community',
   },
+  {
+    screenCode: 'COMMUNITY',
+    name: 'Bulk Import Communities',
+    code: ACTION_CODES.IMPORT_COMMUNITY,
+    description: 'Bulk-create communities from an uploaded Excel file',
+  },
+
+  {
+    screenCode: 'DEVELOPMENT',
+    name: 'View Development',
+    code: ACTION_CODES.VIEW_DEVELOPMENT,
+    description: 'View development list and detail pages',
+  },
+  {
+    screenCode: 'DEVELOPMENT',
+    name: 'Create Development',
+    code: ACTION_CODES.CREATE_DEVELOPMENT,
+    description: 'Access the create-development form',
+  },
+  {
+    screenCode: 'DEVELOPMENT',
+    name: 'Edit Development',
+    code: ACTION_CODES.EDIT_DEVELOPMENT,
+    description: 'Access the edit-development form',
+  },
+  {
+    screenCode: 'DEVELOPMENT',
+    name: 'Delete Development',
+    code: ACTION_CODES.DELETE_DEVELOPMENT,
+    description: 'Delete a development',
+  },
+  {
+    screenCode: 'DEVELOPMENT',
+    name: 'Change Development Status',
+    code: ACTION_CODES.DEVELOPMENT_STATUS,
+    description: 'Activate or deactivate a development',
+  },
+  {
+    screenCode: 'DEVELOPMENT',
+    name: 'Bulk Import Developments',
+    code: ACTION_CODES.IMPORT_DEVELOPMENT,
+    description: 'Bulk-create developments from an uploaded Excel file',
+  },
+
+  {
+    screenCode: 'PHASE',
+    name: 'View Phase',
+    code: ACTION_CODES.VIEW_PHASE,
+    description: 'View phase list and detail pages',
+  },
+  {
+    screenCode: 'PHASE',
+    name: 'Create Phase',
+    code: ACTION_CODES.CREATE_PHASE,
+    description: 'Access the create-phase form',
+  },
+  {
+    screenCode: 'PHASE',
+    name: 'Edit Phase',
+    code: ACTION_CODES.EDIT_PHASE,
+    description: 'Access the edit-phase form',
+  },
+  {
+    screenCode: 'PHASE',
+    name: 'Delete Phase',
+    code: ACTION_CODES.DELETE_PHASE,
+    description: 'Delete a phase',
+  },
+  {
+    screenCode: 'PHASE',
+    name: 'Change Phase Status',
+    code: ACTION_CODES.PHASE_STATUS,
+    description: 'Activate or deactivate a phase',
+  },
+  {
+    screenCode: 'PHASE',
+    name: 'Bulk Import Phases',
+    code: ACTION_CODES.IMPORT_PHASE,
+    description: 'Bulk-create phases from an uploaded Excel file',
+  },
+
+  {
+    screenCode: 'PROVIDER',
+    name: 'View Provider',
+    code: ACTION_CODES.VIEW_PROVIDER,
+    description: 'View the CSP/BSP provider master list and detail pages',
+  },
+  {
+    screenCode: 'PROVIDER',
+    name: 'Create Provider',
+    code: ACTION_CODES.CREATE_PROVIDER,
+    description: 'Access the create-provider form',
+  },
+  {
+    screenCode: 'PROVIDER',
+    name: 'Edit Provider',
+    code: ACTION_CODES.EDIT_PROVIDER,
+    description: 'Access the edit-provider form',
+  },
+  {
+    screenCode: 'PROVIDER',
+    name: 'Delete Provider',
+    code: ACTION_CODES.DELETE_PROVIDER,
+    description: 'Delete a provider',
+  },
+  {
+    screenCode: 'PROVIDER',
+    name: 'Change Provider Status',
+    code: ACTION_CODES.PROVIDER_STATUS,
+    description: 'Activate or deactivate a provider',
+  },
+  {
+    screenCode: 'PROVIDER',
+    name: 'Manage CSP Assignment Policy',
+    code: ACTION_CODES.MANAGE_CSP_ASSIGNMENT_POLICY,
+    description: 'Change the SINGLE/MULTIPLE CSP assignment policy at runtime',
+  },
+
+  {
+    screenCode: 'PROVIDER_ASSIGNMENT',
+    name: 'View Provider Assignment',
+    code: ACTION_CODES.VIEW_PROVIDER_ASSIGNMENT,
+    description: 'View CSP/BSP assignments for communities and properties',
+  },
+  {
+    screenCode: 'PROVIDER_ASSIGNMENT',
+    name: 'Create Provider Assignment',
+    code: ACTION_CODES.CREATE_PROVIDER_ASSIGNMENT,
+    description: 'Assign a CSP or BSP to a community or property',
+  },
+  {
+    screenCode: 'PROVIDER_ASSIGNMENT',
+    name: 'Edit Provider Assignment',
+    code: ACTION_CODES.EDIT_PROVIDER_ASSIGNMENT,
+    description: 'Update or close a provider assignment',
+  },
 
   {
     screenCode: 'PROPERTY',
@@ -1103,6 +1287,12 @@ export const ACTIONS: SeedAction[] = [
     code: ACTION_CODES.PROPERTY_STATUS,
     description: 'Activate or deactivate a property',
   },
+  {
+    screenCode: 'PROPERTY',
+    name: 'Bulk Import Properties',
+    code: ACTION_CODES.IMPORT_PROPERTY,
+    description: 'Bulk-create properties from an uploaded Excel file',
+  },
 
   {
     screenCode: 'UNIT',
@@ -1133,6 +1323,24 @@ export const ACTIONS: SeedAction[] = [
     name: 'Change Unit Occupancy',
     code: ACTION_CODES.UNIT_OCCUPANCY,
     description: 'Change a unit\'s occupancy status',
+  },
+  {
+    screenCode: 'UNIT',
+    name: 'View Cooling Service Agreement',
+    code: ACTION_CODES.VIEW_COOLING_SERVICE,
+    description: 'View a unit\'s cooling service agreement and its history',
+  },
+  {
+    screenCode: 'UNIT',
+    name: 'Manage Cooling Service Agreement',
+    code: ACTION_CODES.MANAGE_COOLING_SERVICE,
+    description: 'Create, activate, suspend, resume or terminate a unit\'s cooling service agreement',
+  },
+  {
+    screenCode: 'UNIT',
+    name: 'Bulk Import Units',
+    code: ACTION_CODES.IMPORT_UNIT,
+    description: 'Bulk-create units from an uploaded Excel file',
   },
 
   {

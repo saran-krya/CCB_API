@@ -19,6 +19,7 @@ const NEW_PASSWORD = 'A-Long-New-Passw0rd!';
 function build() {
   const users = {
     findOne: jest.fn().mockResolvedValue({ id: TARGET_ID, email: 'target@example.test' }),
+    findByIdWithPasswordHash: jest.fn().mockResolvedValue({ passwordHash: 'old-hashed-password' }),
     adminSetPasswordHash: jest.fn().mockResolvedValue(undefined),
     clearPasswordHash: jest.fn().mockResolvedValue(undefined),
   };
@@ -28,6 +29,7 @@ function build() {
     assertNotInitialAdministrator: jest.fn().mockResolvedValue(undefined),
   };
   const audit = { record: jest.fn().mockResolvedValue(undefined) };
+  const passwordHistory = { record: jest.fn().mockResolvedValue(undefined), isReused: jest.fn().mockResolvedValue(false) };
   const service = new AuthService(
     users as any,
     userRoles as any,
@@ -41,8 +43,13 @@ function build() {
     {} as any, // RefreshToken repository
     {} as any, // UserDevice repository
     {} as any, // UserLoginHistory repository
+    undefined, // LoginAttemptsService
+    undefined, // SessionLivenessService
+    undefined, // SecurityEventService
+    undefined, // MfaService
+    passwordHistory as any,
   );
-  return { service, users, userRoles, audit };
+  return { service, users, userRoles, audit, passwordHistory };
 }
 
 beforeEach(() => {
@@ -144,6 +151,24 @@ describe('AuthService.adminResetPassword — a reset hands the actor a login, so
 
     expect(t.userRoles.assertActorMayTakeOverAccount).toHaveBeenCalledWith(SUPER_ADMIN, TARGET_ID, 'reset the password of');
     expect(t.users.adminSetPasswordHash).toHaveBeenCalledTimes(1);
+  });
+
+  it('USR-1: records the hash this reset just replaced in password history, never the new one', async () => {
+    const t = build();
+
+    await t.service.adminResetPassword(TARGET_ID, { newPassword: NEW_PASSWORD } as any, ADMIN);
+
+    expect(t.users.findByIdWithPasswordHash).toHaveBeenCalledWith(TARGET_ID);
+    expect(t.passwordHistory.record).toHaveBeenCalledWith(TARGET_ID, 'old-hashed-password');
+  });
+
+  it('USR-1: a refusal writes no password-history row either', async () => {
+    const t = build();
+    t.userRoles.assertActorMayTakeOverAccount.mockRejectedValue(new ForbiddenException('beyond your scope'));
+
+    await expect(t.service.adminResetPassword(TARGET_ID, { newPassword: NEW_PASSWORD } as any, ADMIN)).rejects.toThrow('beyond your scope');
+
+    expect(t.passwordHistory.record).not.toHaveBeenCalled();
   });
 });
 

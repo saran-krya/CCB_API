@@ -1,10 +1,12 @@
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
+import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AttributeController } from './attribute.controller';
 import { AttributeService } from './attribute.service';
 import { Attribute, AttributeScope, AttributeValueType } from './entities/attribute.entity';
+import { ATTRIBUTE_KEY } from './attribute.constants';
 import { AuditService } from '../../audit/audit.service';
 import { RedisService } from '../../redis/redis.service';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
@@ -246,6 +248,79 @@ describe('AttributeService.update — actor roles', () => {
   });
 });
 
+// A raw MySQL duplicate-key violation on `attributes.key` (see 1796200000000-AddAttributeKeyUniqueConstraint)
+// must never leak out of update() as a bare QueryFailedError/500 — it is translated into a clear 409.
+// `key` is immutable via UpdateAttributeDto today, so the repository mock below is the only way to exercise
+// this translation; it stands in for the unique-constraint violation a real MySQL driver would raise.
+describe('AttributeService.update — duplicate-key translation', () => {
+  let service: AttributeService;
+  let attributesRepo: { findOne: jest.Mock; save: jest.Mock };
+  let rolesHaveAction: jest.Mock;
+  let redis: { del: jest.Mock };
+  let audit: { record: jest.Mock };
+
+  const FINANCE = 5;
+
+  const moduleAttribute = (): Partial<Attribute> => ({
+    id: 2,
+    scope: AttributeScope.MODULE,
+    key: 'REPORTING_MANAGER_MANDATORY',
+    label: 'Reporting Manager Mandatory',
+    valueType: AttributeValueType.BOOLEAN,
+    value: 'false',
+    customerValue: null,
+    editable: true,
+  });
+
+  beforeEach(async () => {
+    attributesRepo = { findOne: jest.fn().mockResolvedValue(moduleAttribute()), save: jest.fn() };
+    rolesHaveAction = jest.fn().mockResolvedValue(true);
+    redis = { del: jest.fn().mockResolvedValue(undefined) };
+    audit = { record: jest.fn().mockResolvedValue(undefined) };
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        AttributeService,
+        { provide: getRepositoryToken(Attribute), useValue: attributesRepo },
+        { provide: AuditService, useValue: audit },
+        { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: RolePermissionsService, useValue: { rolesHaveAction } },
+        { provide: RedisService, useValue: redis },
+      ],
+    }).compile();
+
+    service = moduleRef.get(AttributeService);
+  });
+
+  it('a QueryFailedError with driverError.code ER_DUP_ENTRY becomes a ConflictException with the clear message, not a raw 500', async () => {
+    const queryFailedError = Object.assign(new Error("Duplicate entry 'X' for key 'IDX_b478f4646843565d265c124fc3'"), {
+      driverError: { code: 'ER_DUP_ENTRY' },
+    });
+    attributesRepo.save.mockRejectedValue(queryFailedError);
+
+    await expect(service.update(2, { value: 'true' }, 7, ['FINANCE'], [FINANCE])).rejects.toThrow(
+      new ConflictException(ERROR_MESSAGES.ATTRIBUTE_KEY_ALREADY_EXISTS),
+    );
+    expect(audit.record).not.toHaveBeenCalled();
+    expect(redis.del).not.toHaveBeenCalled();
+  });
+
+  it('any other save failure is rethrown unchanged — only ER_DUP_ENTRY is translated', async () => {
+    const otherError = new Error('connection lost');
+    attributesRepo.save.mockRejectedValue(otherError);
+
+    await expect(service.update(2, { value: 'true' }, 7, ['FINANCE'], [FINANCE])).rejects.toThrow(otherError);
+  });
+
+  it('the happy path (no duplicate) is unaffected — value is saved, cache invalidated, and the change audited', async () => {
+    attributesRepo.save.mockImplementation((entity) => Promise.resolve(entity));
+
+    await expect(service.update(2, { value: 'true' }, 7, ['FINANCE'], [FINANCE])).resolves.toBeDefined();
+    expect(redis.del).toHaveBeenCalledWith('attribute:REPORTING_MANAGER_MANDATORY');
+    expect(audit.record).toHaveBeenCalled();
+  });
+});
+
 // The controller is the seam where the principal becomes the service's actor arguments — it must hand
 // over the LIVE role names and ids (principal.roleNames / roleIds), never the singular claims.
 describe('AttributeController.update — passes the actor\'s live role set', () => {
@@ -269,5 +344,144 @@ describe('AttributeController.update — passes the actor\'s live role set', () 
     await controller.update(1, { value: '60' }, undefined);
 
     expect(update).toHaveBeenCalledWith(1, { value: '60' }, undefined, undefined, undefined);
+  });
+});
+
+// Phase 6: "import column labels overwritten on every API startup" — ensureCriticalDefaults used to force
+// every MASTER_METER_IMPORT_COLUMNS / SUB_METER_IMPORT_COLUMNS column's displayLabel back to the hardcoded
+// seed value on every boot, silently reverting any admin customization. The fix tracks each column's last
+// known AUTO-seeded label (`seededDisplayLabel`, stored inside the same JSON blob) to tell "still at the
+// stale seed default" apart from "an admin renamed this" — only the former is ever overwritten.
+describe('AttributeService.ensureCriticalDefaults — import column label relabeling', () => {
+  let service: AttributeService;
+  let attributesRepo: {
+    findOne: jest.Mock;
+    delete: jest.Mock;
+    update: jest.Mock;
+    create: jest.Mock;
+    save: jest.Mock;
+    createQueryBuilder: jest.Mock;
+  };
+
+  // The real, current seed labels for these three MASTER_METER_IMPORT_COLUMNS fields (buildAttributeSeed,
+  // this same file) — kept in sync by hand since the seed array isn't exported; a mismatch here would make
+  // these tests fail loudly rather than silently assume the wrong "current seed" value.
+  const SEEDED_MASTER_METER_ID_LABEL = 'Master Meter ID';
+  const SEEDED_SERIAL_NUMBER_LABEL = 'Serial Number';
+  const SEEDED_DTU_ID_LABEL = 'DTU ID';
+  const SEEDED_COMMUNITY_LABEL = 'Community Code';
+
+  const masterMeterImportColumnsRow = (columns: unknown[]) => ({
+    key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS,
+    value: JSON.stringify(columns),
+  });
+
+  beforeEach(async () => {
+    attributesRepo = {
+      findOne: jest.fn(),
+      delete: jest.fn().mockResolvedValue(undefined),
+      update: jest.fn().mockResolvedValue(undefined),
+      create: jest.fn().mockImplementation((entity) => entity),
+      save: jest.fn().mockImplementation((entity) => Promise.resolve(entity)),
+      createQueryBuilder: jest.fn().mockReturnValue({
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue(undefined),
+      }),
+    };
+
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        AttributeService,
+        { provide: getRepositoryToken(Attribute), useValue: attributesRepo },
+        { provide: AuditService, useValue: { record: jest.fn() } },
+        { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue(30) } },
+        { provide: RolePermissionsService, useValue: { rolesHaveAction: jest.fn() } },
+        { provide: RedisService, useValue: { del: jest.fn() } },
+      ],
+    }).compile();
+
+    service = moduleRef.get(AttributeService);
+  });
+
+  /** Every key other than MASTER_METER_IMPORT_COLUMNS resolves to a truthy "already exists" row (so the
+   *  create-missing-rows loop skips it) with no usable `value` (so the relabeling pass's JSON.parse throws
+   *  and is caught/skipped for it) — keeps every test's assertions focused on the one column config under
+   *  test, exactly like SUB_METER_IMPORT_COLUMNS being left out is a deliberate no-op here, not an oversight:
+   *  it shares this exact method body, so one key's behavior already proves the logic for both. */
+  function mockFindOne(masterRow: ReturnType<typeof masterMeterImportColumnsRow>) {
+    attributesRepo.findOne.mockImplementation(({ where: { key } }: { where: { key: string } }) =>
+      Promise.resolve(key === ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS ? masterRow : {}),
+    );
+  }
+
+  it('a column with no seededDisplayLabel yet (every row from before this fix) starts tracking without changing its label', async () => {
+    mockFindOne(masterMeterImportColumnsRow([{ internalField: 'masterMeterId', displayLabel: SEEDED_MASTER_METER_ID_LABEL, mandatory: true }]));
+
+    await service.ensureCriticalDefaults();
+
+    expect(attributesRepo.update).toHaveBeenCalledWith(
+      { key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS },
+      { value: JSON.stringify([{ internalField: 'masterMeterId', displayLabel: SEEDED_MASTER_METER_ID_LABEL, mandatory: true, seededDisplayLabel: SEEDED_MASTER_METER_ID_LABEL }]) },
+    );
+  });
+
+  it('a column already tracked and still matching the seed is left completely untouched', async () => {
+    mockFindOne(
+      masterMeterImportColumnsRow([
+        { internalField: 'serialNumber', displayLabel: SEEDED_SERIAL_NUMBER_LABEL, seededDisplayLabel: SEEDED_SERIAL_NUMBER_LABEL, mandatory: true },
+      ]),
+    );
+
+    await service.ensureCriticalDefaults();
+
+    // `update` is still called once more, unconditionally, for an unrelated group-description backfill this
+    // same method also does (see the end of refreshRelabeledColumnConfigs) — only the column-relabeling call
+    // (keyed on MASTER_METER_IMPORT_COLUMNS itself) is this test's concern, and it must not happen.
+    expect(attributesRepo.update).not.toHaveBeenCalledWith({ key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS }, expect.anything());
+  });
+
+  it('an admin-customized label survives a restart — never reverted back to the seed default', async () => {
+    const adminLabel = 'My Custom DTU Label';
+    mockFindOne(
+      masterMeterImportColumnsRow([{ internalField: 'dtuId', displayLabel: adminLabel, seededDisplayLabel: SEEDED_DTU_ID_LABEL, mandatory: true }]),
+    );
+
+    await service.ensureCriticalDefaults();
+
+    // The seed for 'dtuId' has not changed (still SEEDED_DTU_ID_LABEL) since this column was last tracked,
+    // so there is nothing new to record either — the admin's label is never touched, and no write happens
+    // (the unrelated group-description backfill still fires regardless — see the previous test's note).
+    expect(attributesRepo.update).not.toHaveBeenCalledWith({ key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS }, expect.anything());
+  });
+
+  it('when the code-level seed changes, an admin customization still wins — only the tracked seed value is refreshed', async () => {
+    const adminLabel = 'My Custom Community Label';
+    const staleTrackedSeed = 'Community'; // simulates "the seed used to say this, before a later code change"
+    mockFindOne(
+      masterMeterImportColumnsRow([{ internalField: 'community', displayLabel: adminLabel, seededDisplayLabel: staleTrackedSeed, mandatory: true }]),
+    );
+
+    await service.ensureCriticalDefaults();
+
+    expect(attributesRepo.update).toHaveBeenCalledWith(
+      { key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS },
+      { value: JSON.stringify([{ internalField: 'community', displayLabel: adminLabel, seededDisplayLabel: SEEDED_COMMUNITY_LABEL, mandatory: true }]) },
+    );
+  });
+
+  it('an un-customized column DOES pick up a genuine seed-label change', async () => {
+    const staleTrackedSeed = 'Community'; // the OLD seed value this column was last auto-set to
+    mockFindOne(
+      masterMeterImportColumnsRow([{ internalField: 'community', displayLabel: staleTrackedSeed, seededDisplayLabel: staleTrackedSeed, mandatory: true }]),
+    );
+
+    await service.ensureCriticalDefaults();
+
+    expect(attributesRepo.update).toHaveBeenCalledWith(
+      { key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS },
+      { value: JSON.stringify([{ internalField: 'community', displayLabel: SEEDED_COMMUNITY_LABEL, seededDisplayLabel: SEEDED_COMMUNITY_LABEL, mandatory: true }]) },
+    );
   });
 });

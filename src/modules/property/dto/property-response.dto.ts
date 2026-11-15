@@ -14,6 +14,8 @@ export class PropertyListDto {
   @ApiProperty({ description: 'ISO-8601 date string' }) createdDate!: string;
   @ApiProperty() communityId!: number;
   @ApiProperty() communityName!: string;
+  @ApiPropertyOptional() phaseId!: number | null;
+  @ApiPropertyOptional() phaseName!: string | null;
 }
 
 export class PropertyUnitDto {
@@ -50,6 +52,8 @@ export class PropertyDetailDto {
   @ApiPropertyOptional() contactPhone!: string | null;
   @ApiProperty() communityId!: number;
   @ApiProperty() communityName!: string;
+  @ApiPropertyOptional() phaseId!: number | null;
+  @ApiPropertyOptional() phaseName!: string | null;
   @ApiProperty() totalUnits!: number;
   @ApiProperty() residentialUnits!: number;
   @ApiProperty() commercialUnits!: number;

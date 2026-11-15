@@ -14,8 +14,10 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'crypto';
 import { IsNull, MoreThan, Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { Actor, actorUserId } from '../common/security/actor';
-import { isStrongPassword } from '../common/validators/strong-password.validator';
+import { effectivePasswordLimits, isStrongPassword } from '../common/validators/strong-password.validator';
+import { getSecurityPolicyOverrides } from '../modules/security-policy/security-policy.cache';
 import { FailureOutcome, LoginAttemptsService, LockState } from './login-attempts.service';
+import { PasswordHistoryService } from './password-history.service';
 import { SecurityEventService } from '../audit/security-event.service';
 import { UserService } from '../modules/user/user.service';
 import { UserRoleService } from '../modules/user-role/user-role.service';
@@ -43,6 +45,8 @@ import { SessionConfigDto } from './dto/session-config-response.dto';
 import { CreateAuditLogDto } from '../audit/dto/create-audit-log.dto';
 import { parseUserAgent } from './device-info.util';
 import { SessionLivenessService } from './session-liveness.service';
+import { MfaService } from './mfa.service';
+import { MfaRequiredResponseDto } from './dto/mfa-required-response.dto';
 import { SessionScope, findLiveFamilies, revokeUserSessions } from './session-revocation';
 import {
   DEFAULT_SESSION_TIMEOUT_MINUTES,
@@ -125,6 +129,15 @@ export class AuthService {
     // service without it; the running app always provides it (AuditModule is global).
     @Optional()
     private readonly security?: SecurityEventService,
+    // MFA (X1). Optional only so a test can build the service without it, same as the three above — but unlike
+    // them, once an account actually has mfaEnabled=true this is called WITHOUT optional-chaining (`this.mfa!.`):
+    // a missing MfaService at that point is a misconfiguration that must fail loudly, never a silent MFA bypass.
+    @Optional()
+    private readonly mfa?: MfaService,
+    // Password-history / reuse-prevention (USR-1), staff accounts only. Optional only so a test can build the
+    // service without it, same convention as the four above; the running app always provides it (AuthModule).
+    @Optional()
+    private readonly passwordHistory?: PasswordHistoryService,
   ) {}
 
   /** Tries the staff User table first (the existing, larger population), then falls back to
@@ -132,7 +145,7 @@ export class AuthService {
    *  a merge. Logs only the outcome and which table matched (never the password/hash) — enough to
    *  tell "no such account", "wrong password", and "which session type" apart from the server logs
    *  without ever exposing credentials. */
-  async login(dto: LoginDto, deviceCtx?: DeviceContext): Promise<TokenResponseDto> {
+  async login(dto: LoginDto, deviceCtx?: DeviceContext): Promise<TokenResponseDto | MfaRequiredResponseDto> {
     const clientIp = deviceCtx?.ipAddress;
     // Refused with 429 BEFORE any credential is checked while this account or this IP is locked from
     // repeated failures — so a correct guess during the lock-out is not even confirmed.
@@ -176,22 +189,20 @@ export class AuthService {
         throw new UnauthorizedException(ERROR_MESSAGES.INVALID_CREDENTIALS);
       }
 
+      // The password is correct — clear the lock-out counters now regardless of what MFA does next (a
+      // correct password is a correct password; MFA is a SEPARATE factor, not a re-run of this one).
       await this.attempts?.recordSuccess(dto.email, clientIp);
-      await this.users.updateLastLogin(user.id);
-      await this.insertLoginHistory(PRINCIPAL_TYPE.STAFF, user.id, deviceCtx);
-      this.logger.log(`Staff login succeeded for ${maskEmail(dto.email)} (userId=${user.id})`);
 
-      const tokens = await this.issueTokenPair(
-        { sub: user.id, email: user.email, roleId: primaryRole.roleId, roleName: primaryRole.roleName, type: PRINCIPAL_TYPE.STAFF },
-        undefined,
-        deviceCtx,
-        dto.rememberMe === true,
-      );
+      // X1: the password step ends here for an MFA-enabled account — updateLastLogin/insertLoginHistory/token
+      // issuance all wait for completeMfaLogin, which runs this exact tail (issueStaffTokens) once the second
+      // factor also succeeds. Without this split, a login history row and a working access token would exist
+      // for an attempt that never actually produced a valid code.
+      if (user.mfaEnabled) {
+        const mfaToken = await this.mfa!.beginLoginChallenge(user.id, dto.rememberMe === true, clientIp);
+        return { mfaRequired: true, mfaToken };
+      }
 
-      // A real, usable session either way — this flag only tells the frontend to route the user
-      // through the mandatory change-password screen before the normal app shell, it never narrows
-      // what the access token itself can do server-side (every other endpoint stays unaffected).
-      return user.mustChangePassword ? { ...tokens, mustChangePassword: true } : tokens;
+      return this.issueStaffTokens(user.id, user.email, user.mustChangePassword, primaryRole, deviceCtx, dto.rememberMe === true, `Staff login succeeded for ${maskEmail(dto.email)} (userId=${user.id})`);
     }
 
     const customer = await this.customers.findByEmailForLogin(dto.email);
@@ -235,6 +246,53 @@ export class AuthService {
       deviceCtx,
       dto.rememberMe === true,
     );
+  }
+
+  /** The tail of a successful staff sign-in — updateLastLogin, the login-history row, and the token pair
+   *  itself — shared by the direct (non-MFA) path in login() above and by completeMfaLogin below, which only
+   *  reaches here once the SECOND factor also succeeds. `primaryRole` is passed in rather than re-resolved:
+   *  login() already has it (and must, to decide the MFA branch above), and completeMfaLogin resolves its own. */
+  private async issueStaffTokens(
+    userId: number,
+    email: string,
+    mustChangePassword: boolean,
+    primaryRole: { roleId: number; roleName: string },
+    deviceCtx: DeviceContext | undefined,
+    rememberMe: boolean,
+    successLogMessage: string,
+  ): Promise<TokenResponseDto> {
+    await this.users.updateLastLogin(userId);
+    await this.insertLoginHistory(PRINCIPAL_TYPE.STAFF, userId, deviceCtx);
+    this.logger.log(successLogMessage);
+
+    const tokens = await this.issueTokenPair(
+      { sub: userId, email, roleId: primaryRole.roleId, roleName: primaryRole.roleName, type: PRINCIPAL_TYPE.STAFF },
+      undefined,
+      deviceCtx,
+      rememberMe,
+    );
+
+    // A real, usable session either way — this flag only tells the frontend to route the user through the
+    // mandatory change-password screen before the normal app shell, it never narrows what the access token
+    // itself can do server-side (every other endpoint stays unaffected).
+    return mustChangePassword ? { ...tokens, mustChangePassword: true } : tokens;
+  }
+
+  /** Step two of a sign-in for an MFA-enabled account: verifies `code` (TOTP or a recovery code) against the
+   *  challenge `mfaToken` named (MfaService.completeLoginChallenge), then runs the exact same token-issuing
+   *  tail login() would have run directly if MFA had not been in the way. `mfaToken` carries no identity or
+   *  authorization of its own — only MfaService's own server-side record of which account it belongs to and
+   *  the "Remember me" choice from the password step. */
+  async completeMfaLogin(mfaToken: string, code: string, deviceCtx?: DeviceContext): Promise<TokenResponseDto> {
+    const { userId, rememberMe } = await this.mfa!.completeLoginChallenge(mfaToken, code, deviceCtx?.ipAddress);
+
+    const account = await this.users.findEmailAndPasswordState(userId);
+    const primaryRole = await this.userRoles.getPrimaryRole(userId);
+    // The account was deleted, deactivated or lost its last role between the password step and this one — an
+    // edge case, not a path a normal sign-in takes; refused the same generic way an invalid credential is.
+    if (!account || !primaryRole) throw new UnauthorizedException(ERROR_MESSAGES.INVALID_CREDENTIALS);
+
+    return this.issueStaffTokens(userId, account.email, account.mustChangePassword, primaryRole, deviceCtx, rememberMe, `Staff login succeeded (MFA) for userId=${userId}`);
   }
 
   /** Re-verifies against the SAME table the original session was issued from — `stored.principalType`
@@ -437,10 +495,13 @@ export class AuthService {
     }
     await this.attempts?.recordSuccess(account.email, clientIp);
 
-    await this.assertPasswordIsNew(dto.newPassword, account.passwordHash);
+    await this.assertPasswordIsNew(dto.newPassword, account.passwordHash, principalType, principal.sub);
     const newHash = await bcrypt.hash(dto.newPassword, PASSWORD_HASH_ROUNDS);
     if (principalType === PRINCIPAL_TYPE.STAFF) {
       await this.users.setPasswordHash(principal.sub, newHash);
+      // USR-1: records the hash this change just replaced (never the new one) — see PasswordHistoryService's
+      // own doc comment. Staff accounts only; no equivalent for Customer, the other branch below.
+      await this.passwordHistory?.record(principal.sub, account.passwordHash);
       this.logger.log(`Password changed for staff userId=${principal.sub}`);
     } else {
       await this.customers.setPasswordHash(principal.sub, newHash);
@@ -464,19 +525,29 @@ export class AuthService {
   // until it's returned in the response.
   private generateSecurePassword(length = 20): string {
     const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*';
+    // A SUPER_ADMIN may have raised the effective minimum length above the default 20 (Security Policy, up to
+    // PASSWORD_MAX_BYTES) — never generate fewer characters than that, or this loop could never find a candidate
+    // long enough to pass isStrongPassword and would spin forever.
+    const actualLength = Math.max(length, effectivePasswordLimits().minLength);
     // randomInt draws uniformly (no modulo bias), and a candidate is only returned once it satisfies the
     // same password policy a human-chosen password must — so a generated password can never be one the
     // system would reject.
     for (;;) {
-      const candidate = Array.from({ length }, () => charset[randomInt(0, charset.length)]).join('');
+      const candidate = Array.from({ length: actualLength }, () => charset[randomInt(0, charset.length)]).join('');
       if (isStrongPassword(candidate)) return candidate;
     }
   }
 
-  /** A password change must actually change the password. */
-  private async assertPasswordIsNew(newPassword: string, currentHash: string): Promise<void> {
+  /** A password change must actually change the password — and, for a staff account (USR-1), must not be one of
+   *  its last PASSWORD_HISTORY_RETAINED_COUNT (5) previous passwords either. The history check is staff-only:
+   *  `password_history` has no Customer equivalent (see PasswordHistoryService's own doc comment) — a Customer
+   *  principalType only ever hits the current-hash check above, exactly as before this fix. */
+  private async assertPasswordIsNew(newPassword: string, currentHash: string, principalType: PrincipalType, userId: number): Promise<void> {
     if (await bcrypt.compare(newPassword, currentHash)) {
       throw new BadRequestException('The new password must be different from your current password.');
+    }
+    if (principalType === PRINCIPAL_TYPE.STAFF && (await this.passwordHistory?.isReused(userId, newPassword))) {
+      throw new BadRequestException('The new password must be different from your recently used passwords.');
     }
   }
 
@@ -585,8 +656,13 @@ export class AuthService {
     // The admin knows this password, so by default the user must replace it at their next sign-in.
     const mustChangePassword = dto.mustChangePassword ?? true;
 
+    // The hash this reset is about to REPLACE — read before it is overwritten, purely so PasswordHistoryService
+    // has something to record (USR-1); never compared against (an admin reset deliberately has no "must differ
+    // from the current password" check — the admin may not know it).
+    const previous = await this.users.findByIdWithPasswordHash(targetUserId);
     const newHash = await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS);
     await this.users.adminSetPasswordHash(targetUserId, newHash, mustChangePassword);
+    await this.passwordHistory?.record(targetUserId, previous?.passwordHash);
 
     if (dto.revokeSessions) {
       await this.logoutAll(PRINCIPAL_TYPE.STAFF, targetUserId);
@@ -1202,11 +1278,17 @@ export class AuthService {
     return createHash(HASH_ALGORITHM).update(token).digest(HEX_ENCODING);
   }
 
-  /** The lifetime a session's refresh token gets: REFRESH_TOKEN_EXPIRES_IN, or — for a "Remember me" session — the longer
-   *  REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN (never shorter than the normal one: see refreshTokenLifetime). A blank remembered
-   *  value counts as unset, so it falls back to the default. Only a remembered session reads the remembered setting. */
+  /** The lifetime a session's refresh token gets: REFRESH_TOKEN_EXPIRES_IN (or a SUPER_ADMIN's Security Policy
+   *  override of it — security_policy_settings.refresh_token_lifetime_seconds, read fresh on every call via the
+   *  same in-memory cache the password/lockout/rate-limit overrides use, so a change here is live immediately,
+   *  no restart), or — for a "Remember me" session — the longer REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN (never
+   *  shorter than the normal one: see refreshTokenLifetime; that env var itself is NOT overridable by this
+   *  feature). A blank remembered value counts as unset, so it falls back to the default. Only a remembered
+   *  session reads the remembered setting. */
   private refreshLifetimeFor(rememberMe: boolean): string {
-    const standard = this.config.get<string>(ENV_KEY.REFRESH_TOKEN_EXPIRES_IN, DEFAULT_REFRESH_TOKEN_EXPIRES_IN);
+    const overrideSeconds = getSecurityPolicyOverrides().refreshTokenLifetimeSeconds;
+    const standard =
+      overrideSeconds != null ? `${overrideSeconds}s` : this.config.get<string>(ENV_KEY.REFRESH_TOKEN_EXPIRES_IN, DEFAULT_REFRESH_TOKEN_EXPIRES_IN);
     if (!rememberMe) return standard;
     const configured = (this.config.get<string>(ENV_KEY.REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN) ?? '').trim();
     return refreshTokenLifetime(true, standard, configured || DEFAULT_REFRESH_TOKEN_REMEMBER_ME_EXPIRES_IN);

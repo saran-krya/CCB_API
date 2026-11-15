@@ -13,7 +13,7 @@ import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { paginate } from '../../common/utils/pagination.util';
 import { releaseSoftDeletedUnique } from '../../common/utils/release-soft-deleted-unique';
 import { Actor, actorUserId, isSuperAdminActor } from '../../common/security/actor';
-import { ADMINISTRATOR_ROLES, isAdministratorRoleName } from '../../common/security/administrator-roles';
+import { ADMINISTRATOR_ROLES, canonicalRoleName, isAdministratorRoleName, isReservedRoleName } from '../../common/security/administrator-roles';
 
 import {
   CreateRoleDto,
@@ -31,27 +31,10 @@ import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { LOV_CATEGORY } from '../lov/lov.constants';
 
-/** The role names with system meaning: the ADMINISTRATOR roles — SUPER_ADMIN (the customer's own highest administrator, the only
- *  predefined role). RolesGuard's bypass, the
- *  administrator privilege rules and the boot-time grant reconciliation (ensureAdminPolicyGrants, ensureAdminGrants) match them by these
- *  exact names. They are created by the boot-time seed only — through the API they can be neither created, renamed into, renamed away
- *  from nor deleted, so a delegated administrator ("ADMIN") cannot manufacture, hijack or dismantle one by renaming roles. Every other
- *  role — an "ADMIN" included — is created and managed dynamically by the super administrator: no other name is special, reserved or
- *  auto-granted anything. */
-const RESERVED_ROLE_NAMES: readonly string[] = ADMINISTRATOR_ROLES;
-
-/** The comparison key of a role name: Unicode-normalised (a full-width spelling or a composed/decomposed
- *  accent is the same string), accents and invisible/control characters removed, trimmed, upper-cased. The
- *  database compares role names case- and accent-insensitively and the boot-time reconciliation looks the
- *  system role up by name IN SQL, so a look-alike such as "SUPER_ADMİN" or "super_admín" would be taken for
- *  SUPER_ADMIN there — it must count as reserved here. Deliberately a little broader than the database, never
- *  narrower. */
-export const canonicalRoleName = (name: string): string =>
-  name.normalize('NFKD').replace(/[\p{M}\p{Cc}\p{Cf}]/gu, '').trim().toUpperCase();
-
-const RESERVED_CANONICAL_NAMES: ReadonlySet<string> = new Set(RESERVED_ROLE_NAMES.map(canonicalRoleName));
-const isReservedRoleName = (name: string | undefined): boolean =>
-  name !== undefined && RESERVED_CANONICAL_NAMES.has(canonicalRoleName(name));
+// The reserved-role-name check (isReservedRoleName/canonicalRoleName — SUPER_ADMIN and any Unicode look-alike of it)
+// now lives in common/security/administrator-roles.ts, re-exported here for this file's own call sites below, so
+// every write path that can create or rename a role (this service AND RolePermissionsService's legacy tree editor)
+// shares the exact same definition instead of each keeping its own copy.
 
 /** The reason a role is listed but not assignable when it grants permissions the signed-in user does not hold (the assignment boundary). */
 const ASSIGNMENT_BOUNDARY_REASON = 'This role grants permissions you do not hold.';

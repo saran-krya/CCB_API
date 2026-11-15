@@ -6,6 +6,7 @@ import { SORT_ORDER } from '../common/constants/sort.constants';
 import { applyMultiWordSearch, normalizeSearchTerm } from '../common/utils/search-text.util';
 import { User } from '../modules/user/entities/user.entity';
 import { humanizeAuditToken, parseAuditValue } from './audit-log.util';
+import { AuditLogExportRow } from './dto/audit-log-response.dto';
 import {
   AuditLogActor,
   AuditLogDetail,
@@ -22,6 +23,14 @@ export const AUDIT_FILTER_OPTIONS_TTL_MS = 60_000;
 /** Entries a "recent activity" widget may ask for in one call. */
 export const MAX_RECENT_AUDIT_ENTRIES = 50;
 
+/** Hard cap on one CSV export (GET /audit-logs/export): protects against pulling an unbounded dataset in one
+ *  request or exhausting process memory building the CSV in-process. Past this many MATCHING rows, the export
+ *  is silently truncated to the newest `MAX_AUDIT_EXPORT_ROWS` and `truncated: true` is reported back to the
+ *  caller (AuditLogController sets `X-Audit-Export-Truncated` so an automated caller can detect it without
+ *  parsing the CSV body) — the fix is to narrow the filters (a date range, a module), not to page through it,
+ *  since this is a point-in-time investigation export, not a paginated list. */
+export const MAX_AUDIT_EXPORT_ROWS = 10_000;
+
 const SORT_EXPRESSIONS: Record<AuditLogSortColumn, string> = {
   createdAt: 'audit.createdAt',
   moduleName: 'audit.moduleName',
@@ -37,12 +46,26 @@ interface RawAuditRow {
   action: string;
   entityId: number | string | null;
   performedBy: number | string | null;
+  actorType: 'user' | 'system' | null;
   actorFirstName: string | null;
   actorLastName: string | null;
   actorEmail: string | null;
   hasDetails: number | string | boolean;
   oldValue?: string | null;
   newValue?: string | null;
+}
+
+interface RawAuditExportRow extends RawAuditRow {
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+export interface AuditLogExportResult {
+  rows: AuditLogExportRow[];
+  /** Matching rows BEFORE the MAX_AUDIT_EXPORT_ROWS cap was applied — lets the caller tell "exactly this many" from "truncated". */
+  total: number;
+  /** True once `total` exceeds MAX_AUDIT_EXPORT_ROWS: `rows` holds only the newest-sorted MAX_AUDIT_EXPORT_ROWS of them. */
+  truncated: boolean;
 }
 
 /** `YYYY-MM-DD` as local midnight of that day, or null when it is not a real calendar date ("2026-02-31"). */
@@ -71,11 +94,13 @@ export class AuditLogQueryService {
     const limit = query.limit;
 
     const filtered = this.applyFilters(this.baseQuery(), query);
-    const total = await filtered.clone().getCount();
 
     const sortExpression = SORT_EXPRESSIONS[query.sortBy ?? 'createdAt'];
     const direction = query.sortOrder === SORT_ORDER.ASC ? SORT_ORDER.ASC : SORT_ORDER.DESC;
-    const [rows, meta] = await Promise.all([
+    // The count and the row fetch are independent queries against the same filter — run them concurrently
+    // instead of awaiting the count first, which used to double this call's round-trip latency for no reason.
+    const [total, rows, meta] = await Promise.all([
+      filtered.clone().getCount(),
       this.withListColumns(filtered)
         .orderBy(sortExpression, direction)
         .addOrderBy('audit.id', SORT_ORDER.DESC) // ties never reorder between requests
@@ -103,6 +128,34 @@ export class AuditLogQueryService {
     return rows.map((row) => this.toListItem(row));
   }
 
+  /**
+   * The rows GET /audit-logs/export turns into CSV — same filters as `list()` (`applyFilters`, reused rather than
+   * duplicated), same default newest-first sort, but no pagination: up to `MAX_AUDIT_EXPORT_ROWS` rows in one go,
+   * each carrying `ipAddress`/`userAgent` (never part of the ordinary list/detail views — see AuditLogExportRow).
+   */
+  async exportRows(query: AuditLogQueryDto): Promise<AuditLogExportResult> {
+    const filtered = this.applyFilters(this.baseQuery(), query);
+    const sortExpression = SORT_EXPRESSIONS[query.sortBy ?? 'createdAt'];
+    const direction = query.sortOrder === SORT_ORDER.ASC ? SORT_ORDER.ASC : SORT_ORDER.DESC;
+
+    const [total, rawRows] = await Promise.all([
+      filtered.clone().getCount(),
+      this.withListColumns(filtered)
+        .addSelect('audit.ipAddress', 'ipAddress')
+        .addSelect('audit.userAgent', 'userAgent')
+        .orderBy(sortExpression, direction)
+        .addOrderBy('audit.id', SORT_ORDER.DESC)
+        .limit(MAX_AUDIT_EXPORT_ROWS)
+        .getRawMany<RawAuditExportRow>(),
+    ]);
+
+    return {
+      rows: rawRows.map((row) => ({ ...this.toListItem(row), ipAddress: row.ipAddress ?? null, userAgent: row.userAgent ?? null })),
+      total,
+      truncated: total > MAX_AUDIT_EXPORT_ROWS,
+    };
+  }
+
   async findOne(id: number): Promise<AuditLogDetail> {
     const row = await this.withListColumns(this.baseQuery())
       .addSelect('audit.oldValue', 'oldValue')
@@ -127,6 +180,7 @@ export class AuditLogQueryService {
       .addSelect('audit.action', 'action')
       .addSelect('audit.entityId', 'entityId')
       .addSelect('audit.performedBy', 'performedBy')
+      .addSelect('audit.actorType', 'actorType')
       .addSelect('actor.firstName', 'actorFirstName')
       .addSelect('actor.lastName', 'actorLastName')
       .addSelect('actor.email', 'actorEmail')
@@ -171,6 +225,7 @@ export class AuditLogQueryService {
       actionLabel: humanizeAuditToken(row.action),
       entityId: row.entityId === null || row.entityId === undefined ? null : Number(row.entityId),
       performedBy: this.toActor(row),
+      actorType: row.actorType ?? null,
       hasDetails: Number(row.hasDetails) === 1 || row.hasDetails === true,
     };
   }

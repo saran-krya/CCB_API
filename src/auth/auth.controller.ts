@@ -35,6 +35,7 @@ import { Permission } from '../common/decorators/permission.decorator';
 import { StaffPermission } from '../common/decorators/staff-permission.decorator';
 import { Authenticated } from '../common/decorators/authenticated.decorator';
 import { AllowPendingPasswordChange } from '../common/decorators/allow-pending-password-change.decorator';
+import { AllowPendingMfaEnrollment } from '../common/decorators/allow-pending-mfa-enrollment.decorator';
 import { actorFrom } from '../common/security/actor';
 import { strictRateLimit } from '../common/security/throttle-settings';
 import { durationToMs, readBoolean, resolveRefreshCookieSettings } from '../config/runtime-config';
@@ -57,6 +58,18 @@ import { AdminResetPasswordDto } from './dto/admin-reset-password.dto';
 import { AdminResetPasswordResponseDto } from './dto/admin-reset-password-response.dto';
 import { DisableSigninAccessDto } from './dto/disable-signin-access.dto';
 import { SigninAccessStatusResponseDto } from './dto/signin-access-status-response.dto';
+import { MfaRequiredResponseDto } from './dto/mfa-required-response.dto';
+import {
+  BeginMfaEnrollmentResponseDto,
+  ConfirmMfaEnrollmentDto,
+  MfaReauthDto,
+  MfaStatusResponseDto,
+  RegenerateMfaRecoveryCodesResponseDto,
+  VerifyMfaLoginDto,
+} from './dto/mfa.dto';
+import { MfaService } from './mfa.service';
+import { PasswordRecoveryService } from './password-recovery.service';
+import { RequestPasswordRecoveryDto, ResetPasswordWithRecoveryDto } from './dto/password-recovery.dto';
 import { PRINCIPAL_TYPE, DEVICE_ID_HEADER } from '../common/constants/auth.constants';
 import { sanitizeDeviceId } from './device-info.util';
 import { ERROR_MESSAGES } from '../common/constants/error-messages.constants';
@@ -78,20 +91,38 @@ import { ACTION_CODES } from '../common/constants/action-codes.constants';
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
+    private readonly mfa: MfaService,
+    private readonly passwordRecovery: PasswordRecoveryService,
     private readonly rolePermissions: RolePermissionsService,
   ) {}
 
   @Public()
   @Post('login')
   @Throttle(strictRateLimit())
-  @ApiOperation({ summary: 'Authenticate with email and password' })
-  @ApiOkResponse({ type: TokenResponseDto })
+  @ApiOperation({ summary: 'Authenticate with email and password. For an MFA-enabled account this returns mfaRequired/mfaToken instead of tokens — see POST /auth/mfa/verify-login.' })
+  @ApiOkResponse({ schema: { oneOf: [{ $ref: '#/components/schemas/TokenResponseDto' }, { $ref: '#/components/schemas/MfaRequiredResponseDto' }] } })
   async login(
     @Body() dto: LoginDto,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
+  ): Promise<TokenResponseDto | MfaRequiredResponseDto> {
+    const result = await this.auth.login(dto, this.extractDeviceCtx(req));
+    // No refresh cookie to set and nothing to strip from the body — no token of any kind exists yet.
+    return 'mfaRequired' in result ? result : this.deliverTokens(res, result);
+  }
+
+  @Public()
+  @Post('mfa/verify-login')
+  @Throttle(strictRateLimit())
+  @ApiOperation({ summary: 'Step two of signing in to an MFA-enabled account: the code (or a recovery code) for the mfaToken POST /auth/login returned.' })
+  @ApiOkResponse({ type: TokenResponseDto })
+  @ApiUnauthorizedResponse({ description: 'Invalid code, expired/consumed challenge, or too many attempts against this one.' })
+  async verifyMfaLogin(
+    @Body() dto: VerifyMfaLoginDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
   ): Promise<TokenResponseDto> {
-    return this.deliverTokens(res, await this.auth.login(dto, this.extractDeviceCtx(req)));
+    return this.deliverTokens(res, await this.auth.completeMfaLogin(dto.mfaToken, dto.code, this.extractDeviceCtx(req)));
   }
 
   @Public()
@@ -130,6 +161,30 @@ export class AuthController {
   @ApiOperation({ summary: 'Redirect to configured OAuth/SSO provider' })
   ssoRedirect(@Query('state') state?: string) {
     return { url: this.auth.getSsoAuthorizationUrl(state) };
+  }
+
+  // ── Password recovery (X2) — self-service "forgot password", for an account holder who does not know their
+  //    CURRENT password (changePassword above needs it; adminResetPassword below needs an administrator).
+  //    Both public and both answer identically whatever the reason, by design — see PasswordRecoveryService. ──
+
+  @Public()
+  @Post('password-recovery/request')
+  @Throttle(strictRateLimit())
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: "Requests a password-recovery e-mail. Always answers the same way, whether or not the address has an account." })
+  async requestPasswordRecovery(@Body() dto: RequestPasswordRecoveryDto, @Req() req: Request): Promise<{ message: string }> {
+    await this.passwordRecovery.requestRecovery(dto.email, this.extractDeviceCtx(req).ipAddress);
+    return { message: 'If an account exists for that address, a password-reset e-mail has been sent.' };
+  }
+
+  @Public()
+  @Post('password-recovery/reset')
+  @Throttle(strictRateLimit())
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Completes a password recovery: sets a new password from the link. Requires mfaCode too when the account has MFA enabled.' })
+  @ApiNoContentResponse({ description: 'Password changed; every existing session was ended' })
+  resetPasswordWithRecovery(@Body() dto: ResetPasswordWithRecoveryDto, @Req() req: Request): Promise<void> {
+    return this.passwordRecovery.resetPassword(dto.token, dto.newPassword, dto.mfaCode, this.extractDeviceCtx(req).ipAddress);
   }
 
   @Get('me')
@@ -345,6 +400,82 @@ export class AuthController {
     @CurrentUser() principal: AuthenticatedUser,
   ): Promise<{ countersCleared: number }> {
     return this.auth.adminUnlockSignin(id, actorFrom(principal));
+  }
+
+  @Post('users/:id/mfa/reset')
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Throttle(strictRateLimit())
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({
+    summary:
+      "Admin-triggered MFA reset for ANOTHER user (a lost device, nothing left to self-service with) — same scope and " +
+      'protections as reset-password above, including the initial-administrator protection (M10/X1).',
+  })
+  @ApiNoContentResponse({ description: 'MFA disabled on the account' })
+  adminResetMfa(
+    @Param('id', ParseIntPipe) id: number,
+    @CurrentUser() principal: AuthenticatedUser,
+  ): Promise<void> {
+    return this.mfa.adminReset(id, actorFrom(principal));
+  }
+
+  // ── MFA (X1) — self-service enrollment and management, always @CurrentUser()-scoped (no :id — see
+  //    adminResetMfa above for the admin-on-another-account equivalent). Staff only, same as every other
+  //    credential route in this controller. ────────────────────────────────────────────────────────────
+
+  @Get('mfa/status')
+  @Authenticated()
+  @AllowPendingMfaEnrollment()
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Whether MFA is enabled on MY OWN account, and how many recovery codes remain' })
+  @ApiOkResponse({ type: MfaStatusResponseDto })
+  getMfaStatus(@CurrentUser() principal: AuthenticatedUser): Promise<MfaStatusResponseDto> {
+    return this.mfa.getStatus(principal.sub);
+  }
+
+  @Post('mfa/enroll')
+  @Authenticated()
+  @AllowPendingMfaEnrollment()
+  @Throttle(strictRateLimit())
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Starts MFA enrollment: a new secret and recovery codes, not yet active — confirm with a real code to finish (POST /auth/mfa/enroll/confirm)' })
+  @ApiOkResponse({ type: BeginMfaEnrollmentResponseDto })
+  beginMfaEnrollment(@CurrentUser() principal: AuthenticatedUser): Promise<BeginMfaEnrollmentResponseDto> {
+    return this.mfa.beginEnrollment(principal.sub, principal.email);
+  }
+
+  @Post('mfa/enroll/confirm')
+  @Authenticated()
+  @AllowPendingMfaEnrollment()
+  @Throttle(strictRateLimit())
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Proves the enrollment above was captured correctly — the ONE call that turns MFA on' })
+  @ApiNoContentResponse({ description: 'MFA enabled' })
+  confirmMfaEnrollment(@CurrentUser() principal: AuthenticatedUser, @Body() dto: ConfirmMfaEnrollmentDto): Promise<void> {
+    return this.mfa.confirmEnrollment(principal.sub, dto.code);
+  }
+
+  @Post('mfa/disable')
+  @Authenticated()
+  @Throttle(strictRateLimit())
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Disables MFA on MY OWN account — requires a current TOTP code (not a recovery code); a lost device needs an administrator (POST /auth/users/:id/mfa/reset)' })
+  @ApiNoContentResponse({ description: 'MFA disabled' })
+  disableMfa(@CurrentUser() principal: AuthenticatedUser, @Body() dto: MfaReauthDto): Promise<void> {
+    return this.mfa.disable(principal.sub, dto.code);
+  }
+
+  @Post('mfa/recovery-codes/regenerate')
+  @Authenticated()
+  @Throttle(strictRateLimit())
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Replaces every recovery code with a fresh batch — requires a current TOTP code; the old codes stop working immediately' })
+  @ApiOkResponse({ type: RegenerateMfaRecoveryCodesResponseDto })
+  async regenerateMfaRecoveryCodes(@CurrentUser() principal: AuthenticatedUser, @Body() dto: MfaReauthDto): Promise<RegenerateMfaRecoveryCodesResponseDto> {
+    return { recoveryCodes: await this.mfa.regenerateRecoveryCodes(principal.sub, dto.code) };
   }
 
   @Get('context')

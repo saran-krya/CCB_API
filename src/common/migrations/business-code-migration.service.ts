@@ -28,7 +28,11 @@ export class BusinessCodeMigrationService implements OnApplicationBootstrap {
         if (affected > 0) {
           this.logger.log(`Backfilled ${affected} business codes in ${table}`);
         }
-      } catch {
+      } catch (err) {
+        // Best-effort backfill, not a hard requirement for boot to succeed (e.g. a fresh install whose
+        // schema migrations haven't created this table yet) — but a genuine failure should still be visible
+        // instead of vanishing silently (Phase 6: this exact class of swallowed-error blind spot).
+        this.logger.warn(`Business code backfill for "${table}" failed: ${(err as Error).message}`);
       }
     }
   }

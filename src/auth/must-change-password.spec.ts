@@ -1,6 +1,7 @@
 import * as bcrypt from 'bcryptjs';
 import { AuthService } from './auth.service';
 import { UserService } from '../modules/user/user.service';
+import { TokenResponseDto } from './dto/token-response.dto';
 
 // RBAC/Create-User-wizard feature: a staff account created with "must change password at next
 // sign-in" checked gets a real, usable password (never a broken null-password account) but the
@@ -64,7 +65,9 @@ describe('AuthService.login — mustChangePassword flag on the staff login respo
   it('includes mustChangePassword: true when the account was created with the flag set', async () => {
     usersStub.findByEmailWithPasswordHash.mockResolvedValue(makeUser(true));
 
-    const result = await authService.login({ email: 'newhire@ccb.local', password: PASSWORD });
+    // This account is never MFA-enabled (makeUser sets no mfaEnabled), so login() always takes the
+    // direct, non-MFA branch here — safe to assume the TokenResponseDto shape in this file.
+    const result = (await authService.login({ email: 'newhire@ccb.local', password: PASSWORD })) as TokenResponseDto;
 
     expect(result.mustChangePassword).toBe(true);
     expect(result.accessToken).toBe('signed.jwt.token'); // still a real, usable session either way
@@ -73,7 +76,7 @@ describe('AuthService.login — mustChangePassword flag on the staff login respo
   it('omits mustChangePassword for an ordinary account (flag false)', async () => {
     usersStub.findByEmailWithPasswordHash.mockResolvedValue(makeUser(false));
 
-    const result = await authService.login({ email: 'newhire@ccb.local', password: PASSWORD });
+    const result = (await authService.login({ email: 'newhire@ccb.local', password: PASSWORD })) as TokenResponseDto;
 
     expect(result.mustChangePassword).toBeUndefined();
   });

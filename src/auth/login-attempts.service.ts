@@ -4,6 +4,7 @@ import { RedisService } from '../redis/redis.service';
 import { KnownClientLookup, KnownClientService } from './known-client.service';
 import { SECONDS_PER_MINUTE, MS_PER_SECOND } from '../common/constants/time.constants';
 import { HASH_ALGORITHM, HEX_ENCODING } from '../common/constants/crypto.constants';
+import { getSecurityPolicyOverrides } from '../modules/security-policy/security-policy.cache';
 
 interface CounterState {
   count: number;
@@ -55,17 +56,26 @@ const intFromEnv = (name: string, fallback: number): number => {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The ONE place the lock-out limits are resolved: LOGIN_MAX_FAILED_PER_ACCOUNT (10, per client), LOGIN_MAX_FAILED_PER_ACCOUNT_ANY_CLIENT (50),
- *  LOGIN_MAX_FAILED_PER_IP (20), LOGIN_LOCK_MINUTES (15) and LOGIN_KNOWN_CLIENT_DAYS (30). Exported so that whatever REPORTS the rule (Settings >
- *  Security) reads the very numbers enforced below instead of repeating them. Read from the environment on every call, so a change takes effect
- *  without a rebuild. */
-export function loginLockoutLimits(): LoginLockoutLimits {
-  const perAccount = intFromEnv('LOGIN_MAX_FAILED_PER_ACCOUNT', 10);
+ *  LOGIN_MAX_FAILED_PER_IP (20), LOGIN_LOCK_MINUTES (15) and LOGIN_KNOWN_CLIENT_DAYS (30) — each of which a SUPER_ADMIN may override from Settings >
+ *  Security Policy (security_policy_settings, via SecurityPolicyService), except perAccountAnyClient/knownClientDays, which this feature does not
+ *  expose and stay env-only. Exported so that whatever REPORTS the rule (Settings > Security) reads the very numbers enforced below instead of
+ *  repeating them. Read fresh on every call — from the environment, and from the overrides' in-memory cache (security-policy.cache.ts) — so a
+ *  change takes effect without a rebuild, and a DB override takes effect with no restart at all.
+ *
+ *  `ignoreOverride`: true returns the env-only numbers as if no override existed — used only by SecurityPolicyService to show an administrator
+ *  what the SYSTEM DEFAULT is (so the Security Policy screen can say "overridden from 10" instead of just "10"). Every enforcement call site
+ *  leaves this false (the default) and so gets the real, effective limits. */
+export function loginLockoutLimits(ignoreOverride = false): LoginLockoutLimits {
+  const override = ignoreOverride ? null : getSecurityPolicyOverrides();
+  const perAccount = override?.lockoutMaxFailedPerAccount ?? intFromEnv('LOGIN_MAX_FAILED_PER_ACCOUNT', 10);
   return {
     perAccount,
-    // Never at or below the per-client limit: the account-wide threshold is the "many clients" safety net, not a stricter per-client rule.
+    // Never at or below the per-client limit: the account-wide threshold is the "many clients" safety net, not a stricter per-client rule. Not
+    // itself overridable by this feature (its bound — security-policy.constants.ts — keeps perAccount's own ceiling, 20, well under this
+    // threshold's default, 50, so this invariant can never be inverted by an override).
     perAccountAnyClient: Math.max(intFromEnv('LOGIN_MAX_FAILED_PER_ACCOUNT_ANY_CLIENT', 50), perAccount + 1),
-    perIp: intFromEnv('LOGIN_MAX_FAILED_PER_IP', 20),
-    windowSeconds: intFromEnv('LOGIN_LOCK_MINUTES', 15) * SECONDS_PER_MINUTE,
+    perIp: override?.lockoutMaxFailedPerIp ?? intFromEnv('LOGIN_MAX_FAILED_PER_IP', 20),
+    windowSeconds: (override?.lockoutWindowMinutes ?? intFromEnv('LOGIN_LOCK_MINUTES', 15)) * SECONDS_PER_MINUTE,
     knownClientDays: intFromEnv('LOGIN_KNOWN_CLIENT_DAYS', 30),
   };
 }

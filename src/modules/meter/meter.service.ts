@@ -39,7 +39,7 @@ import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants'
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { MYSQL_ERROR_CODE } from '../../common/constants/database.constants';
-import { XLSX_CONTENT_TYPE, MAX_IMPORT_FILE_SIZE_BYTES, BYTES_PER_MB } from '../../common/constants/file.constants';
+import { MAX_IMPORT_FILE_SIZE_BYTES, BYTES_PER_MB, ACCEPTED_IMPORT_MIME_TYPES } from '../../common/constants/file.constants';
 import { MAX_LIMIT, DEFAULT_LIMIT } from '../../common/constants/pagination.constants';
 
 interface ColumnConfig {
@@ -54,13 +54,7 @@ const MASTER_METER_COLUMNS_KEY = ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS;
 const SUB_METER_COLUMNS_KEY = ATTRIBUTE_KEY.SUB_METER_IMPORT_COLUMNS;
 
 const BUSINESS_CODE_MAX_LENGTH = 20;
-const FREE_TEXT_MAX_LENGTH = 100; 
-
-const ACCEPTED_IMPORT_MIME_TYPES = new Set([
-  XLSX_CONTENT_TYPE,
-  'application/octet-stream',
-  'application/zip',
-]);
+const FREE_TEXT_MAX_LENGTH = 100;
 
 type ImportRow = Record<string, any>;
 

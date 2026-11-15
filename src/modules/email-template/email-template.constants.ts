@@ -18,6 +18,9 @@ export const SYSTEM_TEMPLATE_KEY = {
   INVITATION_RESENT: 'INVITATION_RESENT',
   INVITATION_EXPIRED: 'INVITATION_EXPIRED',
   ACCOUNT_ACTIVATED: 'ACCOUNT_ACTIVATED',
+  /** X2: self-service "forgot password" — a single-use link, requested by the account holder, never by an
+   *  administrator (that is ADMIN_RESET_PASSWORD, a different flow with no e-mail of its own). */
+  PASSWORD_RECOVERY: 'PASSWORD_RECOVERY',
 } as const;
 export type SystemTemplateKey = (typeof SYSTEM_TEMPLATE_KEY)[keyof typeof SYSTEM_TEMPLATE_KEY];
 export const SYSTEM_TEMPLATE_KEYS: ReadonlySet<string> = new Set<string>(Object.values(SYSTEM_TEMPLATE_KEY));
@@ -38,6 +41,7 @@ export const TEMPLATE_PLACEHOLDER = {
   BUTTON_COLOR: 'buttonColor',
   CUSTOMER_REFERENCE: 'customerReference',
   DEPOSIT_AMOUNT: 'depositAmount',
+  RECOVERY_LINK: 'recoveryLink',
 } as const;
 export type TemplatePlaceholder = (typeof TEMPLATE_PLACEHOLDER)[keyof typeof TEMPLATE_PLACEHOLDER];
 
@@ -57,6 +61,7 @@ export const TEMPLATE_PLACEHOLDER_INFO: ReadonlyArray<{ name: TemplatePlaceholde
   },
   { name: TEMPLATE_PLACEHOLDER.CUSTOMER_REFERENCE, description: "The customer's reference number (the deposit message)" },
   { name: TEMPLATE_PLACEHOLDER.DEPOSIT_AMOUNT, description: 'The Security Deposit amount, e.g. "AED 1,000.00" (the deposit message)' },
+  { name: TEMPLATE_PLACEHOLDER.RECOVERY_LINK, description: 'The single-use link that resets the password (the password-recovery message)' },
 ];
 export const TEMPLATE_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>(Object.values(TEMPLATE_PLACEHOLDER));
 
@@ -110,6 +115,9 @@ export const EMAIL_TEMPLATE_AUDIT_ACTION = {
   DEACTIVATED: 'EMAIL_TEMPLATE_DEACTIVATED',
   RESET: 'EMAIL_TEMPLATE_RESET',
   TEST_SENT: 'EMAIL_TEMPLATE_TEST_SENT',
+  /** A past version was made current again (EmailTemplateService.restoreVersion) — the content it replaced was
+   *  itself saved as a new version first, so this is never destructive. */
+  RESTORED: 'EMAIL_TEMPLATE_RESTORED',
   /** The company name, logo, colours or footer text changed (the audit row lists which). */
   SETTINGS_CHANGED: 'EMAIL_SETTINGS_CHANGED',
 } as const;
@@ -127,4 +135,5 @@ export const EMAIL_TEMPLATE_MESSAGE = {
     `Unknown placeholder${names.length === 1 ? '' : 's'}: ${names.map((name) => `{{${name}}}`).join(', ')}`,
   EMPTY_BODY: 'The message body is empty once its HTML has been cleaned',
   NO_ADDRESS: 'Your account has no e-mail address to send the test to',
+  VERSION_NOT_FOUND: 'That version of this template no longer exists',
 } as const;

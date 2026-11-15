@@ -52,6 +52,7 @@ export interface UserAuthState {
   id: number;
   active: boolean;
   mustChangePassword: boolean;
+  mfaEnabled: boolean;
   roles: Array<{ id: number; roleName: string }>;
 }
 
@@ -416,14 +417,14 @@ export class UserService {
   async findAuthState(id: number): Promise<UserAuthState> {
     const user = await this.users.findOne({
       where: { id },
-      select: { id: true, active: true, mustChangePassword: true },
+      select: { id: true, active: true, mustChangePassword: true, mfaEnabled: true },
       loadEagerRelations: false,
     });
     if (!user) {
       throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
     }
     const roles = await this.userRoles.getRoleRefsForUser(id);
-    return { id: user.id, active: user.active, mustChangePassword: user.mustChangePassword === true, roles };
+    return { id: user.id, active: user.active, mustChangePassword: user.mustChangePassword === true, mfaEnabled: user.mfaEnabled === true, roles };
   }
 
   private async getActiveUsersByRoleCapability(capability: 'canBeReportingManager' | 'canBeFieldInspector') {
@@ -706,6 +707,68 @@ export class UserService {
   // UpdateUserDto) — this is specifically a credentials action, never touching account enablement.
   async clearPasswordHash(userId: number): Promise<void> {
     await this.users.update(userId, { passwordHash: null, passwordUpdatedAt: new Date() });
+  }
+
+  // ── MFA (X1) — mfaSecretEncrypted/mfaRecoveryCodes are select:false everywhere else; every read here
+  //    addSelects them deliberately, the same convention as the passwordHash methods above. ──
+
+  /** For MfaService.confirmEnrollment / completeLoginChallenge / disable / regenerateRecoveryCodes — the
+   *  only shape that needs the encrypted secret AND the recovery-code hashes together. */
+  findByIdWithMfaSecret(id: number) {
+    return this.users
+      .createQueryBuilder('user')
+      .addSelect(['user.mfaSecretEncrypted', 'user.mfaRecoveryCodes'])
+      .where('user.id = :id', { id })
+      .getOne();
+  }
+
+  /** Starts (or restarts, after disable) enrollment: stores the new encrypted secret and recovery-code
+   *  hashes, but never flips mfaEnabled — MfaService.confirmEnrollment does that, once, after a real code
+   *  proves the user actually captured the secret (scanned it into their app). */
+  async setMfaPending(userId: number, secretEncrypted: string, recoveryCodeHashes: string[]): Promise<void> {
+    await this.users.update(userId, {
+      mfaSecretEncrypted: secretEncrypted,
+      mfaRecoveryCodes: recoveryCodeHashes.map((hash) => ({ hash, usedAt: null })),
+    });
+  }
+
+  async confirmMfaEnrollment(userId: number): Promise<void> {
+    await this.users.update(userId, { mfaEnabled: true, mfaEnrolledAt: new Date() });
+  }
+
+  /** Marks one recovery code used (by its hash) without touching any other — a user with several codes left
+   *  keeps the rest exactly as they were. */
+  async markRecoveryCodeUsed(userId: number, codes: Array<{ hash: string; usedAt: string | null }>, usedHash: string): Promise<void> {
+    const updated = codes.map((entry) => (entry.hash === usedHash ? { ...entry, usedAt: new Date().toISOString() } : entry));
+    await this.users.update(userId, { mfaRecoveryCodes: updated });
+  }
+
+  async replaceMfaRecoveryCodes(userId: number, recoveryCodeHashes: string[]): Promise<void> {
+    await this.users.update(userId, { mfaRecoveryCodes: recoveryCodeHashes.map((hash) => ({ hash, usedAt: null })) });
+  }
+
+  /** Disables MFA entirely (self-service or admin reset): clears the secret, the recovery codes and the
+   *  enrollment timestamp along with the flag, so a disabled-then-re-enrolled account starts from nothing
+   *  rather than reusing an old secret or old recovery codes a lost device might still hold. */
+  async clearMfa(userId: number): Promise<void> {
+    await this.users.update(userId, { mfaEnabled: false, mfaSecretEncrypted: null, mfaRecoveryCodes: null, mfaEnrolledAt: null });
+  }
+
+  /** Whether `userId` currently has MFA enabled — the one fact AuthService.login and MfaEnforcementGuard need;
+   *  mfaEnabled is a normal (selected-by-default) column, so plain findOne already carries it, but this exists
+   *  so call sites never have to remember that themselves. */
+  async isMfaEnabled(userId: number): Promise<boolean> {
+    const user = await this.users.findOne({ where: { id: userId }, select: { id: true, mfaEnabled: true } });
+    return user?.mfaEnabled ?? false;
+  }
+
+  /** Just enough to finish issuing tokens once an MFA login challenge succeeds (AuthService.completeMfaLogin):
+   *  MfaService.completeLoginChallenge only has the userId (from the challenge row), not the email or
+   *  must-change-password flag the JWT payload / response need — this is the SAME two fields the direct
+   *  (non-MFA) login path already had from its own findByEmailWithPasswordHash call. */
+  async findEmailAndPasswordState(id: number): Promise<{ email: string; mustChangePassword: boolean } | null> {
+    const user = await this.users.findOne({ where: { id }, select: { id: true, email: true, mustChangePassword: true } });
+    return user ? { email: user.email, mustChangePassword: user.mustChangePassword === true } : null;
   }
 
   async updateLastLogin(

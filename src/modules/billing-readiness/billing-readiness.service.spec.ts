@@ -42,10 +42,22 @@ function qbStub(rows: Array<{ unitId: number; count: string }>) {
   };
 }
 
+/** `whereHasActiveCoolingServiceAgreement` (Phase 3) replaced `this.units.find({where:{..., status:
+ *  UnitStatus.ACTIVE}})` with a query-builder `.andWhere(...).getMany()` chain -- this stub stands in for
+ *  that chain, chainable the same way `qbStub` already is, but resolving via `getMany()` (an array of full
+ *  Unit entities, matching what `.find()` used to return) rather than `getRawMany()`. */
+function unitsQbStub(units: Unit[]) {
+  return {
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getMany: jest.fn().mockResolvedValue(units),
+  };
+}
+
 describe('BillingReadinessService.evaluateHistoricalCycle', () => {
   let service: BillingReadinessService;
   let propertiesRepo: { findOne: jest.Mock };
-  let unitsRepo: { find: jest.Mock };
+  let unitsRepo: { createQueryBuilder: jest.Mock };
   let subMetersRepo: { find: jest.Mock };
   let meterReadingsRepo: { createQueryBuilder: jest.Mock };
   let billRunsRepo: { findOne: jest.Mock };
@@ -71,7 +83,7 @@ describe('BillingReadinessService.evaluateHistoricalCycle', () => {
 
   beforeEach(async () => {
     propertiesRepo = { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Grand Tower A', businessCode: 'PRP-000041', community: { id: 14, name: 'Azizi Grand' } }) };
-    unitsRepo = { find: jest.fn().mockResolvedValue(ALL_UNITS) };
+    unitsRepo = { createQueryBuilder: jest.fn().mockReturnValue(unitsQbStub(ALL_UNITS)) };
     subMetersRepo = { find: jest.fn().mockResolvedValue(Array.from(SUB_METER_MAP.values())) };
     meterReadingsRepo = { createQueryBuilder: jest.fn() };
     billRunsRepo = { findOne: jest.fn().mockResolvedValue(null) };
@@ -253,7 +265,7 @@ describe('BillingReadinessService.evaluateHistoricalCycle', () => {
 describe('BillingReadinessService.checkRecoveredReadingEligibility', () => {
   let service: BillingReadinessService;
   let propertiesRepo: { findOne: jest.Mock };
-  let unitsRepo: { find: jest.Mock };
+  let unitsRepo: { createQueryBuilder: jest.Mock };
   let subMetersRepo: { find: jest.Mock };
   let meterReadingsRepo: { createQueryBuilder: jest.Mock };
   let billRunsRepo: { findOne: jest.Mock };
@@ -300,7 +312,7 @@ describe('BillingReadinessService.checkRecoveredReadingEligibility', () => {
 
   beforeEach(async () => {
     propertiesRepo = { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Grand Tower A', businessCode: 'PRP-000041', community: { id: 14, name: 'Azizi Grand' } }) };
-    unitsRepo = { find: jest.fn().mockResolvedValue(ALL_UNITS_2) };
+    unitsRepo = { createQueryBuilder: jest.fn().mockReturnValue(unitsQbStub(ALL_UNITS_2)) };
     subMetersRepo = { find: jest.fn().mockResolvedValue(ALL_UNITS_2.map((u, i) => ({ unit: u, businessCode: `SMT-AZG-${String(i + 1).padStart(3, '0')}` } as unknown as SubMeter))) };
     // count: 2 (an opening and a closing) — the real minimum to qualify; see the describe block
   // above's own doc comment on why 1 reading, the real Grand Tower A value, must NOT qualify.

@@ -1,4 +1,4 @@
-import { Column, Entity } from 'typeorm';
+import { Column, Entity, Index } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
 
 export enum AttributeScope {
@@ -29,6 +29,13 @@ export class Attribute extends BaseEntity {
   @Column({ name: 'group_description', type: 'varchar', length: 255, nullable: true })
   groupDescription!: string | null;
 
+  // Globally unique across the whole table — never scoped by `scope`/`module`/`groupKey` (those are
+  // purely organizational/display groupings). Every lookup in AttributeService (getValueByKey,
+  // getCustomerValueByKey, findByKeys, the `key` filter in findAll, and the existence checks in
+  // seedValues/ensureCriticalDefaults) already does a bare `WHERE key = ?`, and the Redis cache key
+  // (`attribute:${key}`) is likewise module/scope-independent — see
+  // 1796200000000-AddAttributeKeyUniqueConstraint for the migration that enforces this at the DB level.
+  @Index({ unique: true })
   @Column({ type: 'varchar', length: 100 })
   key!: string;
 

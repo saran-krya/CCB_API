@@ -1,15 +1,17 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
+import { LOCK_MODE } from '../../common/constants/database.constants';
 import { isDuplicateKeyError } from '../../common/utils/db-error.util';
 import { likeContainsPattern } from '../../common/utils/search-text.util';
 import { MailService } from '../../mail/mail.service';
 import { AttributeService } from '../attribute/attribute.service';
 import { Attribute, AttributeScope, AttributeValueType } from '../attribute/entities/attribute.entity';
 import { INVITATION_LIFETIME_HOURS, INVITATION_WEB_PATH } from '../account-invitation/account-invitation.constants';
+import { User } from '../user/entities/user.entity';
 import { UserService } from '../user/user.service';
 import { DEFAULT_EMAIL_TEMPLATES, DefaultEmailTemplate, findDefaultTemplate } from './default-templates';
 import { isSupersededDefaultBody } from './legacy-default-bodies';
@@ -46,6 +48,7 @@ import {
   isRtlLocale,
 } from './email-template.constants';
 import { EmailTemplate } from './entities/email-template.entity';
+import { EmailTemplateVersion } from './entities/email-template-version.entity';
 import { EmailHtmlSanitizer } from './html-sanitizer';
 import { formatExpiryTime, maskEmailAddress } from './mail-text.util';
 import { RenderableTemplate, RenderedEmail, TemplateValues, findUnknownPlaceholders, renderEmail } from './template-renderer';
@@ -68,6 +71,50 @@ export interface EmailTemplateView {
 export interface EmailPreview extends RenderedEmail {
   locale: string;
   direction: 'ltr' | 'rtl';
+}
+
+/** Who made a change, resolved for display — same shape and the same "system / unknown user #n / name"
+ *  cases as `AuditLogActor` (`src/audit/dto/audit-log-response.dto.ts`), resolved the same way (a LEFT JOIN to
+ *  `users`, never a denormalised copy of the name), so a later name change is reflected automatically and a
+ *  deleted account still shows as an id rather than silently disappearing. Kept as its own type rather than an
+ *  import from the audit module: this module has no dependency on the audit module's internals, only on the
+ *  same already-proven resolution technique. */
+export interface EmailTemplateVersionActor {
+  id: number;
+  name: string | null;
+  email: string | null;
+}
+
+/** One past snapshot of a template's content, newest first from `listVersions`. See EmailTemplateVersion's own
+ *  doc comment for what this is and is not (a real content history, not the same thing as the generic
+ *  `audit_logs` row this module also writes on every change). */
+export interface EmailTemplateVersionView {
+  id: number;
+  templateId: number;
+  versionNumber: number;
+  name: string;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string | null;
+  isActive: boolean;
+  performedBy: EmailTemplateVersionActor | null;
+  createdAt: Date;
+}
+
+interface RawVersionRow {
+  id: number | string;
+  templateId: number | string;
+  versionNumber: number | string;
+  name: string;
+  subject: string;
+  bodyHtml: string;
+  bodyText: string | null;
+  isActive: number | string | boolean;
+  performedBy: number | string | null;
+  actorFirstName: string | null;
+  actorLastName: string | null;
+  actorEmail: string | null;
+  createdAt: Date | string;
 }
 
 export interface EmailTemplateMeta {
@@ -107,6 +154,8 @@ export class EmailTemplateService implements OnModuleInit {
   constructor(
     @InjectRepository(EmailTemplate)
     private readonly templates: Repository<EmailTemplate>,
+    @InjectRepository(EmailTemplateVersion)
+    private readonly versions: Repository<EmailTemplateVersion>,
     @InjectRepository(Attribute)
     private readonly attributeRows: Repository<Attribute>,
     private readonly attributes: AttributeService,
@@ -115,6 +164,7 @@ export class EmailTemplateService implements OnModuleInit {
     private readonly mail: MailService,
     private readonly users: UserService,
     private readonly config: ConfigService,
+    private readonly dataSource: DataSource,
   ) {}
 
   /** Writes the built-in templates that are not stored yet, and moves a stored one that was never edited to the current built-in design (see
@@ -237,43 +287,73 @@ export class EmailTemplateService implements OnModuleInit {
     return this.toView(saved);
   }
 
+  /**
+   * Updating a template used to overwrite its subject/body with a plain `save()` — the previous content was
+   * gone the instant it was written, with no way back (the generic audit row this method also writes only ever
+   * names WHICH fields changed, never their old text). Now the row is read under `pessimistic_write` (so two
+   * concurrent edits of the SAME template can never compute the same next version number — see
+   * `snapshotVersion`), and — only when something actually changed — its CURRENT content is snapshotted into
+   * `email_template_versions` BEFORE any field is mutated, in the SAME transaction as the overwrite: a failure
+   * partway through can never commit one half without the other (see `snapshotVersion`'s own doc comment for
+   * the technique, reused from `RoleService`/`RegistrationRequestService`).
+   */
   async update(id: number, dto: UpdateEmailTemplateDto, principal: AuthenticatedUser): Promise<EmailTemplateView> {
-    const template = await this.findEntity(id);
-    const changed: string[] = [];
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(EmailTemplate);
+      const template = await repo.createQueryBuilder('t').where('t.id = :id', { id }).setLock(LOCK_MODE.PESSIMISTIC_WRITE).getOne();
+      if (!template) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.NOT_FOUND);
 
-    if (dto.subject !== undefined || dto.bodyHtml !== undefined || dto.bodyText !== undefined) {
-      const content = this.prepare({
-        subject: dto.subject ?? template.subject,
-        bodyHtml: dto.bodyHtml ?? template.bodyHtml,
-        bodyText: dto.bodyText === undefined ? template.bodyText : dto.bodyText,
-      });
-      if (content.subject !== template.subject) changed.push('subject');
-      if (content.bodyHtml !== template.bodyHtml) changed.push('bodyHtml');
-      if (content.bodyText !== template.bodyText) changed.push('bodyText');
-      template.subject = content.subject;
-      template.bodyHtml = content.bodyHtml;
-      template.bodyText = content.bodyText;
-    }
-    if (dto.name !== undefined && dto.name !== template.name) {
-      template.name = dto.name;
-      changed.push('name');
-    }
-    if (dto.isActive !== undefined && dto.isActive !== template.isActive) {
-      template.isActive = dto.isActive;
-      changed.push('isActive');
-    }
-    if (changed.length === 0) return this.toView(template);
+      const changed: string[] = [];
+      let nextSubject = template.subject;
+      let nextBodyHtml = template.bodyHtml;
+      let nextBodyText = template.bodyText;
+      if (dto.subject !== undefined || dto.bodyHtml !== undefined || dto.bodyText !== undefined) {
+        const content = this.prepare({
+          subject: dto.subject ?? template.subject,
+          bodyHtml: dto.bodyHtml ?? template.bodyHtml,
+          bodyText: dto.bodyText === undefined ? template.bodyText : dto.bodyText,
+        });
+        if (content.subject !== template.subject) changed.push('subject');
+        if (content.bodyHtml !== template.bodyHtml) changed.push('bodyHtml');
+        if (content.bodyText !== template.bodyText) changed.push('bodyText');
+        nextSubject = content.subject;
+        nextBodyHtml = content.bodyHtml;
+        nextBodyText = content.bodyText;
+      }
+      let nextName = template.name;
+      if (dto.name !== undefined && dto.name !== template.name) {
+        nextName = dto.name;
+        changed.push('name');
+      }
+      let nextIsActive = template.isActive;
+      if (dto.isActive !== undefined && dto.isActive !== template.isActive) {
+        nextIsActive = dto.isActive;
+        changed.push('isActive');
+      }
+      if (changed.length === 0) return this.toView(template);
 
-    template.updatedBy = principal.sub;
-    const saved = await this.templates.save(template);
-    await this.audit.record({
-      moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
-      entityId: saved.id,
-      action: EMAIL_TEMPLATE_AUDIT_ACTION.UPDATED,
-      newValue: { key: saved.key, locale: saved.locale, changedFields: changed },
-      performedBy: principal.sub,
+      // The row as it stood a moment ago — BEFORE any of the `next*` values above are written to it.
+      await this.snapshotVersion(manager, template, principal.sub);
+
+      template.name = nextName;
+      template.subject = nextSubject;
+      template.bodyHtml = nextBodyHtml;
+      template.bodyText = nextBodyText;
+      template.isActive = nextIsActive;
+      template.updatedBy = principal.sub;
+      const saved = await repo.save(template);
+      await this.audit.record(
+        {
+          moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
+          entityId: saved.id,
+          action: EMAIL_TEMPLATE_AUDIT_ACTION.UPDATED,
+          newValue: { key: saved.key, locale: saved.locale, changedFields: changed },
+          performedBy: principal.sub,
+        },
+        manager,
+      );
+      return this.toView(saved);
     });
-    return this.toView(saved);
   }
 
   async setActive(id: number, isActive: boolean, principal: AuthenticatedUser): Promise<EmailTemplateView> {
@@ -292,28 +372,170 @@ export class EmailTemplateService implements OnModuleInit {
     return this.toView(saved);
   }
 
-  /** Puts a built-in template back to its shipped subject and body (and switches it on). */
+  /** Puts a built-in template back to its shipped subject and body (and switches it on). This overwrites
+   *  content exactly like `update()` does, so it gets the same treatment: the row the administrator is about
+   *  to lose is snapshotted first, inside the same transaction as the overwrite (see `snapshotVersion`). */
   async resetToDefault(id: number, principal: AuthenticatedUser): Promise<EmailTemplateView> {
-    const template = await this.findEntity(id);
-    if (!template.isSystem) throw new BadRequestException(EMAIL_TEMPLATE_MESSAGE.NOT_SYSTEM);
-    const builtIn = findDefaultTemplate(template.key, template.locale);
-    if (!builtIn) throw new BadRequestException(EMAIL_TEMPLATE_MESSAGE.NO_DEFAULT);
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(EmailTemplate);
+      const template = await repo.createQueryBuilder('t').where('t.id = :id', { id }).setLock(LOCK_MODE.PESSIMISTIC_WRITE).getOne();
+      if (!template) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.NOT_FOUND);
+      if (!template.isSystem) throw new BadRequestException(EMAIL_TEMPLATE_MESSAGE.NOT_SYSTEM);
+      const builtIn = findDefaultTemplate(template.key, template.locale);
+      if (!builtIn) throw new BadRequestException(EMAIL_TEMPLATE_MESSAGE.NO_DEFAULT);
 
-    template.name = builtIn.name;
-    template.subject = builtIn.subject;
-    template.bodyHtml = builtIn.bodyHtml;
-    template.bodyText = null;
-    template.isActive = true;
-    template.updatedBy = principal.sub;
-    const saved = await this.templates.save(template);
-    await this.audit.record({
-      moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
-      entityId: saved.id,
-      action: EMAIL_TEMPLATE_AUDIT_ACTION.RESET,
-      newValue: { key: saved.key, locale: saved.locale },
-      performedBy: principal.sub,
+      await this.snapshotVersion(manager, template, principal.sub);
+
+      template.name = builtIn.name;
+      template.subject = builtIn.subject;
+      template.bodyHtml = builtIn.bodyHtml;
+      template.bodyText = null;
+      template.isActive = true;
+      template.updatedBy = principal.sub;
+      const saved = await repo.save(template);
+      await this.audit.record(
+        {
+          moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
+          entityId: saved.id,
+          action: EMAIL_TEMPLATE_AUDIT_ACTION.RESET,
+          newValue: { key: saved.key, locale: saved.locale },
+          performedBy: principal.sub,
+        },
+        manager,
+      );
+      return this.toView(saved);
     });
-    return this.toView(saved);
+  }
+
+  /**
+   * This template's past versions, newest first — one row per edit that actually changed something (see
+   * `update()`/`resetToDefault()`/`restoreVersion()`, the only writers of this table). 404s the same way every
+   * other `:id` route here does when the template itself does not exist, so a bad id is never confused with
+   * "no history yet".
+   */
+  async listVersions(id: number): Promise<EmailTemplateVersionView[]> {
+    await this.findEntity(id);
+    const rows = await this.versions
+      .createQueryBuilder('v')
+      // See AuditLogQueryService.baseQuery's identical use of `.withDeleted()`: `users` is soft-deleted, and a
+      // version made by an account that has since been deactivated/deleted must still show who made it.
+      .withDeleted()
+      .leftJoin(User, 'actor', 'actor.id = v.performedBy')
+      .where('v.templateId = :id', { id })
+      .select('v.id', 'id')
+      .addSelect('v.templateId', 'templateId')
+      .addSelect('v.versionNumber', 'versionNumber')
+      .addSelect('v.name', 'name')
+      .addSelect('v.subject', 'subject')
+      .addSelect('v.bodyHtml', 'bodyHtml')
+      .addSelect('v.bodyText', 'bodyText')
+      .addSelect('v.isActive', 'isActive')
+      .addSelect('v.performedBy', 'performedBy')
+      .addSelect('actor.firstName', 'actorFirstName')
+      .addSelect('actor.lastName', 'actorLastName')
+      .addSelect('actor.email', 'actorEmail')
+      .addSelect('v.createdAt', 'createdAt')
+      .orderBy('v.versionNumber', 'DESC')
+      .getRawMany<RawVersionRow>();
+    return rows.map((row) => this.toVersionView(row));
+  }
+
+  /**
+   * Makes a past version the current content again. Never destructive: exactly like `update()`, what is
+   * current right now is snapshotted as a new version BEFORE it is replaced — a rollback is just another
+   * forward-moving version, never a loss of whatever it replaces. Both the template row and the chosen version
+   * row are read inside the same locked transaction that writes them, so a version cannot be restored out from
+   * under a concurrent edit of the same template.
+   */
+  async restoreVersion(id: number, versionId: number, principal: AuthenticatedUser): Promise<EmailTemplateView> {
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(EmailTemplate);
+      const template = await repo.createQueryBuilder('t').where('t.id = :id', { id }).setLock(LOCK_MODE.PESSIMISTIC_WRITE).getOne();
+      if (!template) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.NOT_FOUND);
+
+      const version = await manager.getRepository(EmailTemplateVersion).findOne({ where: { id: versionId, templateId: id } });
+      if (!version) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.VERSION_NOT_FOUND);
+
+      // What is current right now — about to be replaced — becomes a version of its own first.
+      await this.snapshotVersion(manager, template, principal.sub);
+
+      // The chosen version's HTML was already sanitised when IT was first saved (prepare() runs on every write
+      // path); restoring it is not a new write of untrusted HTML, so it does not go through prepare() again.
+      template.name = version.name;
+      template.subject = version.subject;
+      template.bodyHtml = version.bodyHtml;
+      template.bodyText = version.bodyText;
+      template.isActive = version.isActive;
+      template.updatedBy = principal.sub;
+      const saved = await repo.save(template);
+      await this.audit.record(
+        {
+          moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
+          entityId: saved.id,
+          action: EMAIL_TEMPLATE_AUDIT_ACTION.RESTORED,
+          newValue: { key: saved.key, locale: saved.locale, restoredVersionNumber: version.versionNumber },
+          performedBy: principal.sub,
+        },
+        manager,
+      );
+      return this.toView(saved);
+    });
+  }
+
+  /**
+   * Writes one `email_template_versions` row holding `template`'s CURRENT content, as the next sequential
+   * version number for it. Must be called:
+   *   1. Inside the caller's own open transaction (`manager` is that transaction's manager, never this
+   *      service's own injected repository) — the same manager-threaded-write convention `AuditService.record`,
+   *      `RoleService` and `RegistrationRequestService.appendVersionSnapshot` all already use, so this insert
+   *      commits or rolls back atomically with the overwrite it precedes.
+   *   2. AFTER `template` has been read with a `pessimistic_write` lock in that same transaction (every caller
+   *      above does) — this is what makes `count() + 1` safe against two concurrent edits of the SAME template:
+   *      the second transaction's lock-wait blocks it until the first has committed its own version row, so it
+   *      always counts the first one's row before computing its own next number. Without that lock two
+   *      concurrent updates could both read the same count and collide on the unique (template_id,
+   *      version_number) index — which would surface as a confusing 500, not silently duplicate a number.
+   *   3. BEFORE `template`'s fields are mutated — this snapshots what is about to be lost, not what replaces it.
+   */
+  private async snapshotVersion(manager: EntityManager, template: EmailTemplate, performedBy: number | undefined): Promise<void> {
+    const repo = manager.getRepository(EmailTemplateVersion);
+    const count = await repo.count({ where: { templateId: template.id } });
+    await repo.save(
+      repo.create({
+        templateId: template.id,
+        versionNumber: count + 1,
+        name: template.name,
+        subject: template.subject,
+        bodyHtml: template.bodyHtml,
+        bodyText: template.bodyText,
+        isActive: template.isActive,
+        performedBy: performedBy ?? null,
+      }),
+    );
+  }
+
+  private toVersionView(row: RawVersionRow): EmailTemplateVersionView {
+    return {
+      id: Number(row.id),
+      templateId: Number(row.templateId),
+      versionNumber: Number(row.versionNumber),
+      name: row.name,
+      subject: row.subject,
+      bodyHtml: row.bodyHtml,
+      bodyText: row.bodyText,
+      isActive: Number(row.isActive) === 1 || row.isActive === true,
+      performedBy: this.toVersionActor(row),
+      createdAt: new Date(row.createdAt),
+    };
+  }
+
+  /** Mirrors AuditLogQueryService.toActor exactly: null means no actor was recorded (a system-originated
+   *  change); a recorded id with no matching `users` row (the account no longer exists) still returns an actor
+   *  — `name: null` — rather than silently dropping who made the change. */
+  private toVersionActor(row: RawVersionRow): EmailTemplateVersionActor | null {
+    if (row.performedBy === null || row.performedBy === undefined) return null;
+    const fullName = [row.actorFirstName, row.actorLastName].filter(Boolean).join(' ').trim();
+    return { id: Number(row.performedBy), name: fullName || row.actorEmail || null, email: row.actorEmail ?? null };
   }
 
   /** What a message would look like, rendered exactly as it would be sent (sanitised, sample values, escaped, in the layout). */

@@ -3,7 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import { createReadStream } from 'fs';
 import { mkdir, readFile, stat } from 'fs/promises';
 import { extname, join } from 'path';
+// TS/CJS interop imports, not plain `require()` calls — kept as-is rather than converted to `import X from`,
+// since this tsconfig has no `esModuleInterop` and a resulting behavior change is not worth risking on a
+// file this central to SFTP ingestion purely to satisfy a style rule.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 import SftpClient = require('ssh2-sftp-client');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
 import csvParser = require('csv-parser');
 import * as ExcelJS from 'exceljs';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
@@ -20,11 +25,12 @@ const LOCAL_DOWNLOAD_DIR = join(process.cwd(), 'storage', 'sftp', 'temp');
 export const ACCEPTED_READING_FILE_EXTENSIONS = ['.csv', '.xlsx'] as const;
 
 // csv-parser (v3.2.1) does not strip a UTF-8 BOM, so a BOM-prefixed source file (e.g. Excel's
-// "CSV UTF-8" export) yields a first header key like "﻿meter_id" instead of "meter_id",
+// "CSV UTF-8" export) yields a first header key like "<BOM>meter_id" instead of "meter_id",
 // silently failing REQUIRED_HEADERS checks downstream even though the file looks correct.
 function stripBomFromKeys(row: Record<string, string>): Record<string, string> {
   const firstKey = Object.keys(row)[0];
-  if (firstKey === undefined || !firstKey.startsWith('﻿')) return row;
+  // Written as an escape, not the literal invisible character, so the BOM this checks for is visible in source.
+  if (firstKey === undefined || !firstKey.startsWith('\uFEFF')) return row;
   const { [firstKey]: value, ...rest } = row;
   return { [firstKey.slice(1)]: value, ...rest };
 }

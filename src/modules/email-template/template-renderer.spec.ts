@@ -180,11 +180,11 @@ describe('the built-in templates', () => {
     SYSTEM_TEMPLATE_KEY.INVITATION_RESENT,
   ];
 
-  it('exist for every system message in every language, six messages in two languages', () => {
+  it('exist for every system message in every language, seven messages in two languages', () => {
     for (const key of MESSAGE_KEYS) {
       for (const locale of EMAIL_LOCALES) expect(findDefaultTemplate(key, locale)).toBeDefined();
     }
-    expect(MESSAGE_KEYS).toHaveLength(6);
+    expect(MESSAGE_KEYS).toHaveLength(7);
     expect(DEFAULT_EMAIL_TEMPLATES).toHaveLength(MESSAGE_KEYS.length * EMAIL_LOCALES.length);
   });
 
@@ -200,6 +200,7 @@ describe('the built-in templates', () => {
         expect(findDefaultTemplate(key, locale)?.bodyHtml).toContain(`{{${TEMPLATE_PLACEHOLDER.INVITATION_LINK}}}`);
       }
       expect(findDefaultTemplate(SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED, locale)?.bodyHtml).toContain(`{{${TEMPLATE_PLACEHOLDER.SIGN_IN_LINK}}}`);
+      expect(findDefaultTemplate(SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY, locale)?.bodyHtml).toContain(`{{${TEMPLATE_PLACEHOLDER.RECOVERY_LINK}}}`);
       expect(findDefaultTemplate(SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED, locale)?.bodyHtml).not.toContain('href=');
     }
   });
@@ -211,7 +212,12 @@ describe('the built-in templates', () => {
       expect(template.bodyHtml.includes('bgcolor="{{buttonColor}}"')).toBe(hasLink);
       if (hasLink) {
         // The button's link and the copyable link: two uses of the same placeholder.
-        const link = template.key === SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED ? '{{signInLink}}' : '{{invitationLink}}';
+        const link =
+          template.key === SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED
+            ? '{{signInLink}}'
+            : template.key === SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY
+              ? '{{recoveryLink}}'
+              : '{{invitationLink}}';
         expect(template.bodyHtml.split(link).length - 1).toBeGreaterThanOrEqual(3);
       }
     }

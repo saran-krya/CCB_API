@@ -16,6 +16,7 @@ import { WorkflowOnBreach } from './entities/workflow-approval-level.entity';
 import { WorkflowOrchestrationService } from './workflow-orchestration.service';
 import { LOCK_MODE } from '../../common/constants/database.constants';
 import { formatDateTimeForRecipient, RecipientRegional } from '../../common/utils/format-for-recipient.util';
+import { TaskRunLogService } from '../../task-run-log/task-run-log.service';
 
 const WORKFLOW_TYPE_LABELS: Record<string, string> = {
   TARIFF: 'Tariff',
@@ -92,14 +93,22 @@ export class WorkflowSlaSchedulerService {
     private readonly mail: MailService,
     private readonly notificationPolicy: NotificationPolicyService,
     private readonly orchestration: WorkflowOrchestrationService,
+    private readonly taskRunLog: TaskRunLogService,
   ) {}
 
   @Cron(CronExpression.EVERY_HOUR)
   async run(): Promise<void> {
-    const breached = await this.processBreachedSteps();
-    if (breached > 0) {
-      this.logger.log(`Processed ${breached} newly-breached workflow SLA step(s)`);
-    }
+    await this.taskRunLog.record(
+      'workflow-sla:run',
+      async () => {
+        const breached = await this.processBreachedSteps();
+        if (breached > 0) {
+          this.logger.log(`Processed ${breached} newly-breached workflow SLA step(s)`);
+        }
+        return breached;
+      },
+      { summarize: (breached) => `${breached} step(s) processed` },
+    );
   }
 
   async processBreachedSteps(): Promise<number> {

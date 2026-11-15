@@ -29,6 +29,17 @@ function qbStub(readingRows: { readingValue: string }[]) {
   };
 }
 
+/** `whereHasActiveCoolingServiceAgreement` (Phase 3) replaced `this.units.find({where:{..., status:
+ *  UnitStatus.ACTIVE}})` with a query-builder `.andWhere(...).getMany()` chain — this stands in for that
+ *  chain, resolving to whatever unit list a test configures (mirroring what `.find()` used to return). */
+function unitsQbStub(units: Unit[]) {
+  return {
+    where: jest.fn().mockReturnThis(),
+    andWhere: jest.fn().mockReturnThis(),
+    getMany: jest.fn().mockResolvedValue(units),
+  };
+}
+
 const FLAT_TARIFF = {
   id: 26,
   rateType: TariffRateType.FLAT,
@@ -44,7 +55,7 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
   let service: BillingManagementService;
   let billsRepo: { find: jest.Mock };
   let billRunsRepo: { findOne: jest.Mock };
-  let unitsRepo: { find: jest.Mock };
+  let unitsRepo: { createQueryBuilder: jest.Mock };
   let meterReadingsRepo: { createQueryBuilder: jest.Mock };
   let tariffService: { resolveForUnits: jest.Mock; resolveForUnitsAsOf: jest.Mock };
   let customerService: { findByUnitId: jest.Mock; resolveCurrentCustomer: jest.Mock };
@@ -75,7 +86,7 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
   beforeEach(async () => {
     billsRepo = { find: jest.fn().mockResolvedValue([]) };
     billRunsRepo = { findOne: jest.fn() };
-    unitsRepo = { find: jest.fn().mockResolvedValue([ONE_UNIT]) };
+    unitsRepo = { createQueryBuilder: jest.fn().mockReturnValue(unitsQbStub([ONE_UNIT])) };
     // Two readings in-window so calculateConsumption resolves a real diff (opening 22331.2, closing
     // 22410.5 — the real SMT-AZG-003 values) rather than returning null.
     meterReadingsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qbStub([{ readingValue: '22410.5' }, { readingValue: '22331.2' }])) };

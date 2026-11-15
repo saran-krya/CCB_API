@@ -1,5 +1,6 @@
 import { Column, Entity, JoinColumn, ManyToOne, OneToOne } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
+import { StatusSource } from '../../../common/entities/status-source.enum';
 import { Property } from '../../property/entities/property.entity';
 import { SubMeter } from '../../meter/entities/sub-meter.entity';
 
@@ -19,6 +20,7 @@ export enum OccupancyStatus {
 export enum UnitStatus {
   ACTIVE = 'active',
   INACTIVE = 'inactive',
+  ARCHIVED = 'archived',
 }
 
 @Entity('units')
@@ -58,6 +60,9 @@ export class Unit extends BaseEntity {
     default: UnitStatus.ACTIVE,
   })
   status!: UnitStatus;
+
+  @Column({ name: 'status_source', type: 'enum', enum: StatusSource, nullable: true })
+  statusSource?: StatusSource | null;
 
   @Column({ type: 'tinyint', unsigned: true, nullable: true })
   bedrooms?: number | null;

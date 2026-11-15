@@ -9,12 +9,21 @@ export class RedisService implements OnModuleDestroy {
   private readonly client: Redis;
 
   constructor(private readonly config: ConfigService) {
+    // Phase 6 ("Redis security and configuration"): TLS was not previously an option at all, so Redis traffic
+    // was always plaintext — fine for the common case (Redis on the same machine or a private network), but
+    // there was no way to opt in if Redis ever ran across a less-trusted network boundary. REDIS_TLS=true uses
+    // Node's default CA trust store (ioredis's `tls: {}` — no client cert, no custom CA); a self-signed or
+    // private-CA Redis server needs more than this flag (ioredis supports the full `tls.ConnectionOptions`
+    // shape, not exposed here to keep this a simple on/off switch for the common case).
+    const tlsEnabled = ['1', 'true', 'yes', 'on'].includes((this.config.get<string>('REDIS_TLS') ?? '').trim().toLowerCase());
+
     this.client = new Redis({
       host: this.config.get<string>('REDIS_HOST', 'localhost'),
       port: this.config.get<number>('REDIS_PORT', 6379),
       password: this.config.get<string>('REDIS_PASSWORD') || undefined,
       db: this.config.get<number>('REDIS_DB', 0),
       retryStrategy: (attempt) => Math.min(attempt * 100, 2000),
+      tls: tlsEnabled ? {} : undefined,
 
       enableOfflineQueue: false,
       lazyConnect: false,

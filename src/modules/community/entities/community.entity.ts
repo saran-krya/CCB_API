@@ -1,11 +1,13 @@
 import { Column, Entity, OneToMany } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
+import { StatusSource } from '../../../common/entities/status-source.enum';
 import { Property } from '../../property/entities/property.entity';
 
 export enum CommunityStatus {
   ACTIVE = 'active',
   INACTIVE = 'inactive',
   PENDING = 'pending',
+  ARCHIVED = 'archived',
 }
 
 @Entity('communities')
@@ -26,6 +28,9 @@ export class Community extends BaseEntity {
     default: CommunityStatus.ACTIVE,
   })
   status!: CommunityStatus;
+
+  @Column({ name: 'status_source', type: 'enum', enum: StatusSource, nullable: true })
+  statusSource?: StatusSource | null;
 
   @Column({ type: 'text', nullable: true })
   description?: string | null;

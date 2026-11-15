@@ -12,6 +12,7 @@ import { EntityManager, In, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { isAdministratorRoleName } from '../../common/security/administrator-roles';
 import { paginate } from '../../common/utils/pagination.util';
+import { isDuplicateKeyError } from '../../common/utils/db-error.util';
 import { RedisService } from '../../redis/redis.service';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
 import { AttributeQueryDto, attributeValueErrorMessage, isValueValidForType, UpdateAttributeDto } from './dto/attribute.dto';
@@ -796,7 +797,19 @@ export class AttributeService {
 
     const oldValue = { value: attribute.value, customerValue: attribute.customerValue, editable: attribute.editable };
     Object.assign(attribute, fields);
-    const saved = await this.attributes.save(attribute);
+
+    let saved: Attribute;
+    try {
+      saved = await this.attributes.save(attribute);
+    } catch (error) {
+      // `key` is immutable via UpdateAttributeDto today, so this cannot currently fire through this
+      // endpoint — kept defensive (same translate-don't-leak-raw-SQL convention as
+      // EmailTemplateService.create) in case `key` ever becomes editable here, and so a stray write
+      // that does collide on the unique key (attributes.key — see
+      // 1796200000000-AddAttributeKeyUniqueConstraint) surfaces as a clear 409, not a raw 500.
+      if (isDuplicateKeyError(error)) throw new ConflictException(ERROR_MESSAGES.ATTRIBUTE_KEY_ALREADY_EXISTS);
+      throw error;
+    }
 
     // Cache-aside invalidation — only THIS attribute's own key, never a broader/pattern delete (see
     // RedisService.del's own doc comment). The next getValueByKey(attribute.key) call is guaranteed
@@ -817,8 +830,10 @@ export class AttributeService {
   }
 
   /** First-time seed: inserts every seeded attribute whose key is not there yet and leaves existing rows (and any value
-   *  an admin has configured) untouched. The attributes table has no unique key on `key`, so the existence check is what
-   *  prevents duplicates; it includes soft-deleted rows so a removed attribute is not silently re-created. */
+   *  an admin has configured) untouched. The existence check is the primary guard against duplicates (and includes
+   *  soft-deleted rows so a removed attribute is not silently re-created); the unique index on `key` (see
+   *  1796200000000-AddAttributeKeyUniqueConstraint) is the belt-and-suspenders backstop for the race between that
+   *  check and the insert below, when two instances seed at the same moment. */
   async seedValues(manager: EntityManager): Promise<void> {
     const sessionTimeoutMinutes = this.config.get<number>(ENV_KEY.SESSION_TIMEOUT_MINUTES, 30);
 
@@ -840,7 +855,15 @@ export class AttributeService {
         customerValue: null,
         ...row,
       });
-      await manager.save(Attribute, entity);
+      try {
+        await manager.save(Attribute, entity);
+      } catch (error) {
+        // Another instance of this API seeding at the same moment (`key` is unique — see
+        // 1796200000000-AddAttributeKeyUniqueConstraint) already inserted this one between the
+        // existence check above and this save: nothing to do, and the rest of the seed rows must
+        // still be processed. Same race-tolerance convention as EmailTemplateService.ensureDefaults.
+        if (!isDuplicateKeyError(error)) throw error;
+      }
     }
   }
 
@@ -879,7 +902,13 @@ export class AttributeService {
         isSystemDefined: true,
         ...seedRow,
       });
-      await this.attributes.save(entity);
+      try {
+        await this.attributes.save(entity);
+      } catch (error) {
+        // Same concurrent-instance race as seedValues above: another instance already backfilled
+        // this key between the existence check and this save.
+        if (!isDuplicateKeyError(error)) throw error;
+      }
     }
 
     await this.refreshRelabeledColumnConfigs(seedRows);
@@ -905,6 +934,20 @@ export class AttributeService {
     }
   }
 
+  /** Phase 6 fix ("import column labels overwritten on every API startup"): this used to force EVERY column's
+   *  `displayLabel` back to the hardcoded seed value on every single boot, with no way to tell "this is still the
+   *  stale seed default" apart from "an admin deliberately renamed this column" — so any admin customization of
+   *  an import column's label was silently reverted at the next restart.
+   *
+   *  Fix: each column now also carries `seededDisplayLabel` — the label this column was last known to have been
+   *  AUTO-set to (by a previous run of this exact method, or by the original seed/backfill insert). A column is
+   *  "admin-customized" iff its CURRENT `displayLabel` no longer matches that last-known-seeded value — nothing
+   *  else can change `displayLabel`, so a mismatch can only mean someone edited it since. Customized columns are
+   *  never touched (their `seededDisplayLabel` is still refreshed, purely as bookkeeping, so a later seed change
+   *  is tracked even though it isn't applied). A column that has no `seededDisplayLabel` yet (every row that
+   *  existed before this fix shipped) is treated as "last seeded = its current displayLabel" — safe because the
+   *  OLD buggy behavior already forced displayLabel to equal the current seed on every prior boot, so at the
+   *  moment this fix first runs, nothing has actually been customized yet; tracking simply begins from here. */
   private async refreshRelabeledColumnConfigs(seedRows: AttributeSeedRow[]): Promise<void> {
     const columnConfigKeys = [ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS, ATTRIBUTE_KEY.SUB_METER_IMPORT_COLUMNS];
 
@@ -914,7 +957,7 @@ export class AttributeService {
       if (!seedRow || !existing) continue;
 
       let seedColumns: { internalField: string; displayLabel: string }[];
-      let currentColumns: { internalField: string; displayLabel: string; [k: string]: unknown }[];
+      let currentColumns: { internalField: string; displayLabel: string; seededDisplayLabel?: string; [k: string]: unknown }[];
       try {
         seedColumns = JSON.parse(seedRow.value);
         currentColumns = JSON.parse(existing.value);
@@ -926,11 +969,21 @@ export class AttributeService {
       let changed = false;
       const relabeled = currentColumns.map((col) => {
         const newLabel = seedLabelByField.get(col.internalField);
-        if (newLabel && newLabel !== col.displayLabel) {
+        if (!newLabel) return col;
+
+        const lastSeeded = col.seededDisplayLabel ?? col.displayLabel;
+        const adminCustomized = col.displayLabel !== lastSeeded;
+
+        if (adminCustomized) {
+          // Preserve the admin's own label; only keep our record of "what the seed currently says" current.
+          if (col.seededDisplayLabel === newLabel) return col;
           changed = true;
-          return { ...col, displayLabel: newLabel };
+          return { ...col, seededDisplayLabel: newLabel };
         }
-        return col;
+
+        if (newLabel === col.displayLabel && col.seededDisplayLabel === newLabel) return col;
+        changed = true;
+        return { ...col, displayLabel: newLabel, seededDisplayLabel: newLabel };
       });
 
       if (changed) {

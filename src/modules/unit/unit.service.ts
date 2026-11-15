@@ -7,9 +7,21 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AuditService } from '../../audit/audit.service';
+import { Actor } from '../../common/security/actor';
 import { paginate } from '../../common/utils/pagination.util';
+import {
+  generateImportBatchId,
+  ImportColumn,
+  ImportFailedRecord,
+  ImportFailureReason,
+  ImportSummary,
+  parseImportWorkbook,
+} from '../../common/utils/bulk-import.util';
 import { PropertyService } from '../property/property.service';
+import { Property } from '../property/entities/property.entity';
 import { CustomerService } from '../customer/customer.service';
 import {
   CreateUnitDto,
@@ -19,16 +31,72 @@ import {
 } from './dto/create-unit.dto';
 import { UnitDetailDto, UnitListDto } from './dto/unit-response.dto';
 import { OccupancyStatus, Unit, UnitStatus } from './entities/unit.entity';
+import { StatusSource } from '../../common/entities/status-source.enum';
 import { MyMeterDetailDto } from '../meter/dto/my-meter-detail.dto';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
+
+/** The bulk-import template's column set — a flat, all-string shape (every cell comes back as a trimmed
+ *  string or null from `parseImportWorkbook`); coerced into `CreateUnitDto`'s real types via
+ *  `plainToInstance` + `validate()` before ever reaching `create()`. `property` is the one field that is
+ *  NOT a CreateUnitDto field: it holds the template's "Property" column text (a name or code), resolved
+ *  to a numeric `propertyId` in `importUnits()` below before the DTO is ever built. */
+interface UnitImportRow {
+  property: string;
+  unitNumber: string;
+  floorNumber: string;
+  unitType: string;
+  unitSize: string;
+  occupancyStatus: string;
+  status: string;
+  bedrooms: string;
+  bathrooms: string;
+  balcony: string;
+  parkingSpaces: string;
+  monthlyRent: string;
+  handoverDate: string;
+  ownerId: string;
+  tenantId: string;
+  amenities: string;
+  description: string;
+}
+
+const UNIT_IMPORT_TRUE_VALUES = new Set(['true', 'yes', '1']);
+const UNIT_IMPORT_FALSE_VALUES = new Set(['false', 'no', '0']);
+
+/** Coerces the template's free-text "Balcony" cell ('true'/'false'/'yes'/'no'/'1'/'0', matched
+ *  case-insensitively) into a real boolean before validation. A value that matches none of those is
+ *  returned unchanged so `@IsBoolean()` rejects it on `validate()` (reasonType OTHER) instead of this
+ *  silently guessing what the uploader meant. */
+function coerceImportBooleanCell(raw: string | null): boolean | string | undefined {
+  if (raw === null || raw === undefined || raw === '') return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (UNIT_IMPORT_TRUE_VALUES.has(normalized)) return true;
+  if (UNIT_IMPORT_FALSE_VALUES.has(normalized)) return false;
+  return raw;
+}
+
+/** Splits the template's single comma-separated "Amenities" cell into the real string[] `CreateUnitDto`
+ *  expects — a spreadsheet cell can't hold an actual array. */
+function parseImportAmenitiesCell(raw: string | null): string[] | undefined {
+  if (raw === null || raw === undefined) return undefined;
+  const items = raw.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+  return items.length > 0 ? items : undefined;
+}
 
 @Injectable()
 export class UnitService {
   constructor(
     @InjectRepository(Unit)
     private readonly units: Repository<Unit>,
+    // Read-only, direct repository access for `importUnits()`'s own "Property" column (name-or-code)
+    // resolution — the same "inject another entity's repository directly for a cross-entity read"
+    // pattern CommunityService already uses for its own Property reads. `create()` below still goes
+    // through PropertyService.findOneEntity (`this.properties`) for the authoritative by-id fetch, same
+    // as every other caller — this repository is never written to.
+    @InjectRepository(Property)
+    private readonly propertiesRepo: Repository<Property>,
     private readonly properties: PropertyService,
     @Inject(forwardRef(() => CustomerService))
     private readonly customers: CustomerService,
@@ -36,7 +104,9 @@ export class UnitService {
     private readonly dataSource: DataSource,
   ) {}
 
-  async create(dto: CreateUnitDto, actorId?: number) {
+  /** `actor`: optional — when given (Phase 2's sync orchestrator passes SYSTEM_ACTOR), the audit entry uses
+   *  it instead of `actorId`. Every existing caller omits it and behaves byte-for-byte as before. */
+  async create(dto: CreateUnitDto, actorId?: number, actor?: Actor) {
     const property = await this.properties.findOneEntity(dto.propertyId);
 
     const existing = await this.units.findOne({
@@ -72,7 +142,7 @@ export class UnitService {
           propertyId: saved.property?.id,
         },
         performedBy: actorId,
-      });
+      }, undefined, actor);
 
       return saved;
     });
@@ -227,7 +297,10 @@ export class UnitService {
     return result;
   }
 
-  async update(id: number, dto: UpdateUnitDto, actorId?: number) {
+  /** `actor`: optional — when given (Phase 2's sync orchestrator passes SYSTEM_ACTOR), it is used for the
+   *  audit row's performedBy/actorType instead of `actorId`. Every existing caller omits it and behaves
+   *  byte-for-byte as before. */
+  async update(id: number, dto: UpdateUnitDto, actorId?: number, actor?: Actor) {
     const unit = await this.units.findOne({
       where: { id },
       relations: { property: true },
@@ -258,6 +331,10 @@ export class UnitService {
     };
 
     Object.assign(unit, dto);
+    // Unlike Community/Development/Phase/Property, Unit has no dedicated status-update endpoint (verified —
+    // status travels only through this general update() path), so there is no alternative place to record
+    // "who manually set this" other than here, and only when the caller actually touched it.
+    if (dto.status !== undefined) unit.statusSource = StatusSource.MANUAL;
     const saved = await this.units.save(unit);
 
     await this.audit.record({
@@ -273,7 +350,7 @@ export class UnitService {
         status: saved.status,
       },
       performedBy: actorId,
-    });
+    }, undefined, actor);
 
     return saved;
   }
@@ -324,5 +401,113 @@ export class UnitService {
     });
 
     return { deleted: true };
+  }
+
+  /** Phase 4 ("Client Data Management") bulk import — mirrors CommunityService.importCommunities() (see
+   *  its own doc comment for the full reasoning): `parseImportWorkbook` only does the mechanical xlsx
+   *  parsing, and every row's actual validation and creation goes through the EXISTING `create()` above —
+   *  reusing its property-existence check, duplicate unit-number check, business-code generation, and
+   *  audit logging, not re-deriving any of it. The one piece of logic genuinely new here (beyond
+   *  `plainToInstance` + `validate()`) is resolving the template's "Property" column — a name or code,
+   *  since a spreadsheet can't carry a numeric FK — to the `propertyId` CreateUnitDto needs; `create()`
+   *  itself only ever receives an already-resolved numeric id, same as the single-record form. Each row
+   *  is created and audited independently: one bad row (a validation failure, an unresolvable Property,
+   *  a duplicate unit number) never blocks any other row. */
+  async importUnits(fileBuffer: Buffer, fileName: string, mimeType: string | undefined, actorId?: number): Promise<ImportSummary> {
+    const batchId = generateImportBatchId('IMP-UNT');
+    const columns: ImportColumn<UnitImportRow>[] = [
+      { header: 'Property', field: 'property', required: true },
+      { header: 'Unit Number', field: 'unitNumber', required: true },
+      { header: 'Floor Number', field: 'floorNumber', required: true },
+      { header: 'Unit Type', field: 'unitType', required: true },
+      { header: 'Unit Size', field: 'unitSize' },
+      { header: 'Occupancy Status', field: 'occupancyStatus' },
+      { header: 'Status', field: 'status' },
+      { header: 'Bedrooms', field: 'bedrooms' },
+      { header: 'Bathrooms', field: 'bathrooms' },
+      { header: 'Balcony', field: 'balcony' },
+      { header: 'Parking Spaces', field: 'parkingSpaces' },
+      { header: 'Monthly Rent', field: 'monthlyRent' },
+      { header: 'Handover Date', field: 'handoverDate' },
+      { header: 'Owner Id', field: 'ownerId' },
+      { header: 'Tenant Id', field: 'tenantId' },
+      { header: 'Amenities', field: 'amenities' },
+      { header: 'Description', field: 'description' },
+    ];
+    const rows = await parseImportWorkbook<UnitImportRow>(fileBuffer, fileName, mimeType, columns);
+
+    const failedRecords: ImportFailedRecord[] = [];
+    const importedIds: number[] = [];
+
+    for (const row of rows) {
+      const propertyText = row.values.property ?? null;
+      let propertyId: number | undefined;
+
+      if (propertyText) {
+        const property = await this.propertiesRepo.findOne({
+          where: [{ name: propertyText }, { code: propertyText }],
+        });
+        if (!property) {
+          failedRecords.push({
+            rowNumber: row.rowNumber,
+            reason: `Property "${propertyText}" was not found`,
+            reasonType: ImportFailureReason.NOT_FOUND,
+            values: row.values as Record<string, string | null>,
+          });
+          continue;
+        }
+        propertyId = property.id;
+      }
+
+      const dto = plainToInstance(CreateUnitDto, {
+        propertyId,
+        unitNumber: row.values.unitNumber ?? undefined,
+        floorNumber: row.values.floorNumber ?? undefined,
+        unitType: row.values.unitType ?? undefined,
+        unitSize: row.values.unitSize ?? undefined,
+        occupancyStatus: row.values.occupancyStatus ?? undefined,
+        status: row.values.status ?? undefined,
+        bedrooms: row.values.bedrooms ?? undefined,
+        bathrooms: row.values.bathrooms ?? undefined,
+        balcony: coerceImportBooleanCell(row.values.balcony ?? null),
+        parkingSpaces: row.values.parkingSpaces ?? undefined,
+        monthlyRent: row.values.monthlyRent ?? undefined,
+        handoverDate: row.values.handoverDate ?? undefined,
+        ownerId: row.values.ownerId ?? undefined,
+        tenantId: row.values.tenantId ?? undefined,
+        amenities: parseImportAmenitiesCell(row.values.amenities ?? null),
+        description: row.values.description ?? undefined,
+      });
+      const violations = await validate(dto);
+      if (violations.length > 0) {
+        failedRecords.push({
+          rowNumber: row.rowNumber,
+          reason: violations.map((v) => Object.values(v.constraints ?? {}).join('; ')).join('; '),
+          reasonType: ImportFailureReason.OTHER,
+          values: row.values as Record<string, string | null>,
+        });
+        continue;
+      }
+
+      try {
+        const created = await this.create(dto, actorId);
+        importedIds.push(created.id);
+      } catch (error) {
+        const reasonType = error instanceof ConflictException ? ImportFailureReason.DUPLICATE : ImportFailureReason.OTHER;
+        const reason = error instanceof Error ? error.message : 'Failed to create this row';
+        failedRecords.push({ rowNumber: row.rowNumber, reason, reasonType, values: row.values as Record<string, string | null> });
+      }
+    }
+
+    return {
+      batchId,
+      fileName,
+      importType: 'unit',
+      totalRows: rows.length,
+      successfulRows: importedIds.length,
+      failedRows: failedRecords.length,
+      importedIds,
+      failedRecords,
+    };
   }
 }

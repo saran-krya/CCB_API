@@ -132,6 +132,28 @@ export class User extends BaseEntity {
   })
   ssoProvider?: string | null;
 
+  // MFA (X1, especially enforced for SUPER_ADMIN — see MfaEnforcementGuard). `mfaEnabled` is the only column
+  // AuthService.login/MfaEnforcementGuard read: it is false until MfaService.confirmEnrollment proves
+  // possession of the secret with a real code, never flipped true at the START of enrollment.
+  @Column({ name: "mfa_enabled", type: "boolean", default: false })
+  mfaEnabled!: boolean;
+
+  // AES-256-GCM encrypted (common/utils/encryption.util.ts) — decrypted only inside MfaService, only ever to
+  // check a submitted code, never returned to any client. `select: false` like password_hash above: MfaService
+  // explicitly `addSelect`s it on the one query that needs it, so an ordinary `find()`/`findOne()` elsewhere in
+  // the codebase can never accidentally include it.
+  @Column({ name: "mfa_secret_encrypted", type: "text", nullable: true, select: false })
+  mfaSecretEncrypted?: string | null;
+
+  // JSON array of { hash: string (SHA-256), usedAt: string | null } — never the recovery code itself, same
+  // "store only the hash" recipe as every other single-use token in this codebase. `select: false` for the
+  // same reason as mfaSecretEncrypted above.
+  @Column({ name: "mfa_recovery_codes", type: "json", nullable: true, select: false })
+  mfaRecoveryCodes?: Array<{ hash: string; usedAt: string | null }> | null;
+
+  @Column({ name: "mfa_enrolled_at", type: "datetime", precision: 6, nullable: true })
+  mfaEnrolledAt?: Date | null;
+
   @Column({
     name: "sso_subject",
     type: "varchar",

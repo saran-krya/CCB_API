@@ -19,7 +19,9 @@ import { RolePermissionsService } from '../modules/role-permissions/role-permiss
 import { SubModule } from '../modules/sub-modules/entities/sub-module.entity'
 import { SubModulesService } from '../modules/sub-modules/sub-modules.service'
 import { RegistrationDocumentRuleService } from '../modules/registration-document-rule/registration-document-rule.service'
-import { Unit } from '../modules/unit/entities/unit.entity'
+import { Unit, UnitStatus } from '../modules/unit/entities/unit.entity'
+import { CoolingServiceAgreement, CoolingServiceAgreementStatus } from '../modules/cooling-service/entities/cooling-service-agreement.entity'
+import { CoolingServiceAgreementAction, CoolingServiceAgreementHistory } from '../modules/cooling-service/entities/cooling-service-agreement-history.entity'
 import { User } from '../modules/user/entities/user.entity'
 import { UserRoleService } from '../modules/user-role/user-role.service'
 import { IamService } from '../modules/iam/iam.service'
@@ -636,6 +638,29 @@ export class BootstrapService implements OnApplicationBootstrap {
         result.entity.businessCode = generateBusinessCode(BUSINESS_CODE_PREFIXES.UNIT, result.entity.id)
         await manager.save(result.entity)
         unitsCreated++
+
+        // Demo-seed consistency only (never production — this whole method only runs when
+        // BOOTSTRAP_SEED_DEMO_DATA is set): the Phase 3 migration backfilled a matching ACTIVE
+        // CoolingServiceAgreement for every unit that was ACTIVE at migration time, but THIS demo unit
+        // is created fresh, after that migration already ran — without this, a brand-new demo
+        // install's units would never be billing-eligible under the new agreement-based gate, a
+        // confusing dev-environment trap with no real-install equivalent.
+        if (u.status === UnitStatus.ACTIVE) {
+          const agreementResult = await this.findOrCreate(manager, CoolingServiceAgreement, { unit: { id: result.entity.id } }, {
+            unit: result.entity,
+            status: CoolingServiceAgreementStatus.ACTIVE,
+            activatedAt: new Date(),
+          })
+          if (agreementResult.created) {
+            await manager.save(manager.create(CoolingServiceAgreementHistory, {
+              agreement: agreementResult.entity,
+              actionType: CoolingServiceAgreementAction.MIGRATED_FROM_UNIT_STATUS,
+              performedBy: null,
+              actorType: null,
+              performedAt: agreementResult.entity.createdAt,
+            }))
+          }
+        }
       } else {
         unitsPresent++
       }

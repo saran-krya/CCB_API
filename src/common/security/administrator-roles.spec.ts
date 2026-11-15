@@ -8,7 +8,7 @@ import {
   initialSuperAdminProtectedMessage,
   isSuperAdminActor,
 } from './actor';
-import { ADMINISTRATOR_ROLES, administratorRolesAmong, isAdministratorRoleName } from './administrator-roles';
+import { ADMINISTRATOR_ROLES, administratorRolesAmong, canonicalRoleName, isAdministratorRoleName, isReservedRoleName } from './administrator-roles';
 
 // Pure logic only: no database, no server, no file system. Written to be RUN LATER, by the people who will verify the implementation.
 // A customer's CCB installation has ONE administrator role: SUPER_ADMIN, the customer's own highest administrator. A delegated
@@ -81,5 +81,39 @@ describe('who may manage the SUPER_ADMIN role (isSuperAdminActor)', () => {
   it('the audit user id is the signed-in user, never the system', () => {
     expect(actorUserId(superAdmin(7))).toBe(7);
     expect(actorUserId(SYSTEM_ACTOR)).toBeUndefined();
+  });
+});
+
+// isReservedRoleName/canonicalRoleName are the HOMOGLYPH-RESISTANT counterpart to isAdministratorRoleName above: unlike
+// that exact-match check, this one is deliberately broader, because its job is to catch a look-alike BEFORE it is ever
+// written as a role name — not to decide whether an already-stored row is the real SUPER_ADMIN. Shared by every write
+// path that can create or rename a role (RoleService.create/update and RolePermissionsService's legacy tree editor),
+// so a look-alike is rejected identically wherever a role name can be set.
+describe('isReservedRoleName / canonicalRoleName — the reserved-name check every role-creating write path shares', () => {
+  it('matches the exact reserved name', () => {
+    expect(isReservedRoleName('SUPER_ADMIN')).toBe(true);
+  });
+
+  it('matches case, accent, full-width and invisible-character look-alikes', () => {
+    for (const lookAlike of ['super_admin', 'Super_Admin', 'SUPER_ADMİN', 'super_admín', ' SUPER_ADMIN', 'SUPER_ADMIN ', 'ＳＵＰＥＲ＿ＡＤＭＩＮ']) {
+      expect(isReservedRoleName(lookAlike)).toBe(true);
+    }
+  });
+
+  it('does not match an unrelated or merely similar-looking name', () => {
+    for (const name of ['ADMIN', 'GLOBAL_ADMIN', 'CLIENT_ADMIN', 'FINANCE', 'SUPERADMIN', 'SUPER-ADMIN', '']) {
+      expect(isReservedRoleName(name)).toBe(false);
+    }
+  });
+
+  it('is false for undefined (a create/rename with no requested name at all)', () => {
+    expect(isReservedRoleName(undefined)).toBe(false);
+  });
+
+  it('canonicalRoleName folds every look-alike spelling of the reserved name onto the same key', () => {
+    const key = canonicalRoleName('SUPER_ADMIN');
+    for (const lookAlike of ['super_admin', 'SUPER_ADMİN', 'super_admín', ' SUPER_ADMIN ']) {
+      expect(canonicalRoleName(lookAlike)).toBe(key);
+    }
   });
 });

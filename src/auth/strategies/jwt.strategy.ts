@@ -110,6 +110,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       roleIds: state.roles.map((r) => r.id),
       roleNames: state.roles.map((r) => r.roleName),
       mustChangePassword: state.mustChangePassword,
+      mfaEnabled: state.mfaEnabled,
     };
   }
 

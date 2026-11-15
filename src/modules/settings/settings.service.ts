@@ -10,13 +10,7 @@ import { DEFAULT_REFRESH_TOKEN_EXPIRES_IN } from '../../common/constants/auth.co
 import { ENV_KEY } from '../../common/constants/env.constants';
 import { MS_PER_SECOND } from '../../common/constants/time.constants';
 import { strictRateLimit } from '../../common/security/throttle-settings';
-import {
-  PASSWORD_MAX_BYTES,
-  PASSWORD_MAX_LENGTH,
-  PASSWORD_MIN_LENGTH,
-  PASSWORD_POLICY_MESSAGE,
-  REQUIRED_CHARACTER_CLASSES,
-} from '../../common/validators/strong-password.validator';
+import { effectivePasswordLimits, PASSWORD_MAX_BYTES, PASSWORD_MAX_LENGTH, passwordPolicyMessage } from '../../common/validators/strong-password.validator';
 import { durationToMs, resolveAppEnvironment } from '../../config/runtime-config';
 import { ATTRIBUTE_KEY } from '../attribute/attribute.constants';
 import { AttributeService } from '../attribute/attribute.service';
@@ -32,6 +26,7 @@ import {
 import { LOV_CATEGORY } from '../lov/lov.constants';
 import { LovService } from '../lov/lov.service';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
+import { getSecurityPolicyOverrides } from '../security-policy/security-policy.cache';
 import { UpdateMyPreferencesDto } from './dto/update-my-preferences.dto';
 import { UpdateSystemSettingsDto } from './dto/update-system-settings.dto';
 import { UserPreference } from './entities/user-preference.entity';
@@ -324,20 +319,26 @@ export class SettingsService {
     return (values.get(key)?.value ?? 'true') === 'true';
   }
 
-  /** What the system enforces on passwords and sign-in, reported read-only. Every number comes from the code that enforces it —
-   *  the password validator, the sign-in lock-out and the strict request limit, each of which resolves its own environment
-   *  settings — never from a copy kept here, so this screen cannot drift from the real rule. */
+  /** What the system enforces on passwords and sign-in, reported read-only (the editable override itself lives at
+   *  GET/PATCH /security-policy — SecurityPolicyModule, SUPER_ADMIN only; this stays the read surface every other
+   *  caller of GET /settings/system already relies on). Every number comes from the code that enforces it — the
+   *  password validator, the sign-in lock-out and the strict request limit, each of which resolves its own
+   *  environment settings AND any SUPER_ADMIN override (security-policy.cache.ts) — never from a copy kept here, so
+   *  this screen cannot drift from the real, currently EFFECTIVE rule. */
   private describeSecurity(): SystemSettingsResponse['security'] {
     const lockout = loginLockoutLimits();
     const rateLimit = strictRateLimit().default;
-    const refreshTokenLifetime = this.config.get<string>(ENV_KEY.REFRESH_TOKEN_EXPIRES_IN, DEFAULT_REFRESH_TOKEN_EXPIRES_IN);
+    const overrideRefreshSeconds = getSecurityPolicyOverrides().refreshTokenLifetimeSeconds;
+    const refreshTokenLifetime =
+      overrideRefreshSeconds != null ? `${overrideRefreshSeconds}s` : this.config.get<string>(ENV_KEY.REFRESH_TOKEN_EXPIRES_IN, DEFAULT_REFRESH_TOKEN_EXPIRES_IN);
+    const passwordLimits = effectivePasswordLimits();
     return {
       passwordPolicy: {
-        minLength: PASSWORD_MIN_LENGTH,
+        minLength: passwordLimits.minLength,
         maxLength: PASSWORD_MAX_LENGTH,
-        requirement: PASSWORD_POLICY_MESSAGE,
+        requirement: passwordPolicyMessage(),
         maxBytes: PASSWORD_MAX_BYTES,
-        requiredCharacterClasses: REQUIRED_CHARACTER_CLASSES,
+        requiredCharacterClasses: passwordLimits.requiredCharacterClasses,
         ...PASSWORD_CHANGE_RULES,
         lockout: { maxFailedPerAccount: lockout.perAccount, maxFailedPerIp: lockout.perIp, windowSeconds: lockout.windowSeconds },
         signInRateLimit: { limit: rateLimit.limit(), windowSeconds: Math.round(rateLimit.ttl() / MS_PER_SECOND) },

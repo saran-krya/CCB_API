@@ -1,6 +1,7 @@
 import { applyDecorators } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { registerDecorator, ValidationOptions } from 'class-validator';
+import { getSecurityPolicyOverrides } from '../../modules/security-policy/security-policy.cache';
 
 /** The shortest password accepted, in characters. */
 export const PASSWORD_MIN_LENGTH = 12;
@@ -32,20 +33,50 @@ export const PASSWORD_POLICY_MESSAGE =
 
 const CHARACTER_CLASSES = [/[A-Z]/, /[a-z]/, /[0-9]/, /[^A-Za-z0-9]/];
 
-/** Every way `password` fails the policy (empty = acceptable): at least 12 characters, at most 72 UTF-8 bytes, at least
- *  three of the four character classes, and not a single repeated character. Pure, so the same rule is reused by the
- *  DTO decorator, the server-side password generator and the bootstrap admin check.
+/** The minimum length and required-character-classes count actually in force right now: a SUPER_ADMIN's
+ *  DB-stored override (security_policy_settings, via SecurityPolicyService) when one is set, otherwise these
+ *  very constants — so an installation that never touches the new Security Policy screen enforces EXACTLY
+ *  PASSWORD_MIN_LENGTH/REQUIRED_CHARACTER_CLASSES, unchanged. PASSWORD_MAX_BYTES is never overridable — it is
+ *  bcrypt's own hard limit (see its own doc comment above), not a policy choice. Reads a plain in-memory cache
+ *  (security-policy.cache.ts), never the database, so this stays safe to call from inside a synchronous
+ *  class-validator decorator on every request. */
+export function effectivePasswordLimits(): { minLength: number; requiredCharacterClasses: number } {
+  const override = getSecurityPolicyOverrides();
+  return {
+    minLength: override.passwordMinLength ?? PASSWORD_MIN_LENGTH,
+    requiredCharacterClasses: override.passwordRequiredCharacterClasses ?? REQUIRED_CHARACTER_CLASSES,
+  };
+}
+
+/** PASSWORD_POLICY_MESSAGE, filled with whatever is effective right now (see effectivePasswordLimits) instead of
+ *  always the hardcoded defaults — called fresh on every validation failure (class-validator evaluates a
+ *  function `message` lazily, unlike the static string IsStrongPassword registered with historically), so an
+ *  administrator's override is reflected immediately, with no restart. */
+export function passwordPolicyMessage(): string {
+  const { minLength, requiredCharacterClasses } = effectivePasswordLimits();
+  return (
+    `Password must be at least ${minLength} characters and at most ${PASSWORD_MAX_BYTES} bytes ` +
+    '(an English letter, digit or symbol is 1 byte; an Arabic or other non-Latin letter is 2 or more) ' +
+    `and include at least ${requiredCharacterClasses} of: uppercase letters, lowercase letters, numbers, symbols.`
+  );
+}
+
+/** Every way `password` fails the policy (empty = acceptable): at least the effective minimum length (see
+ *  effectivePasswordLimits), at most 72 UTF-8 bytes (never overridable), at least the effective number of the four
+ *  character classes, and not a single repeated character. Pure (besides the in-memory cache read), so the same
+ *  rule is reused by the DTO decorator, the server-side password generator and the bootstrap admin check.
  *
  *  The ceiling is measured on the UTF-8 encoding because that is what bcrypt consumes (see PASSWORD_MAX_BYTES).
  *  Buffer.byteLength equals the bytes bcryptjs reads for any well-formed text and is never lower for a malformed one, so
  *  nothing beyond the 72nd byte can be accepted and then ignored. */
 export function passwordPolicyViolations(password: unknown): string[] {
   if (typeof password !== 'string') return ['Password must be a string.'];
+  const { minLength, requiredCharacterClasses } = effectivePasswordLimits();
   const problems: string[] = [];
-  if (password.length < PASSWORD_MIN_LENGTH) problems.push(`at least ${PASSWORD_MIN_LENGTH} characters`);
+  if (password.length < minLength) problems.push(`at least ${minLength} characters`);
   if (Buffer.byteLength(password, 'utf8') > PASSWORD_MAX_BYTES) problems.push(`at most ${PASSWORD_MAX_BYTES} bytes`);
-  if (CHARACTER_CLASSES.filter((pattern) => pattern.test(password)).length < REQUIRED_CHARACTER_CLASSES) {
-    problems.push(`${REQUIRED_CHARACTER_CLASSES} of the 4 character types`);
+  if (CHARACTER_CLASSES.filter((pattern) => pattern.test(password)).length < requiredCharacterClasses) {
+    problems.push(`${requiredCharacterClasses} of the 4 character types`);
   }
   if (password.length > 0 && /^(.)\1+$/.test(password)) problems.push('not one repeated character');
   return problems;
@@ -53,7 +84,7 @@ export function passwordPolicyViolations(password: unknown): string[] {
 
 export const isStrongPassword = (password: unknown): boolean => passwordPolicyViolations(password).length === 0;
 
-/** class-validator decorator applying the password policy (a 400 carrying PASSWORD_POLICY_MESSAGE).
+/** class-validator decorator applying the password policy (a 400 carrying passwordPolicyMessage()).
  *
  *  The global ValidationPipe runs with implicit conversion, which would turn a JSON object into the text
  *  "[object Object]" (15 characters, three character types: a password that passes the policy and that anyone
@@ -68,7 +99,10 @@ export function IsStrongPassword(validationOptions?: ValidationOptions) {
         name: 'isStrongPassword',
         target: object.constructor,
         propertyName: propertyName as string,
-        options: { message: PASSWORD_POLICY_MESSAGE, ...validationOptions },
+        // A function, not a precomputed string: class-validator calls this lazily, at the moment a password is
+        // rejected, so it always reports the limits actually in force then — never the ones baked in when this
+        // decorator was first applied to the class (which would be stale the moment an override changes them).
+        options: { message: () => passwordPolicyMessage(), ...validationOptions },
         validator: { validate: (value: unknown) => isStrongPassword(value) },
       }),
   );

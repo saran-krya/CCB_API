@@ -2,8 +2,10 @@ import { BadRequestException, ExecutionContext, NotFoundException } from '@nestj
 import { Reflector } from '@nestjs/core';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { AuditLogController } from './audit-log.controller';
-import { AUDIT_FILTER_OPTIONS_TTL_MS, AuditLogQueryService, MAX_RECENT_AUDIT_ENTRIES } from './audit-log-query.service';
-import { AUDIT_REDACTED_VALUE, humanizeAuditToken, parseAuditValue } from './audit-log.util';
+import { AUDIT_FILTER_OPTIONS_TTL_MS, AuditLogQueryService, MAX_AUDIT_EXPORT_ROWS, MAX_RECENT_AUDIT_ENTRIES } from './audit-log-query.service';
+import { AUDIT_REDACTED_VALUE, humanizeAuditToken, parseAuditValue, toCsv } from './audit-log.util';
+import { SECURITY_EVENT } from './audit.constants';
+import type { SecurityEventService } from './security-event.service';
 import { AuditLogQueryDto } from './dto/audit-log-query.dto';
 
 describe('audit-log.util', () => {
@@ -53,6 +55,27 @@ describe('audit-log.util', () => {
         otp: AUDIT_REDACTED_VALUE,
         emptySecret: '',
       });
+    });
+  });
+
+  describe('toCsv', () => {
+    const columns: { header: string; value: (row: { id: number; note: string | null }) => string | number | null }[] = [
+      { header: 'id', value: (row) => row.id },
+      { header: 'note', value: (row) => row.note },
+    ];
+
+    it('renders a header row and one row per entry, CRLF-terminated', () => {
+      expect(toCsv(columns, [{ id: 1, note: 'ok' }, { id: 2, note: null }])).toBe('id,note\r\n1,ok\r\n2,\r\n');
+    });
+
+    it('quotes a field containing a comma, a quote or a newline, doubling any internal quote', () => {
+      expect(toCsv(columns, [{ id: 1, note: 'a, b' }])).toBe('id,note\r\n1,"a, b"\r\n');
+      expect(toCsv(columns, [{ id: 1, note: 'say "hi"' }])).toBe('id,note\r\n1,"say ""hi"""\r\n');
+      expect(toCsv(columns, [{ id: 1, note: 'line1\nline2' }])).toBe('id,note\r\n1,"line1\nline2"\r\n');
+    });
+
+    it('renders just the header for no rows', () => {
+      expect(toCsv(columns, [])).toBe('id,note\r\n');
     });
   });
 });
@@ -183,6 +206,9 @@ describe('AuditLogQueryService', () => {
           actionLabel: 'Update',
           entityId: 12,
           performedBy: { id: 7, name: 'Asha Nair', email: 'asha@ccb.local' },
+          // null: the fixture row doesn't set it, same as every real row written before this Phase 1
+          // column existed (see audit.service.spec.ts for the cases where it IS populated).
+          actorType: null,
           hasDetails: true,
         },
       ]);
@@ -316,29 +342,151 @@ describe('AuditLogQueryService', () => {
       await expect(service.findOne(404)).rejects.toThrow(NotFoundException);
     });
   });
+
+  describe('exportRows', () => {
+    it('reuses the same filters as list(), sorted the same way, with no pagination and the export cap as the row limit', async () => {
+      await service.exportRows(query({ moduleName: 'roles' }));
+
+      expect(pageBuilder().calls.andWhere).toEqual([['audit.moduleName = :moduleName', { moduleName: 'roles' }]]);
+      expect(pageBuilder().calls.orderBy).toEqual([
+        ['audit.createdAt', 'DESC'],
+        ['audit.id', 'DESC'],
+      ]);
+      expect(pageBuilder().calls.offset).toBeUndefined();
+      expect(pageBuilder().calls.limit).toBe(MAX_AUDIT_EXPORT_ROWS);
+    });
+
+    it('carries ipAddress/userAgent alongside the ordinary list columns', async () => {
+      result.rows = [row({ ipAddress: '203.0.113.9', userAgent: 'Mozilla/5.0' })];
+
+      const { rows } = await service.exportRows(query());
+
+      expect(rows[0]).toMatchObject({ id: 5, moduleName: 'billing_cycles', ipAddress: '203.0.113.9', userAgent: 'Mozilla/5.0' });
+    });
+
+    it('is null for ip/user-agent on an entry recorded outside any request (no active RequestContextService store)', async () => {
+      result.rows = [row({ ipAddress: null, userAgent: null })];
+
+      const { rows } = await service.exportRows(query());
+
+      expect(rows[0].ipAddress).toBeNull();
+      expect(rows[0].userAgent).toBeNull();
+    });
+
+    it('reports truncated once matching rows exceed the cap', async () => {
+      result.count = MAX_AUDIT_EXPORT_ROWS + 1;
+
+      const { total, truncated } = await service.exportRows(query());
+
+      expect(total).toBe(MAX_AUDIT_EXPORT_ROWS + 1);
+      expect(truncated).toBe(true);
+    });
+
+    it('is not truncated exactly at the cap', async () => {
+      result.count = MAX_AUDIT_EXPORT_ROWS;
+
+      expect((await service.exportRows(query())).truncated).toBe(false);
+    });
+  });
 });
 
 describe('AuditLogController access', () => {
   const guard = new RolesGuard(new Reflector());
-  const contextFor = (handler: 'findAll' | 'findOne', user: unknown) =>
+  const contextFor = (handler: 'findAll' | 'findOne' | 'exportCsv', user: unknown) =>
     ({
       getHandler: () => AuditLogController.prototype[handler],
       getClass: () => AuditLogController,
       switchToHttp: () => ({ getRequest: () => ({ user }) }),
     }) as unknown as ExecutionContext;
 
-  it.each(['findAll', 'findOne'] as const)('%s admits a SUPER_ADMIN session', (handler) => {
+  it.each(['findAll', 'findOne', 'exportCsv'] as const)('%s admits a SUPER_ADMIN session', (handler) => {
     expect(guard.canActivate(contextFor(handler, { type: 'staff', roleName: 'SUPER_ADMIN', roleNames: ['SUPER_ADMIN'] }))).toBe(true);
   });
 
-  it.each(['findAll', 'findOne'] as const)('%s refuses any other staff role, a customer, and an anonymous request', (handler) => {
+  it.each(['findAll', 'findOne', 'exportCsv'] as const)('%s refuses any other staff role, a customer, and an anonymous request', (handler) => {
     expect(guard.canActivate(contextFor(handler, { type: 'staff', roleName: 'AUDITOR', roleNames: ['AUDITOR'] }))).toBe(false);
     expect(guard.canActivate(contextFor(handler, { type: 'customer', sub: 1 }))).toBe(false);
     expect(guard.canActivate(contextFor(handler, undefined))).toBe(false);
   });
 
-  it('exposes no route that writes: only GET handlers exist', () => {
+  it('exposes no route that writes: only GET handlers exist (export downloads a file but never creates/edits/deletes a row)', () => {
     const handlers = Object.getOwnPropertyNames(AuditLogController.prototype).filter((name) => name !== 'constructor');
-    expect(handlers.sort()).toEqual(['findAll', 'findOne']);
+    expect(handlers.sort()).toEqual(['exportCsv', 'findAll', 'findOne']);
+  });
+});
+
+describe('AuditLogController.exportCsv', () => {
+  function fakeRes() {
+    return { set: jest.fn(), send: jest.fn() } as unknown as { set: jest.Mock; send: jest.Mock };
+  }
+
+  const exportedRow = {
+    id: 5,
+    createdAt: '2026-11-10T04:30:00.000Z',
+    moduleName: 'billing_cycles',
+    moduleLabel: 'Billing Cycles',
+    action: 'UPDATE',
+    actionLabel: 'Update',
+    entityId: 12,
+    performedBy: { id: 7, name: 'Asha Nair', email: 'asha@ccb.local' },
+    hasDetails: true,
+    ipAddress: '203.0.113.9',
+    userAgent: 'Mozilla/5.0',
+  };
+
+  function build(exportResult: { rows: unknown[]; total: number; truncated: boolean }) {
+    const auditLogs = { exportRows: jest.fn().mockResolvedValue(exportResult) };
+    const securityEvents = { record: jest.fn().mockResolvedValue(undefined) };
+    const controller = new AuditLogController(auditLogs as unknown as AuditLogQueryService, securityEvents as unknown as SecurityEventService);
+    return { controller, auditLogs, securityEvents };
+  }
+
+  it('sends CSV with the download headers and reports truncation via a response header, never the response body shape', async () => {
+    const { controller } = build({ rows: [exportedRow], total: 1, truncated: false });
+    const res = fakeRes();
+
+    await controller.exportCsv(Object.assign(new AuditLogQueryDto(), { moduleName: 'billing_cycles' }), { sub: 1 } as never, res as never);
+
+    expect(res.set).toHaveBeenCalledWith(
+      expect.objectContaining({ 'Content-Type': 'text/csv; charset=utf-8', 'X-Audit-Export-Truncated': 'false' }),
+    );
+    expect(res.set.mock.calls[0][0]['Content-Disposition']).toMatch(/^attachment; filename="audit-logs-export-\d{4}-\d{2}-\d{2}\.csv"$/);
+    const csv = res.send.mock.calls[0][0] as string;
+    expect(csv.split('\r\n')[0]).toBe('id,created_at,module,action,entity_id,performed_by_id,performed_by_name,performed_by_email,ip_address,user_agent');
+    expect(csv).toContain('5,2026-11-10T04:30:00.000Z,billing_cycles,UPDATE,12,7,Asha Nair,asha@ccb.local,203.0.113.9,Mozilla/5.0');
+  });
+
+  it('reports truncation via X-Audit-Export-Truncated when the export cap was hit', async () => {
+    const { controller } = build({ rows: [exportedRow], total: MAX_AUDIT_EXPORT_ROWS + 1, truncated: true });
+    const res = fakeRes();
+
+    await controller.exportCsv(new AuditLogQueryDto(), { sub: 1 } as never, res as never);
+
+    expect(res.set).toHaveBeenCalledWith(expect.objectContaining({ 'X-Audit-Export-Truncated': 'true' }));
+  });
+
+  it('records AUDIT_EXPORTED with who exported it and the filters used — never the row count or the exported content', async () => {
+    const { controller, securityEvents } = build({ rows: [exportedRow], total: 1, truncated: false });
+    const query = Object.assign(new AuditLogQueryDto(), { moduleName: 'billing_cycles', dateFrom: '2026-11-01' });
+
+    await controller.exportCsv(query, { sub: 42 } as never, fakeRes() as never);
+
+    expect(securityEvents.record).toHaveBeenCalledTimes(1);
+    const event = securityEvents.record.mock.calls[0][0];
+    expect(event.action).toBe(SECURITY_EVENT.AUDIT_EXPORTED);
+    expect(event.actorId).toBe(42);
+    expect(event.details).toEqual({
+      filters: {
+        moduleName: 'billing_cycles',
+        action: undefined,
+        performedBy: undefined,
+        entityId: undefined,
+        dateFrom: '2026-11-01',
+        dateTo: undefined,
+        search: undefined,
+      },
+    });
+    expect(event.details.filters).not.toHaveProperty('total');
+    expect(event.details.filters).not.toHaveProperty('rows');
   });
 });

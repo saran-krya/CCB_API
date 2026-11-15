@@ -33,6 +33,7 @@ const LINK = '#185FA5';
 
 const INVITATION_LINK = '{{invitationLink}}';
 const SIGN_IN_LINK = '{{signInLink}}';
+const RECOVERY_LINK = '{{recoveryLink}}';
 
 const heading = (html: string): string =>
   `<h1 style="margin:0 0 20px;color:${HEADING};font-size:24px;font-weight:700;line-height:1.3;">${html}</h1>`;
@@ -121,6 +122,7 @@ interface Copy {
   resent: Message;
   expired: Message;
   activated: Message;
+  recovery: Message;
 }
 
 const EN: Copy = {
@@ -131,6 +133,7 @@ const EN: Copy = {
     [SYSTEM_TEMPLATE_KEY.INVITATION_RESENT]: 'Invitation Resent',
     [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED]: 'Invitation Expired',
     [SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED]: 'Account Activated',
+    [SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY]: 'Password Recovery',
   },
   greeting: 'Hello {{firstName}},',
   singleUse: 'This link can be used only once.',
@@ -187,6 +190,13 @@ const EN: Copy = {
     button: 'Sign in',
     footnote: "If you didn't set up this account, contact your administrator right away.",
   },
+  recovery: {
+    subject: 'Reset your {{companyName}} password',
+    heading: 'Reset your password',
+    intro: 'We received a request to reset the password for your account. Use the secure link below to choose a new one.',
+    button: 'Reset password',
+    footnote: "If you didn't request this, you can safely ignore this email — your password will not be changed.",
+  },
 };
 
 const AR: Copy = {
@@ -197,6 +207,7 @@ const AR: Copy = {
     [SYSTEM_TEMPLATE_KEY.INVITATION_RESENT]: 'إعادة إرسال الدعوة',
     [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED]: 'انتهاء صلاحية الدعوة',
     [SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED]: 'تفعيل الحساب',
+    [SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY]: 'استعادة كلمة المرور',
   },
   greeting: 'مرحباً {{firstName}}،',
   singleUse: 'يمكن استخدام هذا الرابط مرة واحدة فقط.',
@@ -252,6 +263,13 @@ const AR: Copy = {
     intro: `شكراً {{firstName}}. تم تعيين كلمة المرور وأصبح حسابك نشطاً. سجّل الدخول باستخدام ${strong('{{email}}')} وكلمة المرور التي اخترتها للتو.`,
     button: 'تسجيل الدخول',
     footnote: 'إذا لم تقم بإعداد هذا الحساب، فتواصل مع مسؤول النظام فوراً.',
+  },
+  recovery: {
+    subject: 'إعادة تعيين كلمة المرور الخاصة بـ {{companyName}}',
+    heading: 'إعادة تعيين كلمة المرور',
+    intro: 'تلقينا طلباً لإعادة تعيين كلمة المرور الخاصة بحسابك. استخدم الرابط الآمن أدناه لاختيار كلمة مرور جديدة.',
+    button: 'إعادة تعيين كلمة المرور',
+    footnote: 'إذا لم تطلب ذلك، يمكنك تجاهل هذا البريد بأمان — لن يتم تغيير كلمة المرور الخاصة بك.',
   },
 };
 
@@ -318,6 +336,7 @@ function compose(locale: EmailLocale, copy: Copy): DefaultEmailTemplate[] {
         footnote(rtl, copy.activated.footnote),
       ].join('\n'),
     ),
+    template(SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY, copy.recovery, withLink(copy.recovery, [account], RECOVERY_LINK)),
   ];
 }
 

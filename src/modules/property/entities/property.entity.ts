@@ -1,11 +1,14 @@
 import { Column, Entity, JoinColumn, ManyToOne, OneToMany } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
+import { StatusSource } from '../../../common/entities/status-source.enum';
 import { Community } from '../../community/entities/community.entity';
+import { Phase } from '../../phase/entities/phase.entity';
 import { Unit } from '../../unit/entities/unit.entity';
 
 export enum PropertyStatus {
   ACTIVE = 'active',
   INACTIVE = 'inactive',
+  ARCHIVED = 'archived',
 }
 
 export enum PropertyType {
@@ -19,6 +22,15 @@ export class Property extends BaseEntity {
   @ManyToOne(() => Community, (community) => community.properties, { nullable: false })
   @JoinColumn({ name: 'community_id' })
   community!: Community;
+
+  // Optional, narrower scope on top of the mandatory Community above — unset for every Property
+  // that doesn't use the Development/Phase subdivision (the default, and the only option before
+  // this column existed). See Phase entity's own doc comment for the consistency rule this is
+  // validated against (PropertyService: the phase's development's community must equal this
+  // property's own community).
+  @ManyToOne(() => Phase, (phase) => phase.properties, { nullable: true })
+  @JoinColumn({ name: 'phase_id' })
+  phase?: Phase | null;
 
   @Column({ name: 'property_name', type: 'varchar', length: 160 })
   name!: string;
@@ -47,6 +59,9 @@ export class Property extends BaseEntity {
     default: PropertyStatus.ACTIVE,
   })
   status!: PropertyStatus;
+
+  @Column({ name: 'status_source', type: 'enum', enum: StatusSource, nullable: true })
+  statusSource?: StatusSource | null;
 
   @Column({ type: 'text', nullable: true })
   description?: string | null;
