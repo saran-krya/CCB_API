@@ -1,22 +1,27 @@
-import { ROLES } from '../common/constants/global';
+import { ACTION_CODES } from '../common/constants/action-codes.constants';
+import { PERMISSION_KEY } from '../common/decorators/permission.decorator';
 import { ROLES_KEY } from '../common/decorators/roles.decorator';
+import { isAdministrationActionCode } from '../modules/iam/administration-permissions';
 import { SmtpSettingsController } from './smtp-settings.controller';
 
 /**
- * RBAC pin for the SMTP Platform Settings routes (Phase 5): every route is SUPER_ADMIN-only, the same
- * established, non-delegable gate `SettingsController` already uses for `/settings/system` — SMTP credentials
- * are sensitive, so this is never a permission a delegated ADMIN role could be granted. See
+ * RBAC pin for the SMTP Platform Settings routes (Phase 5): every route is a PLATFORM permission (docs/PLATFORM_RBAC.md) — reading the masked configuration needs PLATFORM_CONFIG_VIEW (or MANAGE), changing
+ * it and sending a test message PLATFORM_CONFIG_MANAGE. SMTP credentials are sensitive, so these are never permissions a business role could be granted: only a platform role can hold them. See
  * `AppBrandingController authorization` (`app-branding.controller.spec.ts`) for the same style of test.
  */
 describe('SmtpSettingsController authorization', () => {
-  it('getConfig, updateConfig and sendTestEmail are all gated to SUPER_ADMIN', () => {
-    for (const handler of [
-      SmtpSettingsController.prototype.getConfig,
-      SmtpSettingsController.prototype.updateConfig,
-      SmtpSettingsController.prototype.sendTestEmail,
-    ]) {
-      expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([ROLES.SUPER_ADMIN]);
+  it('getConfig needs PLATFORM_CONFIG_VIEW (or MANAGE); updateConfig and sendTestEmail need PLATFORM_CONFIG_MANAGE', () => {
+    expect(Reflect.getMetadata(PERMISSION_KEY, SmtpSettingsController.prototype.getConfig)).toEqual([ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE]);
+    for (const handler of [SmtpSettingsController.prototype.updateConfig, SmtpSettingsController.prototype.sendTestEmail]) {
+      expect(Reflect.getMetadata(PERMISSION_KEY, handler)).toEqual([ACTION_CODES.PLATFORM_CONFIG_MANAGE]);
     }
+    for (const handler of [SmtpSettingsController.prototype.getConfig, SmtpSettingsController.prototype.updateConfig, SmtpSettingsController.prototype.sendTestEmail]) {
+      expect(Reflect.getMetadata(ROLES_KEY, handler)).toBeUndefined();
+    }
+  });
+
+  it('both permissions are platform permissions — no business policy can list them', () => {
+    for (const code of [ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE]) expect(isAdministrationActionCode(code)).toBe(true);
   });
 });
 

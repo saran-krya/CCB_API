@@ -7,8 +7,10 @@ import { Actor, SYSTEM_ACTOR } from '../../common/security/actor';
 // administrator itself holds right now — otherwise CREATE_USER / EDIT_USER would be a way to give anyone more than the administrator was ever
 // given. Taking over an ACCOUNT (resetting its password) is the same grant by another route, so the account is held to the same rule.
 // "Holds" is IamService's live union (policies + inline policies of the account's CURRENT roles, plus the account's own inline policies); the
-// per-role grants come from IamService.getActionCodesByRole. The installation's SUPER_ADMIN and the boot-time system are unbounded. Isolated
-// tests: IamService and the repositories are plain mocks — the rules under test are the comparison, the live lookups and who is exempt.
+// per-role grants come from IamService.getActionCodesByRole. The boot-time system and an actor holding SUPER_ADMIN are unbounded AT THIS LAYER — a signed-in
+// SUPER_ADMIN is the platform administrator, which holds no business permission and is kept to the platform's own accounts and roles by the platform scoping
+// (isSystemScopeActor) before this boundary is asked. Isolated tests: IamService and the repositories are plain mocks — the rules under test are the
+// comparison, the live lookups and who is exempt.
 
 const user = (id: number, ...roleNames: string[]): Actor => ({ kind: 'user', id, roleNames });
 const ACTOR_ID = 7;
@@ -236,7 +238,7 @@ describe('AssignmentBoundaryService.assertWithinBoundary', () => {
   });
 
   describe('who is unbounded', () => {
-    it('a SUPER_ADMIN holds every permission — it passes without any lookup', async () => {
+    it('a SUPER_ADMIN is unbounded at this layer (the platform scoping keeps it to the platform\'s own roles) — it passes without any lookup', async () => {
       const { service, iam, userRolesRepo } = build({ held: [], roleCodes: { 1: ['APPROVE_PAYMENT'] } });
 
       await expect(service.assertWithinBoundary(SUPER_ADMIN, [FINANCE])).resolves.toBeUndefined();

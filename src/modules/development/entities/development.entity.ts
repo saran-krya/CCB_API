@@ -11,11 +11,11 @@ export enum DevelopmentStatus {
 }
 
 /**
- * An optional subdivision of a Community into a master-planned development — e.g. a large
- * Community split into separately-handed-over developments, each later divided into Phases
- * (see Phase entity). Mandatory FK to Community: a Development always belongs to exactly one
- * Community, same as Property always belongs to exactly one Community today — this does not
- * change Property's own direct Community relationship (see Property.phaseId, optional).
+ * ARCHIVE ONLY — Development is no longer a level of the hierarchy (it is Community -> Property -> Unit) and nothing reads or
+ * writes this table any more; the class exists so TypeORM's metadata stays identical to the database and no schema sync or
+ * `migration:generate` proposes dropping `developments` (see HierarchyArchiveModule and docs/DEVELOPMENT_PHASE_RETIREMENT.md).
+ *
+ * It was an optional subdivision of a Community into a master-planned development, each later divided into Phases.
  */
 @Entity('developments')
 export class Development extends BaseEntity {

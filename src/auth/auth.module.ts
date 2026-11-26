@@ -7,6 +7,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
+import { RouteScopeGuard } from '../common/guards/route-scope.guard';
 import { PasswordChangeGuard } from '../common/guards/password-change.guard';
 import { CustomerAccessGuard } from '../common/guards/customer-access.guard';
 import { throttlerModuleOptions } from '../common/security/throttle-settings';
@@ -82,7 +83,9 @@ import { ENV_KEY } from '../common/constants/env.constants';
     //   4. mandatory password change — a flagged staff user may reach only the change-password routes;
     //   5. mandatory MFA enrollment (MFA_ENFORCE_FOR_SUPER_ADMIN) — a SUPER_ADMIN without MFA may reach only
     //      the enrollment routes, same shape as 4;
-    //   6. @Roles; 7. @Permission / @Authenticated — staff authorization, deny-by-default.
+    //   6. @Roles; 7. @Permission / @Authenticated — staff authorization, deny-by-default;
+    //   8. @RouteScope (RouteScopeGuard) — the route's administration area (System / Business / Shared / Self) against the caller's own area, or, for the SUPER_ADMIN, the ACTIVE CONTEXT its request
+    //      names. Runs LAST and only ADDS a refusal: the permission rule of 6-7 stays mandatory, and a staff route with no @RouteScope is closed.
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: CustomerAccessGuard },
@@ -90,6 +93,7 @@ import { ENV_KEY } from '../common/constants/env.constants';
     { provide: APP_GUARD, useClass: MfaEnforcementGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     { provide: APP_GUARD, useClass: PermissionGuard },
+    { provide: APP_GUARD, useClass: RouteScopeGuard },
   ],
   exports: [AuthService, MfaService, PasswordRecoveryService],
 })

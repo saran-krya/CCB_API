@@ -26,7 +26,7 @@ export interface NormalizedExternalRecord {
    *  Translating these to CCB field names via the source's `fieldMapping` is the orchestrator's job (one
    *  place, applied identically regardless of which adapter produced the record), not this adapter's. */
   fields: Record<string, unknown>;
-  /** For Development/Phase/Property/Unit: the external id of this record's PARENT in the hierarchy (e.g. a
+  /** For Property/Unit: the external id of this record's PARENT in the hierarchy (e.g. a
    *  Property's owning Community). `undefined` for Community, which has no parent. The orchestrator resolves
    *  this to a real CCB id via `EntitySourceMapping` before writing — see its own doc comment on parent
    *  validation. */

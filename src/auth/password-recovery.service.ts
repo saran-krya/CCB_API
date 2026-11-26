@@ -11,8 +11,7 @@ import { PasswordRecoveryToken } from './entities/password-recovery-token.entity
 import { UserService } from '../modules/user/user.service';
 import { CustomerService } from '../modules/customer/customer.service';
 import { CustomerAccountStatus } from '../modules/customer/entities/customer.entity';
-import { EmailTemplateService } from '../modules/email-template/email-template.service';
-import { MailService } from '../mail/mail.service';
+import { EmailDispatchService } from '../modules/email-template/email-dispatch.service';
 import { AuditService } from '../audit/audit.service';
 import { SecurityEventService } from '../audit/security-event.service';
 import { AUDIT_MODULE, SECURITY_EVENT } from '../audit/audit.constants';
@@ -24,10 +23,10 @@ import { verifyTotp } from '../common/utils/totp.util';
 import { decryptSecret } from '../common/utils/encryption.util';
 import { normalizeRecoveryCode } from '../common/utils/recovery-code.util';
 import { emailLocaleOf, formatExpiryTime } from '../modules/email-template/mail-text.util';
-import { SYSTEM_TEMPLATE_KEY } from '../modules/email-template/email-template.constants';
+import { EMAIL_EVENT } from '../modules/email-template/email-events';
+import { RECOVERY_WEB_PATH } from '../modules/email-template/email-template.constants';
 
 export const PASSWORD_RECOVERY_LIFETIME_HOURS = 1;
-const RECOVERY_WEB_PATH = '/reset-password';
 const MAIL_PURPOSE = 'password recovery';
 
 interface EligibleAccount {
@@ -47,8 +46,7 @@ export class PasswordRecoveryService {
     private readonly customers: CustomerService,
     private readonly auth: AuthService,
     private readonly mfa: MfaService,
-    private readonly templates: EmailTemplateService,
-    private readonly mail: MailService,
+    private readonly dispatch: EmailDispatchService,
     private readonly config: ConfigService,
     private readonly audit: AuditService,
     private readonly security: SecurityEventService,
@@ -210,12 +208,18 @@ export class PasswordRecoveryService {
       return;
     }
     const link = `${base.url}${RECOVERY_WEB_PATH}?token=${rawToken}`;
-    const message = await this.templates.render(SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY, account.locale, {
-      firstName: account.firstName,
-      email: account.email,
-      recoveryLink: link,
-      expiryTime: formatExpiryTime(expiresAt, PASSWORD_RECOVERY_LIFETIME_HOURS, account.locale),
-    });
-    await this.mail.send({ to: account.email, subject: message.subject, html: message.html, text: message.text, purpose: MAIL_PURPOSE });
+    // The event, not a template, is named here: which template it sends (and in which language) is the event's assignment, see EmailDispatchService.
+    const result = await this.dispatch.sendForEvent(
+      EMAIL_EVENT.PASSWORD_RECOVERY_REQUESTED,
+      { to: account.email, locale: account.locale },
+      {
+        firstName: account.firstName,
+        email: account.email,
+        recoveryLink: link,
+        expiryTime: formatExpiryTime(expiresAt, PASSWORD_RECOVERY_LIFETIME_HOURS, account.locale),
+      },
+    );
+    // Only the outcome is logged — never the reason text (a mail gateway may quote the rejected message, link included).
+    if (!result.sent) this.logger.warn(`Password-recovery e-mail not sent (${result.skipped ?? 'delivery failed'})`);
   }
 }

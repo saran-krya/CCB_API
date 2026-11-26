@@ -15,6 +15,7 @@ import { AuditService } from '../../audit/audit.service';
 import { RESOURCES } from './resource-catalog';
 import { ACTIONS } from '../../bootstrap/seed-data';
 import { BUSINESS_APPROVAL_ACTION_CODES } from './business-approval-actions';
+import { isSuperAdminPermittedActionCode } from './administration-permissions';
 
 // Isolated tests for IamService — Policy CRUD, statement validation against the real Resource/Action
 // catalogs (requirement: "validate every policy statement against existing Resource and Action
@@ -930,15 +931,17 @@ describe('IamService', () => {
       for (const repo of [rolePoliciesRepo, roleInlinePoliciesRepo, userInlinePoliciesRepo, rolesRepo]) expect(repo.find).not.toHaveBeenCalled();
     });
 
-    it('the rules do not change with a manager — a SUPER_ADMIN holder still never receives a business-approval code', async () => {
+    it('the rules do not change with a manager — a SUPER_ADMIN holder still receives its permitted codes (every code but the business approvals): a business approval is never among them', async () => {
       const approval = [...BUSINESS_APPROVAL_ACTION_CODES][0];
       txRoles.find.mockResolvedValue([{ id: 5, roleName: 'SUPER_ADMIN' }]);
-      txRolePolicies.find.mockResolvedValue([{ roleId: 5, policy: { statements: [{ effect: 'Allow', actions: ['VIEW_CUSTOMER', approval] }] } }]);
+      txRolePolicies.find.mockResolvedValue([{ roleId: 5, policy: { statements: [{ effect: 'Allow', actions: ['VIEW_CUSTOMER', 'VIEW_USER', approval] }] } }]);
 
       const codes = await service.getActionCodesGrantedByPoliciesForRoles([5], undefined, tx as any);
 
       expect(codes.has(approval)).toBe(false);
-      expect(codes.has('VIEW_CUSTOMER')).toBe(true);
+      expect(codes.has('VIEW_CUSTOMER')).toBe(true); // the cross-scope owner holds the business codes, an approval aside — whichever policy lists them
+      expect(codes.has('EDIT_CUSTOMER')).toBe(true); // ...and the role's own inline policy too
+      expect(codes.has('VIEW_USER')).toBe(true);
     });
 
     it('getActionCodesByRole reads the role policies and the role inline policies from the manager', async () => {
@@ -1243,9 +1246,10 @@ describe('IamService', () => {
     // `expectedActiveGrantable` — per resource-catalog.ts's own comment they are pre-provisioned-but-unimplemented codes
     // intentionally absent from seed-data.ts's ACTIONS array (so this method never grants them to SUPER_ADMIN).
     //
-    // SUPER_ADMIN, the only role this sync serves, gets every active code EXCEPT the business approvals
-    // (BUSINESS_APPROVAL_ACTION_CODES) — it keeps WORKFLOW_MANAGE_APPROVERS and every administrative and view code.
-    it('comprehensive, against the REAL catalog: SUPER_ADMIN gets every active action EXCEPT the business approvals', async () => {
+    // SUPER_ADMIN, the only role this sync serves, is the PLATFORM administrator: it gets ONLY the active codes of its permitted set
+    // (administration-permissions.ts — the platform-only permissions, Users, Account, System Attributes, Lookup Values). Every business
+    // code — the approvals, WORKFLOW_MANAGE_APPROVERS, Roles, Policies and every view code of a business screen — is never granted to it.
+    it('comprehensive, against the REAL catalog: SUPER_ADMIN gets exactly the active codes of its PERMITTED set — no business code at all', async () => {
       const realActionCodes = new Set(ACTIONS.map((a) => a.code));
       const allActiveActionRows = ACTIONS.map((a, i) => ({ id: i + 1, code: a.code, isActive: true }));
       const allResourceRows = RESOURCES.map((r, i) => ({ id: i + 1, code: r.code }));
@@ -1271,14 +1275,24 @@ describe('IamService', () => {
       await service.ensureAdminPolicyGrants();
 
       const superAdminGranted = new Set(superAdminPolicy.statements.flatMap((s) => s.actions));
-      for (const code of expectedActiveGrantable.filter((c) => !BUSINESS_APPROVAL_ACTION_CODES.has(c))) {
+      const expectedPermitted = [...new Set(expectedActiveGrantable.filter((code) => isSuperAdminPermittedActionCode(code)))];
+      expect(expectedPermitted.length).toBeGreaterThan(0);
+      for (const code of expectedPermitted) {
         expect(superAdminGranted.has(code)).toBe(true);
       }
+      // ...and not one other code: the grant is the permitted set exactly
+      expect([...superAdminGranted].sort()).toEqual([...expectedPermitted].sort());
       for (const code of BUSINESS_APPROVAL_ACTION_CODES) {
         expect(superAdminGranted.has(code)).toBe(false); // SUPER_ADMIN never decides a business transaction
       }
-      // Configuring who approves is system configuration: SUPER_ADMIN keeps it (it just can never BE an approver).
-      expect(superAdminGranted.has('WORKFLOW_MANAGE_APPROVERS')).toBe(true);
+      // The cross-scope owner administers the business too: configuring who approves, the business's roles and policies and its audit trail are held (approving itself never is).
+      for (const code of ['WORKFLOW_MANAGE_APPROVERS', 'WORKFLOW_VIEW', 'VIEW_ROLE', 'CREATE_ROLE', 'EDIT_ROLE', 'DELETE_ROLE', 'VIEW_POLICY', 'CREATE_POLICY', 'EDIT_POLICY', 'DELETE_POLICY', 'BUSINESS_AUDIT_VIEW']) {
+        expect({ [code]: superAdminGranted.has(code) }).toEqual({ [code]: true });
+      }
+      // ...and the platform's: the platform administrators' accounts, the connection of a reading source, the platform e-mail.
+      for (const code of ['VIEW_USER', 'CREATE_USER', 'READING_SOURCE_CONNECTION_MANAGE', 'READING_SOURCE_TEST', 'EMAIL_PLATFORM_MANAGE']) {
+        expect({ [code]: superAdminGranted.has(code) }).toEqual({ [code]: true });
+      }
     });
   });
 });

@@ -13,9 +13,8 @@ import { typeOrmConfig } from './config/typeorm.config';
 import { resolveEnvFilePath } from './config/env-file';
 import { validateEnv } from './config/env.validation';
 import { CommunityModule } from './modules/community/community.module';
-import { DevelopmentModule } from './modules/development/development.module';
-import { PhaseModule } from './modules/phase/phase.module';
-import { ProviderModule } from './modules/provider/provider.module';
+import { HierarchyArchiveModule } from './modules/hierarchy-archive/hierarchy-archive.module';
+import { ProviderArchiveModule } from './modules/provider/provider-archive.module';
 import { PropertyModule } from './modules/property/property.module';
 import { RoleModule } from './modules/role/role.module';
 import { UnitModule } from './modules/unit/unit.module';
@@ -37,6 +36,8 @@ import { TariffModule } from './modules/tariff/tariff.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { MeterModule } from './modules/meter/meter.module';
 import { SftpModule } from './modules/sftp/sftp.module';
+import { ReadingSourceModule } from './modules/reading-source/reading-source.module';
+import { MeterMasterImportModule } from './modules/meter-master-import/meter-master-import.module';
 import { RegistrationDocumentRuleModule } from './modules/registration-document-rule/registration-document-rule.module';
 import { RegistrationRequestModule } from './modules/registration-request/registration-request.module';
 import { OcrModule } from './modules/ocr/ocr.module';
@@ -47,9 +48,11 @@ import { BillRunModule } from './modules/bill-run/bill-run.module';
 import { FieldInspectionModule } from './modules/field-inspection/field-inspection.module';
 import { WorkflowModule } from './modules/workflow/workflow.module';
 import { IamModule } from './modules/iam/iam.module';
+import { RbacScopeModule } from './modules/iam/rbac-scope.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { GlobalSearchModule } from './modules/global-search/global-search.module';
 import { SystemHealthModule } from './modules/system-health/system-health.module';
+import { SetupModule } from './modules/setup/setup.module';
 import { EmailTemplateModule } from './modules/email-template/email-template.module';
 import { AccountInvitationModule } from './modules/account-invitation/account-invitation.module';
 import { AppBrandingModule } from './modules/app-branding/app-branding.module';
@@ -74,9 +77,8 @@ import { MetricsModule } from './metrics/metrics.module';
     UserModule,
     UserRoleModule,
     CommunityModule,
-    DevelopmentModule,
-    PhaseModule,
-    ProviderModule,
+    HierarchyArchiveModule,
+    ProviderArchiveModule,
     PropertyModule,
     UnitModule,
     CustomerModule,
@@ -95,6 +97,8 @@ import { MetricsModule } from './metrics/metrics.module';
     DashboardModule,
     MeterModule,
     SftpModule,
+    ReadingSourceModule,
+    MeterMasterImportModule,
     RegistrationDocumentRuleModule,
     RegistrationRequestModule,
     OcrModule,
@@ -105,10 +109,12 @@ import { MetricsModule } from './metrics/metrics.module';
     BillRunModule,
     FieldInspectionModule,
     WorkflowModule,
+    RbacScopeModule,
     IamModule,
     SettingsModule,
     GlobalSearchModule,
     SystemHealthModule,
+    SetupModule,
     EmailTemplateModule,
     AccountInvitationModule,
     AppBrandingModule,

@@ -11,12 +11,12 @@ export enum PhaseStatus {
 }
 
 /**
- * An optional subdivision of a Development into a handover phase, containing zero or more
- * Buildings (Property). A Property's relationship to Phase is OPTIONAL (Property.phase, nullable)
- * — Property.community remains the mandatory, unchanged relationship every existing Property
- * already has. Assigning a Property to a Phase is an additional, narrower scope layered on top,
- * not a replacement: PropertyService enforces that a Property's phase (when set) belongs to a
- * Development under the SAME Community as the Property itself.
+ * ARCHIVE ONLY — Phase is no longer a level of the hierarchy (it is Community -> Property -> Unit) and nothing reads or writes
+ * this table, or `properties.phase_id`, any more; the class exists so TypeORM's metadata stays identical to the database and no
+ * schema sync or `migration:generate` proposes dropping `phases` or that column (see HierarchyArchiveModule and
+ * docs/DEVELOPMENT_PHASE_RETIREMENT.md).
+ *
+ * It was an optional subdivision of a Development into a handover phase, with an optional link from a Property.
  */
 @Entity('phases')
 export class Phase extends BaseEntity {

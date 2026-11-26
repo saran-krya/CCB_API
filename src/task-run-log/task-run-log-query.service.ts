@@ -2,7 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { SORT_ORDER } from '../common/constants/sort.constants';
-import { likeContainsPattern, normalizeSearchTerm } from '../common/utils/search-text.util';
+import { applyMultiWordSearch, normalizeSearchTerm } from '../common/utils/search-text.util';
 import { TaskRunLog } from './entities/task-run-log.entity';
 import { TaskRunLogFilterOption, TaskRunLogListItem, TaskRunLogListResponse } from './dto/task-run-log-response.dto';
 import { TaskRunLogQueryDto, TaskRunLogSortColumn } from './dto/task-run-log-query.dto';
@@ -18,6 +18,11 @@ const SORT_EXPRESSIONS: Record<TaskRunLogSortColumn, string> = {
   status: 'log.status',
   durationMs: 'log.durationMs',
 };
+
+/** The columns the list shows — and nothing else. The three e-mail event columns (`event_code`, `template_key`, `outcome`, added by the staged migration
+ *  1799100000000-AddEmailEventBindings) are deliberately NOT read here: the list never shows them, so it keeps working on a database the migration has not
+ *  reached yet (docs/EMAIL_EVENT_ASSIGNMENTS.md §5) exactly as on one it has. */
+const LIST_COLUMNS = ['log.id', 'log.kind', 'log.taskName', 'log.status', 'log.startedAt', 'log.finishedAt', 'log.durationMs', 'log.resultSummary', 'log.recipientDomain'];
 
 /** `YYYY-MM-DD` as local midnight of that day, or null when it is not a real calendar date ("2026-02-31") —
  *  same helper as AuditLogQueryService's own parseDay, duplicated rather than imported: src/audit/** is
@@ -51,6 +56,7 @@ export class TaskRunLogQueryService {
       filtered.clone().getCount(),
       filtered
         .clone()
+        .select(LIST_COLUMNS)
         .orderBy(sortExpression, direction)
         .addOrderBy('log.id', SORT_ORDER.DESC) // ties never reorder between requests
         .skip((page - 1) * limit)
@@ -88,7 +94,7 @@ export class TaskRunLogQueryService {
     if (query.search?.trim()) {
       const term = normalizeSearchTerm(query.search);
       if (!term) throw new BadRequestException('Search text is too long');
-      qb.andWhere('log.taskName LIKE :search', { search: likeContainsPattern(term) });
+      applyMultiWordSearch(qb, ['log.taskName'], term, 'taskSearch');
     }
     return qb;
   }

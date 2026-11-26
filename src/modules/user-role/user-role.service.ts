@@ -1,10 +1,12 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 import { ROLES } from '@app/common/constants/global';
-import { Actor, actorUserId, initialSuperAdminProtectedMessage, SUPER_ADMIN_ASSIGN_MESSAGE, SUPER_ADMIN_MODIFY_MESSAGE, isSuperAdminActor } from '../../common/security/actor';
-import { ADMINISTRATOR_ROLES, isAdministratorRoleName } from '../../common/security/administrator-roles';
+import { Actor, actorUserId, BUSINESS_ADMIN_ASSIGN_MESSAGE, BUSINESS_ADMIN_MODIFY_MESSAGE, initialSuperAdminProtectedMessage, isBusinessAdminActor, isSystemScopeActor, isSystemOnlyActor, PLATFORM_ADMIN_SCOPE_MESSAGE, SUPER_ADMIN_ASSIGN_MESSAGE, SUPER_ADMIN_FIXED_MESSAGE, SUPER_ADMIN_MODIFY_MESSAGE, isSuperAdminActor, withinActiveContext } from '../../common/security/actor';
+import { ADMINISTRATOR_ROLES, exactRoleName, isAdministratorRoleName, isBusinessAdministratorRoleName, isSystemProtectedRoleName } from '../../common/security/administrator-roles';
 import { AssignmentBoundaryService } from '../iam/assignment-boundary.service';
+import { RbacScopeService } from '../iam/rbac-scope.service';
+import { RBAC_SCOPE, RBAC_SCOPE_MESSAGE } from '../../common/constants/rbac-scope.constants';
 import { UserRole } from './entities/user-role.entity';
 import { Role } from '../role/entities/role.entity';
 import { AuditService } from '../../audit/audit.service';
@@ -32,8 +34,10 @@ const isDuplicateKeyError = (err: unknown): boolean =>
  * must be re-read from here on every request, never trusted from a token (see JwtStrategy.validate).
  *
  * Writes are `addRolesToUser` (additive, idempotent) and `removeRoleFromUser` (one role at a time,
- * with the lock-out and privilege rules enforced under row locks). There is deliberately no "replace
- * all of a user's roles" operation — a replace would silently drop roles that were granted elsewhere.
+ * with the lock-out and privilege rules enforced under row locks). There is deliberately no blind "replace
+ * all of a user's roles" — a replace would silently drop roles that were granted elsewhere. The one
+ * declarative form, `setRolesForUser`, is opt-in (a request must name the complete set) and is computed as a
+ * DIFFERENCE and applied through those two writes, so it can never do what they would refuse.
  *
  * Both writes take the `Actor` performing them and enforce the PRIVILEGE rules here, in the one place
  * every role change goes through: only a super administrator (a SUPER_ADMIN, see
@@ -57,7 +61,23 @@ export class UserRoleService {
     private readonly audit: AuditService,
 
     private readonly boundary: AssignmentBoundaryService,
+
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md). Optional so a unit test can build the service without it — absent, SUPER_ADMIN is the only platform role (by its name),
+    // which is exactly how the rules below behaved before the scopes.
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) {}
+
+  /** Whether `role` is a platform role: SUPER_ADMIN and SYSTEM_ADMIN by their exact names, any other by the scope registry (read on `manager` when inside a transaction). */
+  private async isSystemScopeRoleRef(role: Pick<Role, 'id' | 'roleName'>, manager?: EntityManager): Promise<boolean> {
+    return isSystemProtectedRoleName(role.roleName) || (this.rbacScope ? await this.rbacScope.isSystemScopeRoleId(role.id, manager) : false);
+  }
+
+  /** The id and name of the live roles `userId` currently holds (inside `manager`'s transaction when given). */
+  private async heldRoleRefs(userId: number, manager?: EntityManager): Promise<Array<{ id: number; roleName: string }>> {
+    const repo = (manager ?? this.userRoles.manager).getRepository(UserRole);
+    const rows = await repo.find({ where: { userId }, relations: { role: true } });
+    return rows.filter((row) => !!row.role).map((row) => ({ id: row.role.id, roleName: row.role.roleName }));
+  }
 
   async getPrimaryRoleId(userId: number): Promise<number | null> {
     const row = await this.userRoles.findOne({ where: { userId }, order: { id: SORT_ORDER.ASC } });
@@ -217,12 +237,44 @@ export class UserRoleService {
   /** A SUPER_ADMIN account may only be modified (profile, deactivation, deletion, role change,
    *  credentials, sessions) by a super administrator — EDIT_USER, DELETE_USER and RESET_USER_PASSWORD are
    *  delegable permissions and must never be a path to taking over, locking out or removing the
-   *  accounts that sit above them. Throws 403 otherwise. */
-  async assertActorMayModifyUser(actor: Actor, targetUserId: number, manager?: EntityManager): Promise<void> {
-    if (isSuperAdminActor(actor)) return;
-    const heldRoleNames = await this.getRoleNamesForUser(targetUserId, manager);
-    if (heldRoleNames.some(isAdministratorRoleName)) {
-      throw new ForbiddenException(SUPER_ADMIN_MODIFY_MESSAGE);
+   *  accounts that sit above them. Beyond that the SCOPES decide who may touch which account (docs/PLATFORM_RBAC.md):
+   *    - a PLATFORM-ONLY administrator (SYSTEM_ADMIN, any other platform role) modifies PLATFORM accounts only — those that hold a platform role: a business user's account — the customer
+   *      organisation's own employee — is the business administrator's, so for any write on it (profile, deactivation, deletion, role change, credentials, sessions, an invitation) it is refused;
+   *    - a business administrator and a delegated business role modify business accounts only — never a platform account;
+   *    - the super administrator — the one cross-scope identity — reaches an account of either scope, EXCEPT the account of a BUSINESS_ADMIN: once it exists that account belongs to the business, which
+   *      administers it. The super administrator creates it and handles its invitation (`options.invitation`: resend, cancel, reissue) and nothing more; for any other write on it it is refused;
+   *    - the boot-time system is unbounded.
+   *  Throws 403 otherwise. */
+  async assertActorMayModifyUser(actor: Actor, targetUserId: number, manager?: EntityManager, options: { invitation?: boolean } = {}): Promise<void> {
+    const held = await this.heldRoleRefs(targetUserId, manager);
+    // The protected SUPER_ADMIN account is modified by a super administrator only — a platform role that merely holds the platform-admin permissions cannot take it over.
+    if (!isSuperAdminActor(actor) && held.some((role) => isAdministratorRoleName(role.roleName))) throw new ForbiddenException(SUPER_ADMIN_MODIFY_MESSAGE);
+    if (actor.kind !== ACTOR_KIND.USER) return;
+    const holdsBusinessAdminRole = held.some((role) => isBusinessAdministratorRoleName(role.roleName));
+    if (isSuperAdminActor(actor)) {
+      // A BUSINESS_ADMIN's account is the business's own: the super administrator creates it and handles its invitation, it does not manage it as an internal user.
+      if (holdsBusinessAdminRole && !options.invitation) throw new ForbiddenException(RBAC_SCOPE_MESSAGE.BUSINESS_ADMIN_ACCOUNT_OWNED_BY_BUSINESS);
+      // The handover invitation of a BUSINESS_ADMIN (resend, cancel, reissue) is the one thing the super administrator does on that account, and it lists it in System Administration (the
+      // invitations list shows the handover invitations there): it is not held to the business context.
+      if (holdsBusinessAdminRole) return;
+      // ...and it works in ONE area at a time: an account of the other area is out of its ACTIVE CONTEXT.
+      const accountIsSystem = (await Promise.all(held.map((role) => this.isSystemScopeRoleRef(role, manager)))).some(Boolean);
+      if (!withinActiveContext(actor, accountIsSystem ? RBAC_SCOPE.SYSTEM : RBAC_SCOPE.BUSINESS)) throw new ForbiddenException(RBAC_SCOPE_MESSAGE.OUTSIDE_ACTIVE_CONTEXT);
+      return;
+    }
+    const platformAccount = (await Promise.all(held.map((role) => this.isSystemScopeRoleRef(role, manager)))).some(Boolean);
+    // A platform-ONLY administrator modifies PLATFORM accounts only — those that hold a platform role.
+    if (isSystemOnlyActor(actor)) {
+      if (!platformAccount) throw new ForbiddenException(PLATFORM_ADMIN_SCOPE_MESSAGE);
+      return;
+    }
+    // Any other platform account is the platform administrators' as well: a business administrator or a delegated business role (EDIT_USER, DELETE_USER, RESET_USER_PASSWORD are delegable)
+    // can neither modify it nor take it over.
+    if (platformAccount) throw new ForbiddenException(RBAC_SCOPE_MESSAGE.BUSINESS_ACTOR_SYSTEM_TARGET);
+    // The BUSINESS administrator's account is protected the same way from everyone below it: a delegated "Admin" (EDIT_USER / DELETE_USER / RESET_USER_PASSWORD are delegable) can neither
+    // take it over, lock it out nor strip its role. Only another business administrator can (the super administrator hands it out, above, but does not manage it).
+    if (!isBusinessAdminActor(actor) && holdsBusinessAdminRole) {
+      throw new ForbiddenException(BUSINESS_ADMIN_MODIFY_MESSAGE);
     }
   }
 
@@ -244,8 +296,9 @@ export class UserRoleService {
    *  other at the same moment queue on this lock, so the second reads the first's result (and is
    *  refused) instead of both passing the check. */
   async lockActiveHolders(tx: EntityManager, roleName: string): Promise<number[]> {
+    // EXACT name (administrator-roles.ts, layer 2): the lock must be taken on the holders of the protected role itself, never of a look-alike the database also matches.
     const role = await tx.getRepository(Role).findOne({
-      where: { roleName },
+      where: { roleName: exactRoleName(roleName) },
       select: { id: true },
       loadEagerRelations: false,
     });
@@ -309,7 +362,8 @@ export class UserRoleService {
   /** The ids of every ACTIVE, non-deleted SUPER_ADMIN holder, read WITHOUT a lock (callers that need the lock use lockActiveHolders). */
   private async activeAdministratorIds(manager?: EntityManager): Promise<number[]> {
     const db = manager ?? this.userRoles.manager;
-    const role = await db.getRepository(Role).findOne({ where: { roleName: ROLES.SUPER_ADMIN }, select: { id: true }, loadEagerRelations: false });
+    // EXACT name (administrator-roles.ts, layer 2): the database also matches a look-alike, and the first row it returned would decide who "the initial administrator" is.
+    const role = await db.getRepository(Role).findOne({ where: { roleName: exactRoleName(ROLES.SUPER_ADMIN) }, select: { id: true }, loadEagerRelations: false });
     if (!role) return [];
     const rows = await db
       .getRepository(UserRole)
@@ -331,6 +385,11 @@ export class UserRoleService {
    *  way. The boot-time seed passes SYSTEM_ACTOR; every request-driven call passes the signed-in user.
    *
    *  Privilege rules, enforced HERE (not by the callers) against the rows read inside this transaction:
+   *   - a signed-in platform-ONLY administrator (SYSTEM_ADMIN, any other platform role) grants PLATFORM roles only, and only to a platform administrator or to the account being created —
+   *     never a business role, never onto a business user (PLATFORM_ADMIN_SCOPE_MESSAGE). The super administrator — the one cross-scope identity — hands out the roles of either scope; the
+   *     system (boot seed, setup provisioning) is not scoped at all;
+   *   - one account, one scope: after the grant an account holds the roles of ONE scope (platform or business), never a mix — whoever grants;
+   *   - a BUSINESS_ADMIN's EXISTING account is the business's own: the super administrator hands the role out when it creates the account and does not change that account's roles afterwards;
    *   - only a super administrator actor (SUPER_ADMIN, or the system) may grant an administrator role —
    *     a 403 with SUPER_ADMIN_ASSIGN_MESSAGE for anyone else (a delegated "ADMIN" included), whatever else is in the request, so a
    *     manipulated payload cannot smuggle it in;
@@ -353,6 +412,50 @@ export class UserRoleService {
       const missing = requested.filter((roleId) => !heldRoleIds.includes(roleId));
       if (missing.length === 0) return [];
 
+      // A BUSINESS_ADMIN's existing account is the business's own: a signed-in super administrator hands the role out when it CREATES the account (which holds no role yet) and does not change the
+      // roles of one afterwards — the business administrator does.
+      if (actor.kind === ACTOR_KIND.USER && isSuperAdminActor(actor) && heldRoleIds.length > 0) {
+        const heldRoles = await tx.getRepository(Role).find({ where: { id: In(heldRoleIds) }, select: { id: true, roleName: true }, loadEagerRelations: false });
+        if (heldRoles.some((role) => isBusinessAdministratorRoleName(role.roleName))) throw new ForbiddenException(RBAC_SCOPE_MESSAGE.BUSINESS_ADMIN_ACCOUNT_OWNED_BY_BUSINESS);
+      }
+
+      // A signed-in platform-ONLY administrator hands out PLATFORM roles only, and only to a platform administrator or to the account it is creating right now (which holds no role yet):
+      // never a business role, and never onto a business user's account. The business's roles and users are the business administrator's (the super administrator, the one cross-scope identity,
+      // hands out either scope's roles).
+      // ONE account, ONE scope: after the grant the account must hold the roles of one scope only (needs the scope registry; without it only SUPER_ADMIN and SYSTEM_ADMIN are known to be platform roles).
+      if (this.rbacScope || isSystemScopeActor(actor)) {
+        const named = await tx.getRepository(Role).find({
+          where: { id: In([...heldRoleIds, ...missing]) },
+          select: { id: true, roleName: true },
+          loadEagerRelations: false,
+        });
+        // The SUPER_ADMIN role is the installation's ONE fixed administrator (created at first launch by the system): a signed-in user never hands it out — a super administrator included.
+        if (actor.kind === ACTOR_KIND.USER && named.some((role) => missing.includes(role.id) && isAdministratorRoleName(role.roleName))) throw new ForbiddenException(SUPER_ADMIN_FIXED_MESSAGE);
+        const isPlatform = new Map<number, boolean>();
+        for (const role of named) isPlatform.set(role.id, await this.isSystemScopeRoleRef(role, tx));
+        // The super administrator hands out the roles of its ACTIVE CONTEXT only (a System role in System Administration, a business role in Business Administration).
+        if (actor.kind === ACTOR_KIND.USER && isSuperAdminActor(actor) && named.some((role) => missing.includes(role.id) && !withinActiveContext(actor, isPlatform.get(role.id) ? RBAC_SCOPE.SYSTEM : RBAC_SCOPE.BUSINESS))) {
+          throw new ForbiddenException(RBAC_SCOPE_MESSAGE.OUTSIDE_ACTIVE_CONTEXT);
+        }
+        const grantsBusinessRole = named.some((role) => missing.includes(role.id) && !isPlatform.get(role.id));
+        const targetIsBusinessUser = heldRoleIds.length > 0 && !named.some((role) => heldRoleIds.includes(role.id) && isPlatform.get(role.id));
+        if (isSystemOnlyActor(actor) && (grantsBusinessRole || targetIsBusinessUser)) throw new ForbiddenException(PLATFORM_ADMIN_SCOPE_MESSAGE);
+        // A platform role other than SUPER_ADMIN (whose own refusal follows below) is handed out by a platform administrator or the system only — never by a business administrator.
+        if (
+          this.rbacScope &&
+          !isSuperAdminActor(actor) &&
+          !isSystemScopeActor(actor) &&
+          named.some((role) => missing.includes(role.id) && isPlatform.get(role.id) && !isAdministratorRoleName(role.roleName))
+        ) {
+          throw new ForbiddenException(RBAC_SCOPE_MESSAGE.BUSINESS_ACTOR_SYSTEM_TARGET);
+        }
+        if (this.rbacScope) {
+          const finalRoles = named.filter((role) => heldRoleIds.includes(role.id) || missing.includes(role.id));
+          const platformCount = finalRoles.filter((role) => isPlatform.get(role.id)).length;
+          if (platformCount > 0 && platformCount < finalRoles.length) throw new ForbiddenException(RBAC_SCOPE_MESSAGE.MIXED_SCOPES);
+        }
+      }
+
       let involved: Role[] = [];
       if (!isSuperAdminActor(actor)) {
         involved = await tx.getRepository(Role).find({
@@ -366,6 +469,12 @@ export class UserRoleService {
         const administrators = involved.filter((role) => isAdministratorRoleName(role.roleName));
         if (administrators.some((role) => missing.includes(role.id))) throw new ForbiddenException(SUPER_ADMIN_ASSIGN_MESSAGE);
         if (administrators.length > 0) throw new ForbiddenException(SUPER_ADMIN_MODIFY_MESSAGE);
+        // The same for the BUSINESS_ADMIN role, one rung down: only a super administrator or a business administrator hands it out or touches the roles of one of its holders.
+        if (!isBusinessAdminActor(actor)) {
+          const businessAdministrators = involved.filter((role) => isBusinessAdministratorRoleName(role.roleName));
+          if (businessAdministrators.some((role) => missing.includes(role.id))) throw new ForbiddenException(BUSINESS_ADMIN_ASSIGN_MESSAGE);
+          if (businessAdministrators.length > 0) throw new ForbiddenException(BUSINESS_ADMIN_MODIFY_MESSAGE);
+        }
       }
 
       if (actor.kind === ACTOR_KIND.USER && actor.id === userId) {
@@ -484,6 +593,42 @@ export class UserRoleService {
         tx,
       );
       return true;
+    });
+  }
+
+  /**
+   * Makes `userId` hold exactly `roleIds` — the DECLARATIVE form of the two writes above, for a caller that names the COMPLETE set
+   * (PATCH /users/:id with `roleIds`, the edit-user form). It is opt-in: nothing calls it unless a request names a role list, so an update
+   * that leaves `roleIds` out never touches a role.
+   *
+   * It is NOT delete-and-reinsert and it adds no rule of its own. The requested set is compared with the rows the user holds and only the
+   * DIFFERENCE is written, by the two existing writes, in the caller's transaction:
+   *   1. the roles to ADD, in one `addRolesToUser` (one ASSIGN_ROLE audit row);
+   *   2. each role to REMOVE, by `removeRoleFromUser` (locked rows, one REVOKE_ROLE audit row each).
+   * So every rule of those writes applies unchanged — the privilege rules, one account / one scope, no change of your own roles, the
+   * assignment boundary, the last-role and last-SUPER_ADMIN protections — and a refusal rolls the whole unit of work back (the profile save
+   * that travelled with it included). Adding BEFORE removing means the user never holds fewer roles than the final set at any step, so
+   * "a user keeps at least one role" cannot trip on a swap; an unchanged set writes nothing.
+   *
+   * An EMPTY list is refused here as well as by the DTO: it would be "remove every role", which is a lock-out, never a way to clear roles.
+   * Unchanged roles are never rewritten, so their assignment order — and with it the PRIMARY role — only moves when the primary itself is removed.
+   * The roles must exist (callers check, as for the other writes). Returns the ids actually added and removed, in the order they were written.
+   */
+  async setRolesForUser(userId: number, roleIds: number[], manager: EntityManager | undefined, actor: Actor): Promise<{ added: number[]; removed: number[] }> {
+    const desired = [...new Set(roleIds)];
+    if (desired.length === 0) throw new ForbiddenException('A user must hold at least one role.');
+
+    return this.inTransaction(manager, async (tx) => {
+      const held = (await tx.getRepository(UserRole).find({ where: { userId }, order: { id: SORT_ORDER.ASC } })).map((row) => row.roleId);
+      const toAdd = desired.filter((roleId) => !held.includes(roleId));
+      const toRemove = held.filter((roleId) => !desired.includes(roleId));
+
+      const added = await this.addRolesToUser(userId, toAdd, tx, actor);
+      const removed: number[] = [];
+      for (const roleId of toRemove) {
+        if (await this.removeRoleFromUser(userId, roleId, tx, actor)) removed.push(roleId);
+      }
+      return { added, removed };
     });
   }
 

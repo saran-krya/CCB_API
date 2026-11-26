@@ -8,9 +8,12 @@ import { BillLineItem } from './entities/bill-line-item.entity';
 import { BillRun } from '../bill-run/entities/bill-run.entity';
 import { Unit } from '../unit/entities/unit.entity';
 import { MeterReading } from '../sftp/entities/meter-reading.entity';
+import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
 import { TariffTier } from '../tariff/entities/tariff-tier.entity';
 import { BillingManagementController } from './billing-management.controller';
 import { BillingManagementService } from './billing-management.service';
+// A plain service of the readiness folder (no module dependency on BillingReadinessModule): the one set of rules for what a single reading opens from.
+import { OpeningReadingService } from '../billing-readiness/opening-reading.service';
 
 // Deliberately does NOT import BillRunModule — the dependency runs the other direction (BillRun
 // module will import THIS module to call generateBillsForBillRun() from within its own approve()
@@ -18,13 +21,14 @@ import { BillingManagementService } from './billing-management.service';
 // via TypeOrmModule.forFeature), never BillRunService itself.
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Bill, BillLineItem, BillRun, Unit, MeterReading, TariffTier]),
+    // MeterAssignment: read-only, so calculateConsumption can tell a unit whose meter was replaced inside the period from every other unit.
+    TypeOrmModule.forFeature([Bill, BillLineItem, BillRun, Unit, MeterReading, MeterAssignment, TariffTier]),
     TariffModule,
     CustomerModule,
     AuditModule,
   ],
   controllers: [BillingManagementController],
-  providers: [BillingManagementService],
+  providers: [BillingManagementService, OpeningReadingService],
   exports: [BillingManagementService],
 })
 export class BillingManagementModule {}

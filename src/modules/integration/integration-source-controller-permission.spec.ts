@@ -1,24 +1,58 @@
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
+import { PERMISSION_KEY } from '../../common/decorators/permission.decorator';
 import { ROLES_KEY } from '../../common/decorators/roles.decorator';
-import { ADMINISTRATOR_ROLES } from '../../common/security/administrator-roles';
+import { isAdministrationActionCode } from '../iam/administration-permissions';
 import { IntegrationSourceController } from './integration-source.controller';
 
 /**
- * Phase 1 of the source/status architecture (see docs/SOURCE_REGISTRY_FOUNDATION.md). IntegrationSource can
- * hold a third-party credential, so — same reasoning as EmailTemplateController and AuditLogController — it
- * is gated by a class-level Roles(ADMINISTRATOR_ROLES), not a delegable Permission: a delegated ADMIN (who
- * may hold ordinary create/edit permissions elsewhere) must never reach it. Mirrors
- * email-template-controller-permission.spec.ts exactly.
+ * Integration sources, split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md). There is no class-level rule: every route names the permission it needs, so a route added later without
+ * one is refused by the permission guard (deny by default) instead of inheriting a broad one. The CONNECTION routes (test, webhook secret) carry the platform permission ALONE — no business code
+ * can reach them; the registration routes carry the business permission alone — the platform code cannot register or delete a source.
  */
 describe('IntegrationSourceController authorization', () => {
-  it('carries a class-level @Roles(SUPER_ADMIN)', () => {
-    expect(Reflect.getMetadata(ROLES_KEY, IntegrationSourceController)).toEqual([...ADMINISTRATOR_ROLES]);
+  const route = (name: keyof IntegrationSourceController) => IntegrationSourceController.prototype[name] as unknown as () => unknown;
+  const permissionsOf = (name: keyof IntegrationSourceController) => Reflect.getMetadata(PERMISSION_KEY, route(name));
+
+  it('has no class-level @Permission and no @Roles: access follows the permission of each route', () => {
+    expect(Reflect.getMetadata(PERMISSION_KEY, IntegrationSourceController)).toBeUndefined();
+    expect(Reflect.getMetadata(ROLES_KEY, IntegrationSourceController)).toBeUndefined();
   });
 
-  it('no route carries its own @Roles or @Permission: every route is governed by the class-level rule alone', () => {
-    for (const name of Object.getOwnPropertyNames(IntegrationSourceController.prototype)) {
-      if (name === 'constructor') continue;
-      const method = IntegrationSourceController.prototype[name as keyof IntegrationSourceController];
+  it('classifies the codes: the connection permission is a PLATFORM code, the three integration codes are BUSINESS codes', () => {
+    expect(isAdministrationActionCode(ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)).toBe(true);
+    for (const code of [ACTION_CODES.INTEGRATION_SOURCE_VIEW, ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.INTEGRATION_SOURCE_SYNC]) {
+      expect(isAdministrationActionCode(code)).toBe(false);
+    }
+  });
+
+  it('every route carries its own @Permission and no @Roles', () => {
+    // `withHealth` is a private helper, not a route.
+    for (const name of Object.getOwnPropertyNames(IntegrationSourceController.prototype).filter((n) => n !== 'constructor' && n !== 'withHealth')) {
+      const method = route(name as keyof IntegrationSourceController);
       expect(Reflect.getMetadata(ROLES_KEY, method)).toBeUndefined();
+      expect((Reflect.getMetadata(PERMISSION_KEY, method) as string[] | undefined)?.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('reading the list / one source: the business (VIEW) or the platform administrator (the registered list and the connection health)', () => {
+    for (const name of ['findAll', 'findOne'] as const) {
+      expect(permissionsOf(name)).toEqual([ACTION_CODES.INTEGRATION_SOURCE_VIEW, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
+    }
+  });
+
+  it('registering and deleting a source are the business\'s alone (MANAGE) — the platform permission cannot register or delete', () => {
+    for (const name of ['create', 'remove'] as const) {
+      expect(permissionsOf(name)).toEqual([ACTION_CODES.INTEGRATION_SOURCE_MANAGE]);
+    }
+  });
+
+  it('updating takes either side — the service then lets each change only its own fields', () => {
+    expect(permissionsOf('update')).toEqual([ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
+  });
+
+  it('the connection routes — the connection test and the webhook secret — are the platform administrator\'s alone', () => {
+    for (const name of ['testConnection', 'regenerateWebhookSecret'] as const) {
+      expect(permissionsOf(name)).toEqual([ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
     }
   });
 

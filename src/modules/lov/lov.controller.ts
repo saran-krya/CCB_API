@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -20,6 +21,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('LOV')
+@RouteScope(ROUTE_SCOPE.SHARED)
 @Controller('lov')
 export class LovController {
   constructor(private readonly lovService: LovService) {}

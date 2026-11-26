@@ -1,15 +1,17 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
-import { EntityManager, In, Repository } from 'typeorm';
+import { EntityManager, In, Repository, SelectQueryBuilder } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { RefreshToken } from '../../auth/entities/refresh-token.entity';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { paginate } from '../../common/utils/pagination.util';
 import { releaseSoftDeletedUnique } from '../../common/utils/release-soft-deleted-unique';
-import { Actor, actorUserId, SUPER_ADMIN_ASSIGN_MESSAGE, isSuperAdminActor } from '../../common/security/actor';
-import { ADMINISTRATOR_ROLES, isAdministratorRoleName } from '../../common/security/administrator-roles';
+import { Actor, actorUserId, BUSINESS_ADMIN_ASSIGN_MESSAGE, isBusinessAdminActor, isSystemScopeActor, isSystemOnlyActor, PLATFORM_ADMIN_SCOPE_MESSAGE, SUPER_ADMIN_ASSIGN_MESSAGE, SUPER_ADMIN_FIXED_MESSAGE, isSuperAdminActor, withinActiveContext, workingScope } from '../../common/security/actor';
+import { ADMINISTRATOR_ROLES, SYSTEM_PROTECTED_ROLE_NAMES, isAdministratorRoleName, isBusinessAdministratorRoleName, isSystemProtectedRoleName } from '../../common/security/administrator-roles';
+import { RBAC_SCOPE, RBAC_SCOPE_MESSAGE } from '../../common/constants/rbac-scope.constants';
+import { RbacScopeService } from '../iam/rbac-scope.service';
 import { RoleService } from '../role/role.service';
 import { Role } from '../role/entities/role.entity';
 import { UserInlinePolicy } from '../iam/entities/user-inline-policy.entity';
@@ -17,7 +19,9 @@ import { UserRole } from '../user-role/entities/user-role.entity';
 import { CreateUserDto, UpdateUserDto } from './dto/create-user.dto';
 import { UpdateOwnProfileDto } from './dto/update-own-profile.dto';
 import { UpdatePreferencesDto } from './dto/update-preferences.dto';
-import { UserQueryDto } from './dto/user-query.dto';
+import { USER_SEARCH_COLUMNS, USER_SORT_COLUMNS, UserQueryDto } from './dto/user-query.dto';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { User } from './entities/user.entity';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
 import { AttributeService } from '../attribute/attribute.service';
@@ -30,8 +34,8 @@ import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants'
 import { PRINCIPAL_TYPE, PASSWORD_HASH_ROUNDS, ACTOR_KIND } from '../../common/constants/auth.constants';
 
 interface DynamicFieldRequirement {
-  // keyof UpdateUserDto, not CreateUserDto: both create and update are checked, and `roleIds` (the
-  // one create-only field) is never a dynamically-required one.
+  // keyof UpdateUserDto, not CreateUserDto: both create and update are checked, and `roleIds` (required on
+  // create, optional on update) is never a dynamically-required one.
   field: keyof UpdateUserDto;
   attributeKey: string;
   label: string;
@@ -91,7 +95,94 @@ export class UserService {
     private readonly lov: LovService,
 
     private readonly userRoles: UserRoleService,
+
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md): tells a platform role from a business one. Optional so a unit test can build the service without it — absent, SUPER_ADMIN is
+    // the only platform role (by its name), which is exactly how the service behaved before the scopes.
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) { }
+
+  /** The ids of the PLATFORM roles (SUPER_ADMIN and the other platform roles); empty when no registry is present. */
+  private async platformRoleIdList(): Promise<number[]> {
+    return this.rbacScope ? [...(await this.rbacScope.systemRoleIds())] : [];
+  }
+
+  /** Whether `role` is a platform role: SUPER_ADMIN and SYSTEM_ADMIN by their exact names, any other by the scope registry. */
+  private async isSystemScopeRoleRef(role: Pick<Role, 'id' | 'roleName'>): Promise<boolean> {
+    return isSystemProtectedRoleName(role.roleName) || (this.rbacScope ? await this.rbacScope.isSystemScopeRoleId(role.id) : false);
+  }
+
+  /** Whether any of `roles` is a platform role — what makes an account a PLATFORM administrator's. */
+  private async anyPlatformRole(roles: ReadonlyArray<Pick<Role, 'id' | 'roleName'>>): Promise<boolean> {
+    return (await Promise.all(roles.map((role) => this.isSystemScopeRoleRef(role)))).some(Boolean);
+  }
+
+  /**
+   * Narrows a Users query to the accounts of the viewer's WORKING scope (workingScope; docs/PLATFORM_RBAC.md) — and to nobody else's:
+   *   PLATFORM — the platform administrators: the accounts that hold a platform role (SYSTEM_ADMIN, any other platform role, and SUPER_ADMIN for a super administrator only — the owner's account is not
+   *              listed to anybody else);
+   *   BUSINESS — the business's own accounts: no account that holds a platform role, SUPER_ADMIN and SYSTEM_ADMIN included.
+   * A viewer's scope is its own, except for the super administrator — the one cross-scope identity — which names one (`?scope=`; the platform when it names none). With no viewer (an internal
+   * caller) nothing is hidden. EXISTS / NOT EXISTS for the same reason as the other role predicates of the list (a join would multiply the rows of a user holding several roles); BINARY so only the
+   * exact predefined role names count, and the platform roles by id (the scope registry).
+   */
+  private async applyAccountScope(qb: SelectQueryBuilder<User>, actor: Actor | undefined): Promise<void> {
+    const wanted = actor !== undefined ? workingScope(actor) : undefined;
+    if (actor === undefined || wanted === undefined) return;
+    const systemRoleIds = await this.platformRoleIdList();
+    const platformRoleNames = [...SYSTEM_PROTECTED_ROLE_NAMES];
+    if (wanted === RBAC_SCOPE.SYSTEM) {
+      qb.andWhere(
+        `EXISTS (
+          SELECT 1
+          FROM user_roles ur_platform
+          INNER JOIN roles r_platform ON r_platform.id = ur_platform.role_id AND r_platform.deleted_at IS NULL
+          WHERE ur_platform.user_id = user.id
+            AND ur_platform.deleted_at IS NULL
+            AND (BINARY r_platform.role_name IN (:...platformRoleNames)${systemRoleIds.length > 0 ? ' OR r_platform.id IN (:...systemRoleIds)' : ''})
+        )`,
+        systemRoleIds.length > 0 ? { platformRoleNames, systemRoleIds } : { platformRoleNames },
+      );
+      // the owner's (SUPER_ADMIN) account is listed to a super administrator only
+      if (!isSuperAdminActor(actor)) {
+        qb.andWhere(
+          `NOT EXISTS (
+            SELECT 1
+            FROM user_roles ur_owner
+            INNER JOIN roles r_owner ON r_owner.id = ur_owner.role_id AND r_owner.deleted_at IS NULL
+            WHERE ur_owner.user_id = user.id
+              AND ur_owner.deleted_at IS NULL
+              AND BINARY r_owner.role_name IN (:...ownerRoleNames)
+          )`,
+          { ownerRoleNames: [...ADMINISTRATOR_ROLES] },
+        );
+      }
+      return;
+    }
+    qb.andWhere(
+      `NOT EXISTS (
+        SELECT 1
+        FROM user_roles ur_admin
+        INNER JOIN roles r_admin ON r_admin.id = ur_admin.role_id AND r_admin.deleted_at IS NULL
+        WHERE ur_admin.user_id = user.id
+          AND ur_admin.deleted_at IS NULL
+          AND BINARY r_admin.role_name IN (:...platformRoleNames)
+      )`,
+      { platformRoleNames },
+    );
+    if (systemRoleIds.length > 0) {
+      qb.andWhere(
+        `NOT EXISTS (
+          SELECT 1
+          FROM user_roles ur_scope
+          INNER JOIN roles r_scope ON r_scope.id = ur_scope.role_id AND r_scope.deleted_at IS NULL
+          WHERE ur_scope.user_id = user.id
+            AND ur_scope.deleted_at IS NULL
+            AND r_scope.id IN (:...systemRoleIds)
+        )`,
+        { systemRoleIds },
+      );
+    }
+  }
 
   private async assertDynamicRequiredFields(dto: CreateUserDto | UpdateUserDto): Promise<void> {
     for (const spec of DYNAMIC_FIELD_REQUIREMENTS) {
@@ -118,7 +209,9 @@ export class UserService {
     await this.assertDynamicRequiredFields(dto);
 
     // Before anything is written, so one unknown role id can never leave a half-created user behind.
-    this.assertMayGrant(actor, await this.loadRoles(dto.roleIds));
+    const roles = await this.loadRoles(dto.roleIds);
+    await this.assertMayGrant(actor, roles);
+    this.assertSuperAdminNotHandedOut(actor, roles);
 
     const reportingManager =
       dto.reportingManagerId
@@ -199,7 +292,13 @@ export class UserService {
       );
 
       return safe;
-    });
+    }).then((safe) => this.withAssignedRoles(safe));
+  }
+
+  /** The account as it was just saved, with the roles it now holds (id and name, assignment order — the first is the primary), read once the unit of work has committed. */
+  private async withAssignedRoles<T extends { id: number }>(user: T): Promise<T & { roles: Array<{ id: number; roleName: string }> }> {
+    const roles = await this.userRoles.getRolesForUser(user.id);
+    return { ...user, roles: roles.map((role) => ({ id: role.id, roleName: role.roleName })) };
   }
 
   async findAll(
@@ -211,24 +310,8 @@ export class UserService {
     // by construction, and each page's roles are attached afterwards in one batched query below.
     const qb = this.users.createQueryBuilder("user");
 
-    // A viewer who is not a super administrator never sees a SUPER_ADMIN account — not in the list, not in the count. NOT EXISTS for the same
-    // reason as the other role predicates below (a join would multiply rows); BINARY so only the exact administrator role name counts. With no
-    // viewer (an internal caller) nothing is hidden.
-    if (actor !== undefined && !isSuperAdminActor(actor)) {
-      ADMINISTRATOR_ROLES.forEach((name, index) =>
-        qb.andWhere(
-          `NOT EXISTS (
-            SELECT 1
-            FROM user_roles ur_admin
-            INNER JOIN roles r_admin ON r_admin.id = ur_admin.role_id AND r_admin.deleted_at IS NULL
-            WHERE ur_admin.user_id = user.id
-              AND ur_admin.deleted_at IS NULL
-              AND BINARY r_admin.role_name = :administratorRole${index}
-          )`,
-          { [`administratorRole${index}`]: name },
-        ),
-      );
-    }
+    // The two scopes never see each other's accounts (docs/PLATFORM_RBAC.md) — the accounts of the viewer's WORKING scope (workingScope) only, and nobody else's, not in the list and not in the count.
+    await this.applyAccountScope(qb, actor);
 
     // One search box (matching Role Management's own single-search layout) must match a name,
     // email, mobile number, OR the name of ANY role the user holds — an OR across all four, not four
@@ -238,34 +321,22 @@ export class UserService {
     //
     // The name leg matches the name as it is DISPLAYED — "First Last", or "First Middle Last" when there is a middle name.
     // CONCAT_WS skips a NULL part and NULLIF(TRIM(..), '') turns a blank one into NULL (the forms store '' for "no middle
-    // name", the seeded admin has NULL), so a plain "John Doe" is never missed because of a doubled space. The term gets the
-    // same single-space form — ends trimmed, inner runs of whitespace collapsed — and a term of only spaces is no search.
-    const term = query["search.query"]?.trim().replace(/\s+/g, " ");
-    if (term) {
-      qb.andWhere(
-        `(
-          CONCAT_WS(
-            ' ',
-            NULLIF(TRIM(user.firstName), ''),
-            NULLIF(TRIM(user.middleName), ''),
-            NULLIF(TRIM(user.lastName), '')
-          ) LIKE :term
-          OR user.email LIKE :term
-          OR user.mobile LIKE :term
-          OR EXISTS (
-            SELECT 1
-            FROM user_roles ur
-            INNER JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL
-            WHERE ur.user_id = user.id
-              AND ur.deleted_at IS NULL
-              AND r.role_name LIKE :term
-          )
+    // name", the seeded admin has NULL), so a plain "John Doe" is never missed because of a doubled space.
+    // Every WORD of the search must be found in one of the four places (name, email, mobile, a role's name) — the same matching as every
+    // list search (applyMultiWordSearch: bound parameters, % and _ searched literally) — so "John Kumar" finds the user John Kumar and
+    // "john admin" finds the user John who holds the Admin role. The DTO already trimmed and single-spaced the text; a blank one is no search.
+    applySearch(qb, USER_SEARCH_COLUMNS, query.search, {
+      extraPredicates: (param) => [
+        `EXISTS (
+          SELECT 1
+          FROM user_roles ur
+          INNER JOIN roles r ON r.id = ur.role_id AND r.deleted_at IS NULL
+          WHERE ur.user_id = user.id
+            AND ur.deleted_at IS NULL
+            AND r.role_name LIKE :${param}
         )`,
-        {
-          term: `%${term}%`,
-        },
-      );
-    }
+      ],
+    });
 
     if (query.status) {
       qb.andWhere("user.active = :active", { active: query.status === "active" });
@@ -286,19 +357,6 @@ export class UserService {
       );
     }
 
-    const allowedSortColumns = {
-      fullName: "user.firstName",
-      email: "user.email",
-      mobile: "user.mobile",
-      active: "user.active",
-      employeeCode:
-        "user.employeeCode",
-      createdAt:
-        "user.createdAt",
-      // The user's PRIMARY role by name — selected below as this alias (see the addSelect).
-      roles: "primary_role_name",
-    } as const;
-
     if (query.sortBy === "roles") {
       // A correlated subquery exposed as a selected alias, not a join, so the page still holds one row
       // per user — and an alias (not a raw expression in ORDER BY) is what TypeORM can page safely.
@@ -315,21 +373,8 @@ export class UserService {
       );
     }
 
-    const sortColumn =
-      allowedSortColumns[
-      (query.sortBy ??
-        "createdAt") as keyof typeof allowedSortColumns
-      ] ?? "user.createdAt";
-
-    const sortOrder =
-      query.sortOrder === SORT_ORDER.ASC
-        ? SORT_ORDER.ASC
-        : SORT_ORDER.DESC;
-
-    qb.orderBy(
-      sortColumn,
-      sortOrder,
-    );
+    // ORDER BY only ever from the allowlist (USER_SORT_COLUMNS); an unknown or absent field sorts by creation date.
+    applySort(qb, USER_SORT_COLUMNS, query, { key: "createdAt" });
 
     const result =
       await paginate(
@@ -398,9 +443,23 @@ export class UserService {
     // Every caller that DECIDES access must treat this as a single live read, never cached.
     const roles = await this.userRoles.getRolesForUser(id);
 
-    // A SUPER_ADMIN account does not exist for a viewer who is not a super administrator (404, so its existence is not confirmed). Internal
+    // A PLATFORM administrator's account (one that holds a platform role) does not exist for a viewer who is not on the platform side (404, so its existence is not confirmed). Internal
     // callers pass no viewer and see everyone.
+    const isPlatformAccount = await this.anyPlatformRole(roles);
+    if (actor !== undefined && !isSuperAdminActor(actor) && !isSystemScopeActor(actor) && isPlatformAccount) {
+      throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    }
+    // ...and the other way round: a business user's account does not exist for a platform-ONLY administrator (404), which administers platform administrators only. The super administrator — the
+    // one cross-scope identity — reaches an account of either scope.
+    if (actor !== undefined && isSystemOnlyActor(actor) && !isPlatformAccount) {
+      throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    }
+    // The owner's (SUPER_ADMIN) account exists for a super administrator only — not even a platform administrator is shown it.
     if (actor !== undefined && !isSuperAdminActor(actor) && roles.some((role) => isAdministratorRoleName(role.roleName))) {
+      throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    }
+    // The super administrator works in ONE area at a time (its ACTIVE CONTEXT): an account of the other area does not exist for it here, by id any more than in a list.
+    if (actor !== undefined && !withinActiveContext(actor, isPlatformAccount ? RBAC_SCOPE.SYSTEM : RBAC_SCOPE.BUSINESS)) {
       throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
     }
 
@@ -447,7 +506,9 @@ export class UserService {
     return users.map((user) => ({ user, roleName: roleNameByUserId.get(user.id) ?? null }));
   }
 
-  async getReportingManagers() {
+  async getReportingManagers(actor?: Actor) {
+    // The reporting managers are the business's own staff: a viewer working on the PLATFORM — a platform-only administrator, or the super administrator on the platform side — is offered none.
+    if (actor !== undefined && workingScope(actor) === RBAC_SCOPE.SYSTEM) return [];
     const rows = await this.getActiveUsersByRoleCapability('canBeReportingManager');
 
     return rows.map(({ user, roleName }) => ({
@@ -785,11 +846,12 @@ export class UserService {
 
 
   /**
-   * Edits a user's profile fields and enabled state — nothing else:
-   *  - never roles: UpdateUserDto has no role field (the global whitelist/forbidNonWhitelisted pipe
-   *    answers one with a 400), so every role change goes through addRoles/removeRole, the one path that
-   *    enforces the privilege, self-change, last-role and last-SUPER_ADMIN rules and writes the audit row;
-   *  - never a password: it has no password field either (a password sent is a 400). A password changes
+   * Edits a user's profile fields and enabled state, and — only when the request names `roleIds` — the roles the user holds:
+   *  - roles: `roleIds` left out touches no role. Given, it is the COMPLETE set the user should hold afterwards, applied as a
+   *    difference by UserRoleService.setRolesForUser in this same transaction: the roles to add and to remove go through
+   *    the SAME writes as addRoles/removeRole, so the privilege, one-scope, self-change, last-role and last-SUPER_ADMIN rules hold
+   *    here too and every change writes its own audit row (the single stale `roleId` is still a 400);
+   *  - never a password: it has no password field (a password sent is a 400). A password changes
    *    only through the dedicated flows — the user's own change-password (needs the current password) and
    *    the admin reset, both of which also revoke sessions and apply the password policy.
    *
@@ -821,6 +883,16 @@ export class UserService {
       id,
     );
     await this.assertDynamicRequiredFields(dto);
+
+    // `roleIds` left out: no role is touched. Given, it is the COMPLETE set the user should hold afterwards (the DTO guarantees it is non-empty and
+    // unique). Existence and "may this actor hand these out" are checked BEFORE anything is written — for the roles being ADDED only, since a role the
+    // user already holds is not a grant — so one unknown or forbidden role never leaves a half-saved edit behind. The authoritative rules (privilege,
+    // one scope, no change of your own roles, assignment boundary, last role, last SUPER_ADMIN) run again inside UserRoleService, in the same transaction.
+    if (dto.roleIds !== undefined) {
+      const requested = await this.loadRoles(dto.roleIds);
+      const heldRoleIds = new Set(user.roles.map((role) => role.id));
+      await this.assertMayGrant(actor, requested.filter((role) => !heldRoleIds.has(role.id)));
+    }
 
     if ('reportingManagerId' in dto) {
       user.reportingManager = dto.reportingManagerId
@@ -868,12 +940,15 @@ export class UserService {
       await this.releaseDeletedHolders(manager, dto, id);
 
       const saved = withoutPasswordHash(await manager.getRepository(User).save(user));
+      // The profile and the roles are ONE unit of work: a role change that is refused rolls the profile save back with it, and a profile that
+      // fails to save never leaves the roles changed.
+      if (dto.roleIds !== undefined) await this.userRoles.setRolesForUser(id, dto.roleIds, manager, actor);
       await this.audit.record(
         { moduleName: AUDIT_MODULE.USERS, entityId: id, action: AUDIT_ACTION.UPDATE, oldValue, newValue: saved, performedBy: actorUserId(actor) },
         manager,
       );
       return saved;
-    });
+    }).then((saved) => this.withAssignedRoles(saved));
   }
 
   /**
@@ -888,7 +963,7 @@ export class UserService {
    */
   async addRoles(userId: number, roleIds: number[], actor: Actor): Promise<Role[]> {
     await this.assertUserExists(userId);
-    this.assertMayGrant(actor, await this.loadRoles(roleIds));
+    await this.assertMayGrant(actor, await this.loadRoles(roleIds));
 
     await this.userRoles.addRolesToUser(userId, roleIds, undefined, actor);
 
@@ -928,11 +1003,44 @@ export class UserService {
     return Promise.all([...new Set(roleIds)].map((roleId) => this.roles.findOne(roleId)));
   }
 
-  /** Granting the SUPER_ADMIN role is reserved for a super administrator —
-   *  EDIT_USER / CREATE_USER / ASSIGN_ROLE never carry it. */
-  private assertMayGrant(actor: Actor, roles: Role[]): void {
+  /** Who may hand out which role (docs/PLATFORM_RBAC.md) — checked before anything is written, and again inside UserRoleService.addRolesToUser's transaction:
+   *   - the SUPER_ADMIN role: a super administrator (or the system) only — EDIT_USER / CREATE_USER / ASSIGN_ROLE never carry it;
+   *   - SYSTEM_ADMIN and any other platform role: a super administrator or a platform administrator — never a business administrator or a delegated business role;
+   *   - a business role: a business administrator or the super administrator — never a platform-ONLY administrator (a SYSTEM_ADMIN);
+   *   - the BUSINESS_ADMIN role: a super administrator or a business administrator only;
+   *   - one account, one scope: platform roles and business roles are never mixed on one account, whoever grants them. */
+  /** A NEW account never receives the SUPER_ADMIN role from a signed-in user — a super administrator included: it is the installation's single, fixed identity, created at first launch by the system
+   *  (the system itself — the first-launch seeding, the maintenance tool — is not a signed-in actor and is not refused). Every role of a new account is newly granted, so this runs before anything is
+   *  written; UserRoleService refuses the same grant again inside the transaction, for roles an existing account does not hold yet. */
+  private assertSuperAdminNotHandedOut(actor: Actor, roles: Role[]): void {
+    if (actor.kind === ACTOR_KIND.USER && roles.some((role) => isAdministratorRoleName(role.roleName))) {
+      throw new ForbiddenException(SUPER_ADMIN_FIXED_MESSAGE);
+    }
+  }
+
+  private async assertMayGrant(actor: Actor, roles: Role[]): Promise<void> {
+    const platformFlags = await Promise.all(roles.map((role) => this.isSystemScopeRoleRef(role)));
+    const grantsPlatform = platformFlags.some(Boolean);
+    const grantsBusiness = platformFlags.some((flag) => !flag);
+    // ONE account, ONE scope (docs/PLATFORM_RBAC.md): a platform administrator holds platform roles, an internal user business roles — never a mix. (Needs the scope registry: without it only
+    // SUPER_ADMIN and SYSTEM_ADMIN are known to be platform roles, and the rules below are the ones that applied before the scopes.)
+    if (this.rbacScope && grantsPlatform && grantsBusiness) throw new ForbiddenException(RBAC_SCOPE_MESSAGE.MIXED_SCOPES);
+    // A platform-ONLY administrator (SYSTEM_ADMIN, any other platform role) creates and assigns PLATFORM administrators only: it may hand out platform roles and nothing else — a business role is the
+    // business administrator's to give. The super administrator, the one cross-scope identity, may hand out either scope's roles (never mixed, above).
+    if (isSystemOnlyActor(actor) && grantsBusiness) {
+      throw new ForbiddenException(PLATFORM_ADMIN_SCOPE_MESSAGE);
+    }
+    // The protected SUPER_ADMIN role is handed out by a super administrator (or the system) only — a platform role such as "Platform Auditor" holding the platform-admin permissions never carries it.
     if (!isSuperAdminActor(actor) && roles.some((role) => isAdministratorRoleName(role.roleName))) {
       throw new ForbiddenException(SUPER_ADMIN_ASSIGN_MESSAGE);
+    }
+    // Any other platform role is handed out by a platform administrator (or the system) — never by a business administrator or a delegated business role.
+    if (grantsPlatform && !isSuperAdminActor(actor) && !isSystemScopeActor(actor)) {
+      throw new ForbiddenException(RBAC_SCOPE_MESSAGE.BUSINESS_ACTOR_SYSTEM_TARGET);
+    }
+    // The BUSINESS_ADMIN role is handed out by a super administrator or by a business administrator, never by a delegated administrator, whatever it holds.
+    if (!isBusinessAdminActor(actor) && roles.some((role) => isBusinessAdministratorRoleName(role.roleName))) {
+      throw new ForbiddenException(BUSINESS_ADMIN_ASSIGN_MESSAGE);
     }
   }
 

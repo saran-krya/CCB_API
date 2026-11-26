@@ -2,10 +2,11 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants'
 
 /**
  * The reviewed, final Resource-to-Action mapping — every code in `bootstrap/seed-data.ts`'s ACTIONS
- * array maps to exactly one Resource below, EXCEPT five deliberately nav-visibility-only codes
- * (VIEW_POLICY, CREATE_POLICY, EDIT_POLICY, DELETE_POLICY, VIEW_RESOURCE — see their own comment in
- * seed-data.ts) which intentionally have no Resource mapping: Policy/Resource administration is gated
- * by the unchanged `@Roles(SUPER_ADMIN)` check, independent of whether a role holds these codes. Every
+ * array maps to exactly one Resource below, EXCEPT one deliberately nav-visibility-only code
+ * (VIEW_RESOURCE — see its own comment in seed-data.ts) which intentionally has no Resource mapping:
+ * the system permission catalogue (`GET iam/resources`) belongs to System Administration — IamService.findAllResources refuses a business administrator (docs/PLATFORM_RBAC.md), independent
+ * of whether a role holds this code. (The four POLICY codes were nav-only too until the BUSINESS_ADMIN
+ * took over business role permissions — see the POLICY resource.) Every
  * other action is unambiguous and mapped — the mapping follows each action's existing `screenCode`
  * directly, collapsing the handful of confirmed duplicate-code screen
  * pairs (Meter Information/Inventory, Tariff Config/Approval, Billing Cycle/Approval, Registration
@@ -49,8 +50,8 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants'
  * is already "the single permission for the entire sub-module," merged from several prior
  * screen-level codes; BILL_RUN_VIEW stays separate because Bill Run Register and Billing Readiness
  * are genuinely different screens/capabilities, not a tab split of the same one) — and found no
- * further same-capability duplicates. Status-change actions (COMMUNITY_STATUS, PROPERTY_STATUS,
- * UNIT_OCCUPANCY) each gate exactly one real endpoint, separately from their resource's EDIT action,
+ * further same-capability duplicates. (The Community / Property / Unit EDIT, DELETE and status codes were retired on 2026-11-23 —
+ * those entities are read-only synced master data; see migration 1799010000000.) Status-style actions elsewhere stay separate,
  * by design — a sensitive capability kept apart from ordinary field edits, same pattern as
  * Approve/Reject being kept apart from View. METER_MAPPING is a deliberately narrower permission
  * carved out of METER_INVENTORY_EDIT (service-enforced: holding only METER_MAPPING can change which
@@ -111,9 +112,21 @@ export const RESOURCES: SeedResource[] = [
   {
     code: 'ROLE',
     name: 'Roles',
-    description: 'Role definitions and their attached policies',
+    // COMMON (administration-permissions.ts): one set of codes for the Roles of BOTH administration areas. Which roles a request reaches is decided by the administrator's own scope (System
+    // administrator: the System roles; Business administrator: the Business roles; SUPER_ADMIN: both), never by the code — a role holds these only through a policy of its own scope.
+    description: 'Role definitions and their attached policies — the roles of the administration area the holder works in (System or Business)',
     displayOrder: 2,
     actionCodes: [ACTION_CODES.VIEW_ROLE, ACTION_CODES.CREATE_ROLE, ACTION_CODES.EDIT_ROLE, ACTION_CODES.DELETE_ROLE],
+  },
+  {
+    // The Policies that give roles their permissions — COMMON (administration-permissions.ts): the same codes serve System and Business administration, and the actor's own scope decides which
+    // policies a request reaches. A holder may author and attach a policy only within the permissions it holds itself (PolicyAccessService, AssignmentBoundaryService) and never touch a
+    // system-managed policy or a protected administrator role (SUPER_ADMIN / SYSTEM_ADMIN / BUSINESS_ADMIN).
+    code: 'POLICY',
+    name: 'Policies',
+    description: 'Create, edit and delete policies and attach them to roles of the same administration area (System or Business) — only within the permissions the author holds',
+    displayOrder: 27,
+    actionCodes: [ACTION_CODES.VIEW_POLICY, ACTION_CODES.CREATE_POLICY, ACTION_CODES.EDIT_POLICY, ACTION_CODES.DELETE_POLICY],
   },
   {
     code: 'ATTRIBUTE',
@@ -189,19 +202,19 @@ export const RESOURCES: SeedResource[] = [
     code: 'COMMUNITY',
     name: 'Communities',
     displayOrder: 8,
-    actionCodes: [ACTION_CODES.VIEW_COMMUNITY, ACTION_CODES.CREATE_COMMUNITY, ACTION_CODES.EDIT_COMMUNITY, ACTION_CODES.DELETE_COMMUNITY, ACTION_CODES.COMMUNITY_STATUS, ACTION_CODES.IMPORT_COMMUNITY],
+    actionCodes: [ACTION_CODES.VIEW_COMMUNITY, ACTION_CODES.CREATE_COMMUNITY, ACTION_CODES.IMPORT_COMMUNITY],
   },
   {
     code: 'PROPERTY',
     name: 'Properties',
     displayOrder: 9,
-    actionCodes: [ACTION_CODES.VIEW_PROPERTY, ACTION_CODES.CREATE_PROPERTY, ACTION_CODES.EDIT_PROPERTY, ACTION_CODES.DELETE_PROPERTY, ACTION_CODES.PROPERTY_STATUS, ACTION_CODES.IMPORT_PROPERTY],
+    actionCodes: [ACTION_CODES.VIEW_PROPERTY, ACTION_CODES.CREATE_PROPERTY, ACTION_CODES.IMPORT_PROPERTY],
   },
   {
     code: 'UNIT',
     name: 'Units',
     displayOrder: 10,
-    actionCodes: [ACTION_CODES.VIEW_UNIT, ACTION_CODES.CREATE_UNIT, ACTION_CODES.EDIT_UNIT, ACTION_CODES.DELETE_UNIT, ACTION_CODES.UNIT_OCCUPANCY, ACTION_CODES.VIEW_COOLING_SERVICE, ACTION_CODES.MANAGE_COOLING_SERVICE, ACTION_CODES.IMPORT_UNIT],
+    actionCodes: [ACTION_CODES.VIEW_UNIT, ACTION_CODES.CREATE_UNIT, ACTION_CODES.VIEW_COOLING_SERVICE, ACTION_CODES.MANAGE_COOLING_SERVICE, ACTION_CODES.IMPORT_UNIT],
   },
   {
     code: 'CUSTOMER',
@@ -262,7 +275,7 @@ export const RESOURCES: SeedResource[] = [
     displayOrder: 17,
     actionCodes: [
       ACTION_CODES.METER_INVENTORY_VIEW, ACTION_CODES.METER_INVENTORY_EXPORT, ACTION_CODES.METER_INVENTORY_CREATE,
-      ACTION_CODES.METER_INVENTORY_EDIT, ACTION_CODES.METER_INVENTORY_DELETE,
+      ACTION_CODES.METER_INVENTORY_EDIT, ACTION_CODES.METER_INVENTORY_DELETE, ACTION_CODES.METER_ASSIGNMENT_RECORD_READING,
     ],
   },
   {
@@ -284,9 +297,113 @@ export const RESOURCES: SeedResource[] = [
   },
   {
     code: 'SFTP_MONITOR',
-    name: 'SFTP File Monitor',
+    name: 'Meter Reading Operations',
     displayOrder: 20,
     actionCodes: [ACTION_CODES.SFTP_MONITOR_VIEW, ACTION_CODES.SFTP_MONITOR_TRIGGER],
+  },
+  // Meter reading sources, split by responsibility (docs/READING_SOURCE_RESPONSIBILITIES.md). The BUSINESS side (delegable, held by BUSINESS_ADMIN) registers a source
+  // and owns its business settings: type, name, mapping, schedule, expected deliveries, retention, source <-> property associations, DTU / meter identifiers, run now,
+  // monitoring and history, raw payloads and the provider meter master import (DTU / meter mapping). The PLATFORM side (READING_SOURCE_CONNECTION, SUPER_ADMIN alone, see
+  // administration-permissions.ts) owns only what reaches another system or holds a secret: the connection (server address / URL, credentials, certificates, network
+  // allow-list, webhook secret) and connection tests. One connection is entered once, by the platform administrator.
+  {
+    code: 'READING_SOURCE',
+    name: 'Meter Reading Sources',
+    description: 'Register meter reading sources and manage their business settings, mapping, schedule and meter identifiers; run them, watch what they deliver, read the raw payloads and import / resolve the provider meter master data. The connection (address, credentials) is a platform permission',
+    displayOrder: 25,
+    actionCodes: [
+      ACTION_CODES.READING_SOURCE_VIEW,
+      ACTION_CODES.READING_SOURCE_MANAGE,
+      ACTION_CODES.READING_SOURCE_TRIGGER,
+      ACTION_CODES.READING_SOURCE_RAW_VIEW,
+      ACTION_CODES.READING_SOURCE_METER_IMPORT,
+      ACTION_CODES.READING_SOURCE_METER_RESOLVE,
+    ],
+  },
+  // Integration sources (EPMS / PMS / ERP / CRM master-data feeds), split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md). The BUSINESS side (this resource: delegable, held by
+  // BUSINESS_ADMIN) registers a source and owns how it is used: the entities it supplies, the field mapping, the ownership rules, the direction and schedule, enabling it, running a sync,
+  // the sync history and the reconciliation of conflicts. The PLATFORM side is PLATFORM_INTEGRATION_MANAGE (resource PLATFORM_OPERATIONS, SUPER_ADMIN / a platform role): the connection
+  // (base URL, credentials), the webhook secret, connection tests and health, and the technical error text. One connection is entered once, by the platform administrator.
+  {
+    code: 'INTEGRATION_SOURCE',
+    name: 'Integration Sources',
+    description: 'Register external-system integrations (EPMS, PMS, ERP, CRM) and manage how they are used: supported entities, field mapping, ownership rules, direction and schedule; run a sync, watch its history and reconcile conflicts. The connection (base URL, credentials, webhook secret) is a platform permission',
+    displayOrder: 24,
+    actionCodes: [ACTION_CODES.INTEGRATION_SOURCE_VIEW, ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.INTEGRATION_SOURCE_SYNC],
+  },
+  // E-mail, split by ownership (docs/EMAIL_ARCHITECTURE.md; EMAIL_EVENT_OWNER in modules/email-template/email-events.ts). EMAIL_TEMPLATE is the BUSINESS side: the templates and the event
+  // assignments of the business-owned events (customer, billing, workflow, operations mail). EMAIL_PLATFORM (SUPER_ADMIN alone, see administration-permissions.ts) is everything that
+  // speaks for the platform: the system / authentication / account / security templates and events, the branding and the global defaults. The SMTP mail server is PLATFORM_CONFIG_VIEW / _MANAGE (below).
+  {
+    code: 'EMAIL_TEMPLATE',
+    name: 'E-mail Templates',
+    description: 'The wording of the business e-mail (customer, billing, workflow and operations mail) and which template each business event sends. The system, authentication and security e-mail and the SMTP connection are platform permissions',
+    displayOrder: 28,
+    actionCodes: [ACTION_CODES.EMAIL_TEMPLATE_VIEW, ACTION_CODES.EMAIL_TEMPLATE_MANAGE, ACTION_CODES.EMAIL_EVENT_VIEW, ACTION_CODES.EMAIL_EVENT_ASSIGN],
+  },
+  // The BUSINESS audit trail (docs/AUDIT_SEPARATION.md). A business permission — the BUSINESS_ADMIN's, delegable — and not in SUPER_ADMIN's allow-list (administration-permissions.ts).
+  {
+    code: 'BUSINESS_AUDIT',
+    name: 'Business Activity Audit',
+    description: 'Read the audit trail of the business: who changed customers, meters, tariffs, billing, business users, roles and policies, business e-mail and reading sources, and when. The platform audit trail (sign-ins, security policy, SMTP, setup, platform administrators) is not part of it',
+    displayOrder: 30,
+    actionCodes: [ACTION_CODES.BUSINESS_AUDIT_VIEW],
+  },
+  {
+    code: 'EMAIL_PLATFORM',
+    name: 'Platform E-mail',
+    description: 'Platform permission: the system, authentication, account and security e-mail templates and events, the e-mail branding and the global delivery defaults',
+    displayOrder: 29,
+    actionCodes: [ACTION_CODES.EMAIL_PLATFORM_MANAGE],
+  },
+  {
+    code: 'READING_SOURCE_CONNECTION',
+    name: 'Meter Reading Source Connections',
+    description: 'Platform permissions: the connection of a meter reading source (address, credentials, network allow-list, webhook secret) and connection tests. Registration, business settings, mapping, raw payloads and the meter master import are the business side',
+    displayOrder: 26,
+    actionCodes: [
+      ACTION_CODES.READING_SOURCE_CONNECTION_MANAGE,
+      ACTION_CODES.READING_SOURCE_TEST,
+    ],
+  },
+  // ── PLATFORM RBAC (docs/PLATFORM_RBAC.md) ───────────────────────────────────────────────────────────────────────────────────────────────
+  // The resources of the PLATFORM scope (all in ADMINISTRATION_RESOURCE_CODES, administration-permissions.ts): a platform role / policy can list only these, the platform-only resources
+  // above (EMAIL_PLATFORM, READING_SOURCE_CONNECTION) and the common ones (ACCOUNT, ATTRIBUTE, LOV, ROLE, POLICY); a business role / policy can list none of them. SUPER_ADMIN holds every one through
+  // its system policy; any other platform role holds what its platform policies list. They group what the platform administers: its administrators, its audit trail, its configuration and its
+  // operations. Its roles and policies are the common ROLE / POLICY resources (no platform twin).
+  {
+    code: 'PLATFORM_ADMIN',
+    name: 'Platform Administrators',
+    description: 'Platform permissions: the accounts of the platform administrators — create, edit, deactivate, reset sign-in — and which platform roles each holds. Never a business user',
+    displayOrder: 31,
+    actionCodes: [
+      ACTION_CODES.PLATFORM_ADMIN_VIEW,
+      ACTION_CODES.PLATFORM_ADMIN_CREATE,
+      ACTION_CODES.PLATFORM_ADMIN_EDIT,
+      ACTION_CODES.PLATFORM_ADMIN_DELETE,
+      ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD,
+    ],
+  },
+  {
+    code: 'PLATFORM_AUDIT',
+    name: 'Platform Audit',
+    description: 'Platform permissions: read the platform audit trail (sign-ins, security events, setup, mail server, branding, platform administrators) and export it. Never the business audit trail',
+    displayOrder: 34,
+    actionCodes: [ACTION_CODES.PLATFORM_AUDIT_VIEW, ACTION_CODES.PLATFORM_AUDIT_EXPORT],
+  },
+  {
+    code: 'PLATFORM_CONFIG',
+    name: 'Platform Configuration',
+    description: 'Platform permissions: the global configuration — mail server, branding, authentication and security policy, the module catalogue (menu structure) and the system settings',
+    displayOrder: 35,
+    actionCodes: [ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE],
+  },
+  {
+    code: 'PLATFORM_OPERATIONS',
+    name: 'Platform Operations',
+    description: 'Platform permissions: infrastructure state — live health, background-job history, the platform dashboard — and the connection of the integration sources (base URL, credentials, webhook secret, connection tests and health). Registering, mapping and syncing them is the business side',
+    displayOrder: 36,
+    actionCodes: [ACTION_CODES.PLATFORM_OPERATIONS_VIEW, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE],
   },
   {
     code: 'BILL',
@@ -298,7 +415,7 @@ export const RESOURCES: SeedResource[] = [
   // actions under one heading per page (action-presentation.ts) and each page keeps an independent VIEW and, where it changes anything,
   // UPDATE action; selecting the resource grants none of them — a statement names the action codes it wants. They act only on the
   // caller's own account and are never granted automatically (SUPER_ADMIN's system policy picks them up like every other active
-  // action). System Settings has no Resource: it is @Roles(SUPER_ADMIN). Replaced eight per-page resources (SETTINGS_PROFILE ...
+  // action). The system-wide settings are the PLATFORM's (PLATFORM_CONFIG, below), not this resource. Replaced eight per-page resources (SETTINGS_PROFILE ...
   // SETTINGS_LOGIN_HISTORY) — see migration 1794100000000-ConsolidateSettingsResourcesIntoAccount.ts.
   {
     code: 'ACCOUNT',
@@ -316,49 +433,18 @@ export const RESOURCES: SeedResource[] = [
       ACTION_CODES.SETTINGS_LOGIN_HISTORY_VIEW,
     ],
   },
-  {
-    code: 'DEVELOPMENT',
-    name: 'Developments',
-    displayOrder: 23,
-    actionCodes: [ACTION_CODES.VIEW_DEVELOPMENT, ACTION_CODES.CREATE_DEVELOPMENT, ACTION_CODES.EDIT_DEVELOPMENT, ACTION_CODES.DELETE_DEVELOPMENT, ACTION_CODES.DEVELOPMENT_STATUS, ACTION_CODES.IMPORT_DEVELOPMENT],
-  },
-  {
-    code: 'PHASE',
-    name: 'Phases',
-    displayOrder: 24,
-    actionCodes: [ACTION_CODES.VIEW_PHASE, ACTION_CODES.CREATE_PHASE, ACTION_CODES.EDIT_PHASE, ACTION_CODES.DELETE_PHASE, ACTION_CODES.PHASE_STATUS, ACTION_CODES.IMPORT_PHASE],
-  },
-  {
-    code: 'PROVIDER',
-    name: 'Providers',
-    displayOrder: 25,
-    actionCodes: [
-      ACTION_CODES.VIEW_PROVIDER, ACTION_CODES.CREATE_PROVIDER, ACTION_CODES.EDIT_PROVIDER,
-      ACTION_CODES.DELETE_PROVIDER, ACTION_CODES.PROVIDER_STATUS, ACTION_CODES.MANAGE_CSP_ASSIGNMENT_POLICY,
-    ],
-  },
-  {
-    code: 'PROVIDER_ASSIGNMENT',
-    name: 'Provider Assignments',
-    displayOrder: 26,
-    actionCodes: [ACTION_CODES.VIEW_PROVIDER_ASSIGNMENT, ACTION_CODES.CREATE_PROVIDER_ASSIGNMENT, ACTION_CODES.EDIT_PROVIDER_ASSIGNMENT],
-  },
 ];
 
-/** The five deliberately nav-visibility-only Action codes (see this file's own top comment) that
- *  intentionally have NO entry anywhere in RESOURCES above — Policy/Resource administration is
- *  gated by the unchanged `@Roles(SUPER_ADMIN)` check, independent of whether a role holds these
- *  codes, so a Policy statement granting one of them would be meaningless/circular. Exported as the
+/** The one deliberately nav-visibility-only Action code (see this file's own top comment) that
+ *  intentionally has NO entry anywhere in RESOURCES above — the read-only Resource / action catalogue is
+ *  the SYSTEM PERMISSION CATALOGUE, owned by System Administration (IamService.findAllResources refuses a business administrator), so a Policy
+ *  statement granting this code would be meaningless/circular. (VIEW/CREATE/EDIT/DELETE_POLICY were nav-only
+ *  too until business roles became manageable by the BUSINESS_ADMIN: they are now the real POLICY resource
+ *  above and gate the Policy routes, always bounded by what the caller holds itself.) Exported as the
  *  single shared source of truth for "is this code expected to have no Resource mapping" — used by
  *  both the static resource-catalog correctness tests and any migration/script that needs to tell
- *  apart a genuine mapping gap (a real bug) from one of these five intentional exceptions. */
-export const NAV_ONLY_ACTION_CODES = new Set([
-  ACTION_CODES.VIEW_POLICY,
-  ACTION_CODES.CREATE_POLICY,
-  ACTION_CODES.EDIT_POLICY,
-  ACTION_CODES.DELETE_POLICY,
-  ACTION_CODES.VIEW_RESOURCE,
-]);
+ *  apart a genuine mapping gap (a real bug) from this intentional exception. */
+export const NAV_ONLY_ACTION_CODES = new Set([ACTION_CODES.VIEW_RESOURCE]);
 
 /** Reverse lookup built once, used by ActionResourceMapService — every Action code maps to exactly
  *  one Resource code. Throws at module load if the mapping ever has a real duplicate (a code

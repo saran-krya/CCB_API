@@ -12,9 +12,33 @@ import {
   Min,
 } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SearchTerm } from '../../../common/dto/search-term.decorator';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import { BillingCycleStatus } from '../entities/billing-cycle-version.entity';
 import { DEFAULT_LIMIT, MIN_LIMIT } from '../../../common/constants/pagination.constants';
 import { MAX_DAY_OF_MONTH, MAX_OFFSET_DAYS } from '../billing-cycle.constants';
+
+/**
+ * The fields the Billing Cycles list (and the approval queue built on it) can be sorted by (`sortBy`) → the column each sorts on. The list's query contract:
+ * anything else is a 400. Besides the version's own columns these are the two tables' own column ids: `billCycleId` is the version id (that is what the
+ * displayed id is made of), `cycleStatus` / `readingStart` / `readingWindow` are the status and reading-start columns, and the joined `communityName` /
+ * `propertyName` / `submittedBy` / `approvedBy` sort on the joined row.
+ */
+export const BILLING_CYCLE_SORT_COLUMNS = {
+  ...aliasColumns('bc', ['createdAt', 'updatedAt', 'status', 'frequency', 'readingStartDay', 'readingEndDay', 'effectiveFrom', 'submittedOn', 'approvalDate', 'rejectionNotes']),
+  billCycleId: 'bc.id',
+  cycleStatus: 'bc.status',
+  readingStart: 'bc.readingStartDay',
+  readingWindow: 'bc.readingStartDay',
+  changeReason: 'bc.lastChangeReason',
+  communityName: 'community.name',
+  propertyName: 'property.name',
+  submittedBy: 'submittedBy.firstName',
+  approvedBy: 'approvedBy.firstName',
+} as const;
+/** What the Billing Cycles `search` looks in — every word must match one of these. */
+export const BILLING_CYCLE_SEARCH_COLUMNS = ['community.name', 'property.property_name', 'property.property_code', 'master.businessCode'] as const;
 
 export class CreateBillingCycleDto {
   @ApiProperty()
@@ -133,6 +157,9 @@ export class DeprecateBillingCycleDto {
 }
 
 export class BillingCycleQueryDto extends BasePaginationDto {
+  @SortableBy(BILLING_CYCLE_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional({ default: DEFAULT_LIMIT, minimum: MIN_LIMIT, maximum: 1000 })
   @IsOptional()
   @IsInt()
@@ -155,9 +182,7 @@ export class BillingCycleQueryDto extends BasePaginationDto {
   @Type(() => Number)
   propertyId?: number;
 
-  @ApiPropertyOptional({ description: 'Property name substring search' })
-  @IsOptional()
-  @IsString()
+  @SearchTerm('Property name filter — every word must appear in the property name.')
   property?: string;
 
   @ApiPropertyOptional({ description: 'Billing frequency code from LOV' })

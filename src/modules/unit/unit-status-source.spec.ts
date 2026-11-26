@@ -5,7 +5,7 @@ import { StatusSource } from '../../common/entities/status-source.enum';
 
 /**
  * Phase 1 of the source/status architecture (see docs/SOURCE_REGISTRY_FOUNDATION.md). Unit is deliberately
- * NOT treated like Community/Development/Phase/Property here: it has no dedicated status-update endpoint
+ * NOT treated like Community/Property here: it has no dedicated status-update endpoint
  * (verified — status travels only through this general update() path, gated by EDIT_UNIT alone), so:
  *  - `UpdateUnitDto` keeps accepting `status` (stripping it, as was done for the other four, would remove
  *    the only way to ever change a Unit's status — see update-dto-status-gap.spec.ts's own comment for why

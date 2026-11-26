@@ -86,8 +86,8 @@ describe('Permission consolidation — duplicate Action codes retired onto one s
     // was itself tab-specific ("Overview" names a screen, not the Users resource's View capability),
     // so the two rows were swapped — VIEW_USER (properly named, matching every other resource's own
     // View-action convention) is now the live code; USER_OVERVIEW is retired.
-    it('findAll requires exactly VIEW_USER, not the retired USER_OVERVIEW', () => {
-      expect(requiredCodesFor(UserController, 'findAll')).toEqual(['VIEW_USER']);
+    it('findAll requires VIEW_USER (or its platform twin PLATFORM_ADMIN_VIEW for the System Administration scope), not the retired USER_OVERVIEW', () => {
+      expect(requiredCodesFor(UserController, 'findAll')).toEqual(['VIEW_USER', 'PLATFORM_ADMIN_VIEW']);
     });
 
     it('a role holding VIEW_USER can list users', async () => {

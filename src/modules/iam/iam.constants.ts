@@ -5,6 +5,12 @@ export const POLICY_EFFECT = {
   ALLOW: 'Allow',
 } as const;
 
+/** The 403 when a Business administrator reaches for the system permission catalogue (`GET iam/resources`): the catalogue is System Administration's. */
+export const CATALOGUE_SYSTEM_ONLY_MESSAGE = 'The permission catalogue belongs to System Administration.';
+
+/** The "Type" an inline policy shows in a role's Permissions list, next to the shared policies' `POLICY_TYPE_LABEL` ("System-managed" / "Custom"). */
+export const INLINE_POLICY_TYPE_LABEL = 'Inline';
+
 /** Load an inline policy together with its statements (and each statement's resource). */
 export const WITH_STATEMENTS = { statements: { resource: true } } as const;
 

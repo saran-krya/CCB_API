@@ -4,6 +4,7 @@ import { CustomerAccountStatus } from '../modules/customer/entities/customer.ent
 import { PRINCIPAL_TYPE } from '../common/constants/auth.constants';
 import { encryptSecret } from '../common/utils/encryption.util';
 import { hashSecureToken } from '../common/utils/secure-token.util';
+import { EMAIL_EVENT } from '../modules/email-template/email-events';
 
 // RFC 4226 Appendix D secret, base32 — code at t=0 is '755224' (already proven against the official vectors in
 // totp.util.spec.ts; reused here only as a KNOWN secret/code pair to exercise the MFA re-auth branch).
@@ -16,8 +17,7 @@ describe('PasswordRecoveryService — X2', () => {
   let customers: Record<string, jest.Mock>;
   let auth: { logoutAll: jest.Mock };
   let config: { get: jest.Mock };
-  let templates: { render: jest.Mock };
-  let mail: { send: jest.Mock };
+  let dispatch: { sendForEvent: jest.Mock };
   let audit: { record: jest.Mock };
   let security: { record: jest.Mock };
   let tokens: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock; delete: jest.Mock };
@@ -48,8 +48,7 @@ describe('PasswordRecoveryService — X2', () => {
     };
     auth = { logoutAll: jest.fn().mockResolvedValue(undefined) };
     config = { get: jest.fn().mockReturnValue('https://app.example.test') };
-    templates = { render: jest.fn().mockResolvedValue({ subject: 'Reset', html: '<p>hi</p>', text: 'hi' }) };
-    mail = { send: jest.fn().mockResolvedValue({ sent: true }) };
+    dispatch = { sendForEvent: jest.fn().mockResolvedValue({ sent: true, eventCode: EMAIL_EVENT.PASSWORD_RECOVERY_REQUESTED }) };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
     security = { record: jest.fn().mockResolvedValue(undefined) };
     tokens = {
@@ -70,8 +69,7 @@ describe('PasswordRecoveryService — X2', () => {
       customers as never,
       auth as never,
       {} as never, // MfaService — not called directly by this service
-      templates as never,
-      mail as never,
+      dispatch as never,
       config as never,
       audit as never,
       security as never,
@@ -107,7 +105,7 @@ describe('PasswordRecoveryService — X2', () => {
     it('a non-existent e-mail: no token is written, no e-mail is sent, and nothing throws', async () => {
       await expect(service.requestRecovery('nobody@example.test', '1.2.3.4')).resolves.toBeUndefined();
       expect(tokens.save).not.toHaveBeenCalled();
-      expect(mail.send).not.toHaveBeenCalled();
+      expect(dispatch.sendForEvent).not.toHaveBeenCalled();
     });
 
     it('an INACTIVE staff account is treated as ineligible — no token, no e-mail', async () => {
@@ -131,7 +129,27 @@ describe('PasswordRecoveryService — X2', () => {
       expect(tokens.delete).toHaveBeenCalledWith({ principalType: PRINCIPAL_TYPE.STAFF, principalId: 7 });
       expect(tokens.save).toHaveBeenCalledWith(expect.objectContaining({ principalType: PRINCIPAL_TYPE.STAFF, principalId: 7 }));
       expect(security.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_RECOVERY_REQUESTED', entityId: 7 }));
-      expect(mail.send).toHaveBeenCalledWith(expect.objectContaining({ to: 'admin@example.test' }));
+      // The event is named, never a template: the recipient, their language and the single-use link (with the real token) are handed over.
+      expect(dispatch.sendForEvent).toHaveBeenCalledTimes(1);
+      expect(dispatch.sendForEvent).toHaveBeenCalledWith(
+        EMAIL_EVENT.PASSWORD_RECOVERY_REQUESTED,
+        { to: 'admin@example.test', locale: 'en' },
+        expect.objectContaining({ firstName: 'Admin', email: 'admin@example.test', recoveryLink: expect.stringMatching(/^https:\/\/app\.example\.test\/reset-password\?token=[0-9a-f]{64}$/) }),
+      );
+    });
+
+    it('writes the e-mail in the account holder\'s language (Arabic preference -> ar)', async () => {
+      users.findByEmailWithPasswordHash.mockResolvedValue(staffUser({ preferredLanguageCode: 'ar' }));
+      await service.requestRecovery('admin@example.test', '1.2.3.4');
+      await Promise.resolve();
+      expect(dispatch.sendForEvent).toHaveBeenCalledWith(EMAIL_EVENT.PASSWORD_RECOVERY_REQUESTED, expect.objectContaining({ locale: 'ar' }), expect.anything());
+    });
+
+    it('a message that was not sent (event refused, SMTP down) never surfaces to the requester', async () => {
+      users.findByEmailWithPasswordHash.mockResolvedValue(staffUser());
+      dispatch.sendForEvent.mockResolvedValue({ sent: false, error: 'The mail server did not accept the message', eventCode: EMAIL_EVENT.PASSWORD_RECOVERY_REQUESTED });
+      await expect(service.requestRecovery('admin@example.test', '1.2.3.4')).resolves.toBeUndefined();
+      await Promise.resolve();
     });
 
     it('a CUSTOMER account, eligible, gets its own token with principalType customer', async () => {
@@ -158,7 +176,7 @@ describe('PasswordRecoveryService — X2', () => {
 
     it('a mail-send failure is swallowed, not thrown — the caller already got its (identical) response', async () => {
       users.findByEmailWithPasswordHash.mockResolvedValue(staffUser());
-      mail.send.mockRejectedValue(new Error('smtp down'));
+      dispatch.sendForEvent.mockRejectedValue(new Error('smtp down'));
 
       await expect(service.requestRecovery('admin@example.test', '1.2.3.4')).resolves.toBeUndefined();
       await Promise.resolve();

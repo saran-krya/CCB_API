@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -12,7 +13,7 @@ import {
   ApiBearerAuth,
   ApiTags,
 } from '@nestjs/swagger';
-import { ADMINISTRATOR_ROLES } from '../../common/security/administrator-roles';
+import { ROLES } from '../../common/constants/global';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
@@ -24,7 +25,12 @@ import { SaveRoleWithPermissionsDto } from './dto/save-role-with-permissions.dto
 
 @ApiBearerAuth()
 @ApiTags('Role Permissions')
-@Roles(...ADMINISTRATOR_ROLES)
+// The role / permission editor of the BUSINESS: its roles and what they may do belong to the BUSINESS_ADMIN, which holds every business permission and so can hand out nothing
+// beyond the business (a platform permission can be listed by no policy, no role and no account but SUPER_ADMIN's) — and to the SUPER_ADMIN in its Business Administration (the one
+// cross-scope identity). A SYSTEM_ADMIN (or any other platform-only role) has no business roles to edit — it gets 403.
+// The platform roles themselves are not found through this editor by anyone (RolePermissionsService.assertNotPlatformRole).
+@Roles(ROLES.BUSINESS_ADMIN, ROLES.SUPER_ADMIN)
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({
   path: 'role-permissions',
   version: '1',
@@ -43,7 +49,7 @@ export class RolePermissionsController {
 
   @Get("tree")
   getPermissionTree() {
-    // The editor's tree: without the administration console's pages and permissions (they are SUPER_ADMIN's alone).
+    // The editor's tree: without the platform pages and permissions (they are SUPER_ADMIN's alone).
     return this.rolePermissionsService.getPermissionTree(undefined, { forEditing: true });
   }
 

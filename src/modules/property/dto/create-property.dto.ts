@@ -9,7 +9,14 @@ import {
   Min,
 } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import { PropertyStatus, PropertyType } from '../entities/property.entity';
+
+/** The fields the Properties list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. Only columns the list query SELECTs. */
+export const PROPERTY_SORT_COLUMNS = aliasColumns('p', ['name', 'code', 'businessCode', 'propertyType', 'numberOfFloors', 'status', 'createdAt']);
+/** What the Properties `search` looks in — every word must match one of these. */
+export const PROPERTY_SEARCH_COLUMNS = ['p.name', 'p.code', 'p.businessCode', 'p.location'] as const;
 
 export class CreatePropertyDto {
   @ApiProperty({ example: 1 })
@@ -44,17 +51,6 @@ export class CreatePropertyDto {
   @IsEnum(PropertyStatus)
   @IsOptional()
   status?: PropertyStatus;
-
-  // Optional — unset means "this property isn't subdivided by Development/Phase", the default and
-  // only option before this field existed. When set, PropertyService validates it belongs to a
-  // Development under this SAME property's communityId. Pass `null` explicitly (as opposed to
-  // omitting the field) to clear a previously-assigned phase back to unset.
-  @ApiPropertyOptional({ example: 1, nullable: true, description: 'Optional Phase this property belongs to' })
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @IsOptional()
-  phaseId?: number | null;
 
   @ApiPropertyOptional({ example: 'Residential tower with 24 floors.' })
   @IsString()
@@ -119,13 +115,10 @@ export class CreatePropertyDto {
 // Deliberately excludes `status` — see UpdateCommunityDto's identical comment (create-community.dto.ts).
 export class UpdatePropertyDto extends PartialType(OmitType(CreatePropertyDto, ['status'] as const)) {}
 
-export class UpdatePropertyStatusDto {
-  @ApiProperty({ enum: PropertyStatus })
-  @IsEnum(PropertyStatus)
-  status!: PropertyStatus;
-}
-
 export class PropertyQueryDto extends BasePaginationDto {
+  @SortableBy(PROPERTY_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional({ example: 1 })
   @Type(() => Number)
   @IsInt()
@@ -142,11 +135,4 @@ export class PropertyQueryDto extends BasePaginationDto {
   @IsEnum(PropertyStatus)
   @IsOptional()
   status?: PropertyStatus;
-
-  @ApiPropertyOptional({ example: 1 })
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @IsOptional()
-  phaseId?: number;
 }

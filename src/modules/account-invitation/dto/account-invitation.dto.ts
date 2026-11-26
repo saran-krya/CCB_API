@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsIn, IsInt, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
 import { DEFAULT_PAGE, MAX_LIMIT, MIN_LIMIT, MIN_PAGE, SHORT_LIST_DEFAULT_LIMIT } from '../../../common/constants/pagination.constants';
 import {
   IsStrongPassword,
@@ -10,7 +10,10 @@ import {
 } from '../../../common/validators/strong-password.validator';
 import { EMAIL_LOCALES } from '../../email-template/email-template.constants';
 import { CreateUserDto } from '../../user/dto/create-user.dto';
-import { INVITATION_MESSAGE, INVITATION_PRINCIPAL_VALUES, INVITATION_STATUS_VALUES } from '../account-invitation.constants';
+import { INVITATION_KIND_VALUES, INVITATION_MESSAGE, INVITATION_PRINCIPAL_VALUES, INVITATION_STATUS_VALUES, InvitationKind } from '../account-invitation.constants';
+import { SearchTerm } from '../../../common/dto/search-term.decorator';
+import { RequestedScope } from '../../../common/dto/requested-scope.decorator';
+import type { RbacScope } from '../../../common/constants/rbac-scope.constants';
 
 /** The shape of a token: 32 random bytes in hex. Anything else cannot be a link we issued, and is refused before the database is asked. */
 const TOKEN_PATTERN = /^[a-f0-9]{64}$/;
@@ -51,10 +54,22 @@ export class InvitationQueryDto {
   @IsIn(INVITATION_STATUS_VALUES)
   status?: 'PENDING' | 'ACCEPTED' | 'EXPIRED' | 'CANCELLED';
 
-  @ApiPropertyOptional({ description: "Matches the recipient's name or e-mail address" })
+  @ApiPropertyOptional({
+    enum: INVITATION_KIND_VALUES,
+    description:
+      'Only invitations of this kind (platform administrator, initial / additional business administrator, business user, customer). It narrows what the caller may already see; it never widens it — a caller never sees the other scope\'s kinds.',
+  })
   @IsOptional()
-  @IsString()
+  @IsIn(INVITATION_KIND_VALUES)
+  kind?: InvitationKind;
+
+  @SearchTerm("Matches the recipient's name or e-mail address. Every word must match one of them.")
   search?: string;
+
+  // The scope a SUPER_ADMIN's list works in (platform: the platform administrators' and the business administrators it handed over to; business: the internal users' and the customers'). Ignored for
+  // every other caller, who always sees its own scope's invitations.
+  @RequestedScope()
+  scope?: RbacScope;
 }
 
 /**
@@ -70,6 +85,26 @@ export class InviteStaffDto extends OmitType(CreateUserDto, ['password', 'active
   @IsOptional()
   @IsIn(EMAIL_LOCALES)
   language?: 'en' | 'ar';
+}
+
+/**
+ * A new SYSTEM ADMINISTRATOR: the platform's own administrator, invited rather than given a password. The details of the person are the Create User form's, without a password, an active flag or
+ * a role choice — the API ALWAYS gives the account the protected SYSTEM_ADMIN role (provisioned with its system policy), and nothing else of the person's choosing except `additionalRoleIds`:
+ * further PLATFORM roles the signed-in administrator is allowed to hand out. SUPER_ADMIN and business roles cannot be named (the API refuses them), so no payload can mint a super administrator or
+ * give a platform account business access.
+ */
+export class InviteSystemAdministratorDto extends OmitType(InviteStaffDto, ['roleIds'] as const) {
+  @ApiPropertyOptional({
+    type: [Number],
+    description: 'Additional PLATFORM roles for the new account, on top of the SYSTEM_ADMIN role the API always assigns. Platform roles only — never SUPER_ADMIN, never a business role.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  additionalRoleIds?: number[];
 }
 
 export class ValidateInvitationDto {

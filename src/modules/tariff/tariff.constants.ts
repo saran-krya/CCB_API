@@ -34,28 +34,6 @@ export enum TariffAuditAction {
 
 export const DEFAULT_VAT_RATE_FALLBACK = 5;
 
-export const SORTABLE_TARIFF_FIELDS = new Set([
-  'name',
-  'businessCode',
-  'status',
-  'propertyType',
-  'rateType',
-  'applicability',
-  'effectiveFrom',
-  'createdAt',
-]);
-
-export const TARIFF_SORT_COLUMN_MAP: Record<string, string> = {
-  businessCode: 'master.businessCode',
-  name: 'version.name',
-  status: 'version.status',
-  propertyType: 'version.propertyType',
-  rateType: 'version.rateType',
-  applicability: 'version.applicability',
-  effectiveFrom: 'version.effectiveFrom',
-  createdAt: 'version.createdAt',
-};
-
 // ACTIVE is deliberately excluded — an approved tariff is read-only. The only actions available on
 // an active tariff are Deprecate and Create New Version; no in-place edits, ever.
 export const EDITABLE_TARIFF_STATUSES = new Set([

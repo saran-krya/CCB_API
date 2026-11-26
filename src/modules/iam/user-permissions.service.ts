@@ -1,11 +1,15 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { isAdministratorRoleName } from '../../common/security/administrator-roles';
+import { actorFrom, isSystemScopeActor, isSystemOnlyActor, isSuperAdminActor, withinActiveContext } from '../../common/security/actor';
+import { RBAC_SCOPE } from '../../common/constants/rbac-scope.constants';
+import { isAdministratorRoleName, isBusinessAdministratorRoleName, isSystemProtectedRoleName } from '../../common/security/administrator-roles';
+import { matchesSearchTerm } from '../../common/utils/search-text.util';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { User } from '../user/entities/user.entity';
 import { UserRole } from '../user-role/entities/user-role.entity';
 import { UserInlinePolicy } from './entities/user-inline-policy.entity';
+import { RbacScopeService } from './rbac-scope.service';
 import {
   UserPermissionKind,
   UserPermissionSortColumn,
@@ -34,12 +38,12 @@ export interface UserPermissionRow {
 const compareText = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base' });
 
 /**
- * "What grants this user access": the roles they hold and, for SUPER_ADMIN viewers only, the inline
+ * "What grants this user access": the roles they hold and, for BUSINESS_ADMIN viewers only, the inline
  * policies attached to them, in ONE searchable / filterable / sortable / paged list (the User Details >
  * Permissions table). A user holds a handful of each, so both sets are read in two small queries and
  * shaped here; the web client sends only the query and renders the returned page.
  *
- * Inline policies are SUPER_ADMIN-only everywhere else (UserInlinePolicyController), so this endpoint
+ * Inline policies are BUSINESS_ADMIN-only everywhere else (UserInlinePolicyController), so this endpoint
  * applies the identical boundary itself: for anyone else they are neither returned nor offered as a
  * type filter option.
  */
@@ -49,13 +53,28 @@ export class UserPermissionsService {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(UserRole) private readonly userRoles: Repository<UserRole>,
     @InjectRepository(UserInlinePolicy) private readonly inlinePolicies: Repository<UserInlinePolicy>,
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md). Optional so a unit test can build the service without it — absent, only SUPER_ADMIN is a platform role (by its name).
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) {}
 
   async list(userId: number, query: UserPermissionsQueryDto, actor: AuthenticatedUser) {
     if (!(await this.users.exist({ where: { id: userId } }))) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    // The two scopes never see each other's accounts: a platform-only administrator sees the permissions of platform administrators only (a business user's account does not exist for it), and
+    // everybody else never sees a platform administrator's (docs/PLATFORM_RBAC.md). The super administrator — the one cross-scope identity — sees either.
+    const held = await this.userRoles.find({ where: { userId }, relations: { role: true } });
+    const isPlatformAccount =
+      held.some((row) => isSystemProtectedRoleName(row.role?.roleName)) ||
+      (this.rbacScope ? await this.rbacScope.holdsSystemScopeRole(held.map((row) => row.roleId)) : false);
+    const viewer = actorFrom(actor);
+    if (isSystemOnlyActor(viewer) && !isPlatformAccount) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    if (!isSystemScopeActor(viewer) && isPlatformAccount) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    // The super administrator works in ONE area at a time: the permissions of an account of the other area are not shown to it.
+    if (!withinActiveContext(viewer, isPlatformAccount ? RBAC_SCOPE.SYSTEM : RBAC_SCOPE.BUSINESS)) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    // The owner's own account (it holds SUPER_ADMIN) exists for a super administrator alone — a SYSTEM_ADMIN is told it does not exist, exactly as UserService.findOne tells it.
+    if (!isSuperAdminActor(viewer) && held.some((row) => isAdministratorRoleName(row.role?.roleName))) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
 
-    // Inline policies are administrator-only everywhere (SUPER_ADMIN).
-    const canSeeInline = (actor.roleNames ?? [actor.roleName]).some(isAdministratorRoleName);
+    // Inline policies are the business administrator's everywhere (BUSINESS_ADMIN) — and the super administrator's; a PLATFORM account has none to show (UserInlinePolicyController refuses it).
+    const canSeeInline = !isPlatformAccount && (actor.roleNames ?? [actor.roleName]).some((name) => isBusinessAdministratorRoleName(name) || isAdministratorRoleName(name));
     const kinds: UserPermissionKind[] = canSeeInline ? ['role', 'inline'] : ['role'];
     // A type the caller can't see is simply an empty list, never an error that reveals it exists.
     const wanted = query.type ? kinds.filter((kind) => kind === query.type) : kinds;
@@ -65,11 +84,9 @@ export class UserPermissionsService {
       wanted.includes('inline') ? this.loadInlineRows(userId) : Promise.resolve([]),
     ]);
 
-    const needle = query['search.query']?.trim().toLowerCase();
-    const matching = [...roleRows, ...inlineRows].filter(
-      (row) =>
-        !needle ||
-        `${row.name} ${row.typeLabel} ${row.attachedVia} ${row.userCategoryLabel ?? ''}`.toLowerCase().includes(needle),
+    // the same matching as every list search: every word must be found, in any order, in the name, type, how it is attached or the user category
+    const matching = [...roleRows, ...inlineRows].filter((row) =>
+      matchesSearchTerm(query.search, row.name, row.typeLabel, row.attachedVia, row.userCategoryLabel),
     );
 
     const sorted = this.sort(matching, query.sortBy, query.sortOrder);

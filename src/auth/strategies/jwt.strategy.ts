@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Optional, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
@@ -11,6 +11,7 @@ import { SESSION_ERROR_MESSAGES } from '../session.constants';
 import { ENV_KEY } from '../../common/constants/env.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { PRINCIPAL_TYPE } from '../../common/constants/auth.constants';
+import { RbacScopeService } from '../../modules/iam/rbac-scope.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -19,6 +20,9 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     private readonly users: UserService,
     private readonly customers: CustomerService,
     private readonly sessions: SessionLivenessService,
+    // The RBAC scope registry (global module). Optional only so a unit test can build the strategy without it: absent, no principal is a platform principal by scope — SUPER_ADMIN is still
+    // recognised by its name everywhere that matters.
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -103,15 +107,27 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     const [primaryRole] = state.roles;
+    const roleIds = state.roles.map((r) => r.id);
     return {
       ...payload,
       roleId: primaryRole.id,
       roleName: primaryRole.roleName,
-      roleIds: state.roles.map((r) => r.id),
+      roleIds,
       roleNames: state.roles.map((r) => r.roleName),
       mustChangePassword: state.mustChangePassword,
       mfaEnabled: state.mfaEnabled,
+      // A user who holds a PLATFORM role is a platform administrator (re-read live with the roles — never from the token). One small lookup of a cached set; never fails the request.
+      platformScope: await this.holdsSystemScopeRole(roleIds),
     };
+  }
+
+  private async holdsSystemScopeRole(roleIds: number[]): Promise<boolean> {
+    if (!this.rbacScope) return false;
+    try {
+      return await this.rbacScope.holdsSystemScopeRole(roleIds);
+    } catch {
+      return false; // the registry is advisory here: a failed lookup must not sign anybody out (the resolver and the services each ask it again)
+    }
   }
 
   private async assertSessionIsLive(payload: AuthPrincipal): Promise<void> {

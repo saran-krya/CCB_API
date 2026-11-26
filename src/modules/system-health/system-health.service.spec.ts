@@ -1,6 +1,11 @@
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
+import { PERMISSION_KEY } from '../../common/decorators/permission.decorator';
+import { ROLES_KEY } from '../../common/decorators/roles.decorator';
+import { PermissionGuard } from '../../common/guards/permission.guard';
 import { RolesGuard } from '../../common/guards/roles.guard';
+import { isAdministrationActionCode } from '../iam/administration-permissions';
 import { SystemHealthController } from './system-health.controller';
 import { SystemHealthService } from './system-health.service';
 import { HEALTH_CHECK_TIMEOUT_MS } from './system-health.constants';
@@ -131,26 +136,41 @@ describe('SystemHealthService', () => {
   });
 });
 
+// The live health reading is a PLATFORM permission (PLATFORM_OPERATIONS_VIEW, docs/PLATFORM_RBAC.md): SUPER_ADMIN holds it through its system policy, an Infrastructure Admin / Platform Auditor role a
+// platform administrator creates holds it through a platform policy, and no business role can — a platform permission cannot be listed by a business policy.
 describe('SystemHealthController access', () => {
-  const guard = new RolesGuard(new Reflector());
+  const PLATFORM_OPERATIONS_ROLE = 51;
+  const reflector = new Reflector();
+  const rolesGuard = new RolesGuard(reflector);
+  const rolesHaveAnyAction = jest.fn((roleIds: number[], codes: string[]) => Promise.resolve(roleIds.includes(PLATFORM_OPERATIONS_ROLE) && codes.includes(ACTION_CODES.PLATFORM_OPERATIONS_VIEW)));
+  const permissionGuard = new PermissionGuard(reflector, { rolesHaveAnyAction } as never);
   const contextFor = (user: unknown) =>
     ({
       getHandler: () => SystemHealthController.prototype.getHealth,
       getClass: () => SystemHealthController,
       switchToHttp: () => ({ getRequest: () => ({ user }) }),
     }) as unknown as ExecutionContext;
+  const allowed = async (user: unknown): Promise<boolean> => rolesGuard.canActivate(contextFor(user)) && (await permissionGuard.canActivate(contextFor(user)));
+  const staff = (roleName: string, roleId: number) => ({ type: 'staff', sub: 1, roleName, roleNames: [roleName], roleId, roleIds: [roleId] });
 
-  it('admits a SUPER_ADMIN session', () => {
-    expect(guard.canActivate(contextFor({ type: 'staff', roleName: 'SUPER_ADMIN', roleNames: ['SUPER_ADMIN'] }))).toBe(true);
+  it('is gated by the PLATFORM_OPERATIONS_VIEW permission at the class level, with no @Roles rule', () => {
+    expect(reflector.get(PERMISSION_KEY, SystemHealthController)).toEqual([ACTION_CODES.PLATFORM_OPERATIONS_VIEW]);
+    expect(isAdministrationActionCode(ACTION_CODES.PLATFORM_OPERATIONS_VIEW)).toBe(true);
+    expect(reflector.get(ROLES_KEY, SystemHealthController)).toBeUndefined();
+    expect(reflector.get(ROLES_KEY, SystemHealthController.prototype.getHealth)).toBeUndefined();
   });
 
-  it('refuses every other staff role, whatever permissions it holds', () => {
-    expect(guard.canActivate(contextFor({ type: 'staff', roleName: 'OPERATIONS', roleNames: ['OPERATIONS'] }))).toBe(false);
-    expect(guard.canActivate(contextFor({ type: 'staff', roleName: 'ADMIN', roleNames: ['ADMIN', 'FINANCE'] }))).toBe(false);
+  it('admits a platform session whose role grants PLATFORM_OPERATIONS_VIEW (SUPER_ADMIN, or an Infrastructure Admin)', async () => {
+    expect(await allowed(staff('Infrastructure Admin', PLATFORM_OPERATIONS_ROLE))).toBe(true);
   });
 
-  it('refuses a customer session and an anonymous request', () => {
-    expect(guard.canActivate(contextFor({ type: 'customer', sub: 9 }))).toBe(false);
-    expect(guard.canActivate(contextFor(undefined))).toBe(false);
+  it('refuses every other staff role, whatever business permissions it holds', async () => {
+    expect(await allowed(staff('OPERATIONS', 61))).toBe(false);
+    expect(await allowed({ type: 'staff', sub: 1, roleName: 'ADMIN', roleNames: ['ADMIN', 'FINANCE'], roleId: 62, roleIds: [62, 63] })).toBe(false);
+  });
+
+  it('refuses a customer session and an anonymous request', async () => {
+    expect(await allowed({ type: 'customer', sub: 9 })).toBe(false);
+    expect(await allowed(undefined)).toBe(false);
   });
 });

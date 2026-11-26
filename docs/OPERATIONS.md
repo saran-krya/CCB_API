@@ -583,3 +583,15 @@ response header. To correlate one request end-to-end:
 The request id is not currently exposed through the Audit Logs UI/CSV export or the Background Jobs screen
 (only queryable directly against the database for now) — a natural small follow-up for whoever next touches
 those read paths.
+
+## 20. Meter reading ingestion (sources, webhook, MQTT worker)
+
+Meter readings can arrive from several kinds of source — the nightly SFTP job (the *legacy* source, unchanged), pulled REST APIs and SFTP servers, signed webhook pushes and MQTT streams — all registered and monitored in the SUPER_ADMIN console (**Integration Management → Meter reading sources**) and followed by the business team in **Meter Reading Operations**. The full description is in [METER_READING_INGESTION.md](METER_READING_INGESTION.md); what an operator must know:
+
+* **Migration** `1798900000000-CreateReadingSourceRegistry` is additive (five new tables, four nullable columns on `meter_readings`). Run it with the normal migration step of the deployment (`npm run migration:run:prod`); nothing is dropped or renamed.
+* **Raw payload storage**: every received batch is kept as a file under `READING_RAW_STORAGE_DIR` (default `<working directory>/storage/reading-raw`). Put it on durable storage and **include it in the backup** next to the database (section 17); the database holds only the metadata and the reference. Nothing is ever deleted unless a source has an explicit retention policy.
+* **Webhook**: `POST /api/v1/reading-ingest/<source code>` is public and authenticated by an HMAC signature; it needs the reverse proxy to pass the body unchanged up to 5 MB (`client_max_body_size 6m;` in nginx) and the `X-Signature` / `X-Event-Id` headers. Rate limit: `READING_INGEST_THROTTLE_LIMIT` (default 1200 per minute per IP).
+* **MQTT worker** (only needed when an MQTT source is used): a separate process — `npm run build`, then `npm run start:worker:mqtt` (it reads the same environment file; it never synchronises the schema or runs migrations). Run it under a process manager so it restarts; stop it with SIGTERM. The web API never opens an MQTT connection.
+* **Scheduler**: pull sources are started by a once-a-minute tick inside the API (`READING_SOURCES_SCHEDULER=false` switches it off on a node). Runs of one source never overlap, also across nodes (a per-source database lock).
+* **Health of a source** is on its page and in the sources list: *paused — credentials refused* needs an administrator to fix the credentials, test the connection and resume; *paused — circuit breaker* needs the cause fixed and a resume; *stale* means nothing has been delivered within the expected cadence.
+* **Network**: a source on a private (LAN) address works only after a SUPER_ADMIN approves that exact host in the source's network allow-list; link-local and cloud-metadata addresses can never be used.

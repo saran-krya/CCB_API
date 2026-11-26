@@ -1,8 +1,10 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsIn, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { SearchTerm } from '../../../common/dto/search-term.decorator';
 import { DEFAULT_PAGE, MIN_PAGE, SHORT_LIST_DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT } from '../../../common/constants/pagination.constants';
 import { SORT_ORDER_VALUES, SORT_ORDER, SortOrder } from '../../../common/constants/sort.constants';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
 
 export const USER_PERMISSION_KINDS = ['role', 'inline'] as const;
 export type UserPermissionKind = (typeof USER_PERMISSION_KINDS)[number];
@@ -26,23 +28,20 @@ export class UserPermissionsQueryDto {
   @IsOptional()
   limit = SHORT_LIST_DEFAULT_LIMIT;
 
-  @ApiPropertyOptional({ description: 'Matches the name, type, how it is attached, or (roles) the user category' })
-  @IsOptional()
-  @IsString()
-  ['search.query']?: string;
+  @SearchTerm('Matches the name, type, how it is attached, or (roles) the user category. Every word must match one of them.')
+  search?: string;
 
   @ApiPropertyOptional({ enum: USER_PERMISSION_KINDS, description: 'Only roles, or only inline policies' })
   @IsOptional()
   @IsIn(USER_PERMISSION_KINDS)
   type?: UserPermissionKind;
 
-  @ApiPropertyOptional({ enum: USER_PERMISSION_SORT_COLUMNS, default: 'name' })
-  @IsOptional()
-  @IsIn(USER_PERMISSION_SORT_COLUMNS)
+  @SortableBy(USER_PERMISSION_SORT_COLUMNS, { default: 'name' })
   sortBy: UserPermissionSortColumn = 'name';
 
   @ApiPropertyOptional({ enum: SORT_ORDER_VALUES, default: SORT_ORDER.ASC })
   @IsOptional()
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value))
   @IsIn(SORT_ORDER_VALUES)
   sortOrder: SortOrder = SORT_ORDER.ASC;
 }

@@ -10,10 +10,10 @@ import { UserInlinePolicyService } from './user-inline-policy.service';
 // HTTP-level tests for the inline-policy routes through the real Nest HTTP stack (URI versioning, the
 // global ValidationPipe with the exact options main.ts installs, ParseIntPipe, exception filter,
 // response envelope) — only the service is a stub. Route AUTHORIZATION is guard metadata: the whole
-// controller must be SUPER_ADMIN-only (same boundary as Policy Management), which is asserted here
-// against the real @Roles metadata.
+// controller must be BUSINESS_ADMIN-only (inline policies are the business administrator's — not delegable and not the platform
+// administrator's), which is asserted here against the real @Roles metadata.
 describe('UserInlinePolicyController over HTTP', () => {
-  const ACTOR = { sub: 9, email: 'root@ccb.local', roleId: 1, roleName: 'SUPER_ADMIN', type: 'staff' };
+  const ACTOR = { sub: 9, email: 'business-admin@ccb.local', roleId: 1, roleName: 'BUSINESS_ADMIN', type: 'staff' };
   const VALID_BODY = { name: 'Temp tariff access', statements: [{ resourceCode: 'TARIFF', actionCodes: ['TARIFF_VIEW'] }] };
 
   let app: INestApplication;
@@ -64,8 +64,8 @@ describe('UserInlinePolicyController over HTTP', () => {
     return { status: res.status, json: await res.json().catch(() => null) };
   };
 
-  it('is administrator-only: the controller carries @Roles(SUPER_ADMIN), the same boundary as Policy Management', () => {
-    expect(Reflect.getMetadata(ROLES_KEY, UserInlinePolicyController)).toEqual(['SUPER_ADMIN']);
+  it('is Business Administration only: the controller carries @Roles(BUSINESS_ADMIN, SUPER_ADMIN) — the business administrator, and the SUPER_ADMIN working in its Business Administration — and nothing else, so a SYSTEM_ADMIN (platform-only) is refused', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, UserInlinePolicyController)).toEqual(['BUSINESS_ADMIN', 'SUPER_ADMIN']);
   });
 
   it('POST creates for the user in the URL, handing the service the authenticated principal id as the actor', async () => {

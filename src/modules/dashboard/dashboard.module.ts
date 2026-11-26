@@ -2,10 +2,8 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { RefreshToken } from '../../auth/entities/refresh-token.entity';
 import { Community } from '../community/entities/community.entity';
-import { Policy } from '../iam/entities/policy.entity';
 import { PModule } from '../pmodules/entities/pmodule.entity';
 import { Property } from '../property/entities/property.entity';
-import { Role } from '../role/entities/role.entity';
 import { SystemHealthModule } from '../system-health/system-health.module';
 import { Unit } from '../unit/entities/unit.entity';
 import { User } from '../user/entities/user.entity';
@@ -14,11 +12,13 @@ import { DashboardController } from './dashboard.controller';
 import { DashboardService } from './dashboard.service';
 import { PlatformDashboardService } from './platform-dashboard.service';
 
-// The second group of entities feeds PlatformDashboardService (SUPER_ADMIN only) with read-only counts. AuditLogQueryService comes from
-// the @Global AuditModule; SystemHealthModule exports the health probes the dashboard summarises.
+// The first group of entities feeds DashboardService (the business figures); the second feeds PlatformDashboardService (SUPER_ADMIN only) with read-only
+// counts of the PLATFORM: the platform administrators (User, UserRole), the live staff sessions (RefreshToken) and the module catalog (PModule). The business's
+// roles and policies are not counted for the platform administrator, so Role and Policy are not registered here. AuditLogQueryService comes from the @Global
+// AuditModule; SystemHealthModule exports the health probes the dashboard summarises.
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Community, Property, Unit, User, UserRole, RefreshToken, Role, Policy, PModule]),
+    TypeOrmModule.forFeature([Community, Property, Unit, User, UserRole, RefreshToken, PModule]),
     SystemHealthModule,
   ],
   controllers: [DashboardController],

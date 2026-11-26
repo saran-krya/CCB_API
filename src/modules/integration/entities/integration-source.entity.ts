@@ -1,6 +1,6 @@
 import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 
-/** Who/what creates and maintains Community/Development/Phase/Property/Unit records. INTERNAL_MANUAL is
+/** Who/what creates and maintains Community/Property/Unit records. INTERNAL_MANUAL is
  *  seeded once (see IntegrationSourceService.onModuleInit) and is the implicit source of every record that
  *  has no row in `entity_source_mappings` — i.e. every record in this database today. The others are placeholders
  *  for a future integration; none has a live sync wired up yet (Phase 1 is foundation only). */

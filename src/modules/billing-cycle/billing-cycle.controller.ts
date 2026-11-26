@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -16,9 +17,7 @@ import {
 } from '@nestjs/swagger';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
-import { ROLES } from '../../common/constants/global';
 import { BillingCycleService } from './billing-cycle.service';
 import { BillingCycleSchedulerService } from './billing-cycle-scheduler.service';
 import {
@@ -32,6 +31,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('Billing Cycles')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'billing-cycles', version: '1' })
 export class BillingCycleController {
   constructor(
@@ -149,8 +149,8 @@ export class BillingCycleController {
   }
 
   @Post('run-scheduler')
-  @Roles(ROLES.SUPER_ADMIN)
-  @ApiOperation({ summary: 'Manually run the auto-activate and auto-deprecate jobs now (Super Admin only, for ops/testing)' })
+  @Permission(ACTION_CODES.BILLING_CYCLE_DEPRECATE)
+  @ApiOperation({ summary: 'Manually run the auto-activate and auto-deprecate jobs now (requires BILLING_CYCLE_DEPRECATE — a business operation, never the platform administrator\'s; for ops/testing)' })
   async runScheduler() {
     const [activated, deprecated] = await Promise.all([
       this.scheduler.autoActivatePendingVersions(),

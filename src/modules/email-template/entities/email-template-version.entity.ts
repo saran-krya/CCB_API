@@ -4,7 +4,7 @@ import { EmailTemplate } from './email-template.entity';
 /**
  * One snapshot of an {@link EmailTemplate}'s content as it stood immediately BEFORE an overwrite — the version
  * history behind Phase 5's "Add email template version history and management". Written by
- * `EmailTemplateService.update()`/`resetToDefault()`/`restoreVersion()`, always inside the SAME transaction as
+ * `EmailTemplateService.update()`/`setActive()`/`resetToDefault()`/`restoreVersion()`, always inside the SAME transaction as
  * the overwrite it precedes (never on its own, separate connection — a failed overwrite must never leave an
  * orphaned snapshot, and a successful one must never lose its snapshot). `versionNumber` is sequential per
  * template, starting at 1, assigned while the template row is held under `FOR UPDATE` (see the service), so two

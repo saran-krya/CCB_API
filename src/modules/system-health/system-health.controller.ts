@@ -1,19 +1,20 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Controller, Get } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { ROLES } from '../../common/constants/global';
-import { Roles } from '../../common/decorators/roles.decorator';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
+import { Permission } from '../../common/decorators/permission.decorator';
 import { SystemHealthResponse } from './dto/system-health-response.dto';
 import { SystemHealthService } from './system-health.service';
 
 /**
- * Live health of the API, the database and Redis (SUPER_ADMIN only — the same gate as `GET /settings/system/info`, which is also
- * `@Roles(SUPER_ADMIN)` rather than a delegable permission code: infrastructure state is the platform administrator's alone).
- * Customer sessions are refused by default (no @CustomerAccessible). Never returns connection strings, credentials or
+ * Live health of the API, the database and Redis — a PLATFORM permission (PLATFORM_OPERATIONS_VIEW, docs/PLATFORM_RBAC.md; the same gate as `GET /settings/system/info`): infrastructure state is the
+ * platform's alone, held by a platform role only. Customer sessions are refused by default (no @CustomerAccessible). Never returns connection strings, credentials or
  * environment variables.
  */
 @ApiBearerAuth()
 @ApiTags('System Health')
-@Roles(ROLES.SUPER_ADMIN)
+@Permission(ACTION_CODES.PLATFORM_OPERATIONS_VIEW)
+@RouteScope(ROUTE_SCOPE.SYSTEM)
 @Controller({ path: 'system-health', version: '1' })
 export class SystemHealthController {
   constructor(private readonly health: SystemHealthService) {}

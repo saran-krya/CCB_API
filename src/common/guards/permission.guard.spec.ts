@@ -6,6 +6,7 @@ import { Roles } from '../decorators/roles.decorator';
 import { Public } from '../decorators/public.decorator';
 import { Authenticated } from '../decorators/authenticated.decorator';
 import { CustomerAccessible } from '../decorators/customer-accessible.decorator';
+import { BusinessOnly } from '../decorators/business-only.decorator';
 import { RolePermissionsService } from '../../modules/role-permissions/role-permissions.service';
 
 // Isolated tests for PermissionGuard: STAFF authorization is DENY-BY-DEFAULT (a route needs an explicit rule),
@@ -24,6 +25,11 @@ class ProbeController {
 
   @Authenticated()
   selfService() {}
+
+  /** Open to every signed-in staff session, but it returns BUSINESS data — the platform administrator is refused. */
+  @BusinessOnly()
+  @Authenticated()
+  businessData() {}
 
   @Roles('SUPER_ADMIN')
   rootOnly() {}
@@ -122,6 +128,60 @@ describe('PermissionGuard — deny-by-default, live multi-role authorization', (
       expect(await guard.canActivate(contextFor('inherited', staff(), OpenClassController))).toBe(true);
       grantsByRole({});
       expect(await guard.canActivate(contextFor('stricter', staff(), OpenClassController))).toBe(false);
+    });
+  });
+
+  describe('@BusinessOnly — an @Authenticated route that returns business data is closed to the PLATFORM-ONLY administrator (SYSTEM_ADMIN, any other platform role); the SUPER_ADMIN — the cross-scope owner — passes', () => {
+    it('a SYSTEM_ADMIN session is refused — it has no access to business data, by role or by permission — and no role lookup is made', async () => {
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'SYSTEM_ADMIN', roleNames: ['SYSTEM_ADMIN'] })))).toBe(false);
+      expect(rolesHaveAnyAction).not.toHaveBeenCalled();
+    });
+
+    it('SYSTEM_ADMIN held as a SECONDARY role is refused too — the live role SET decides, not the primary', async () => {
+      const user = staff({ roleName: 'ROLE_A', roleNames: ['ROLE_A', 'SYSTEM_ADMIN'], roleIds: [ROLE_A, ROLE_B] });
+
+      expect(await guard.canActivate(contextFor('businessData', user))).toBe(false);
+    });
+
+    it('any other PLATFORM role is refused as well — the principal\'s platform scope (a holder of ANY platform role) decides, not a role name', async () => {
+      const auditor = staff({ roleName: 'Platform Auditor', roleNames: ['Platform Auditor'], platformScope: true } as never);
+
+      expect(await guard.canActivate(contextFor('businessData', auditor))).toBe(false);
+    });
+
+    it('the SUPER_ADMIN passes — it is the one cross-scope identity (System Administration and Business Administration), granted by its exact protected role name — whether held first or as a secondary role', async () => {
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'SUPER_ADMIN', roleNames: ['SUPER_ADMIN'], platformScope: true } as never)))).toBe(true);
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'ROLE_A', roleNames: ['ROLE_A', 'SUPER_ADMIN'], roleIds: [ROLE_A, ROLE_B] })))).toBe(true);
+      expect(rolesHaveAnyAction).not.toHaveBeenCalled();
+    });
+
+    it('every other staff session passes exactly as @Authenticated admits it: the business administrator, a custom role, even a role-less session', async () => {
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'BUSINESS_ADMIN', roleNames: ['BUSINESS_ADMIN'] })))).toBe(true);
+      expect(await guard.canActivate(contextFor('businessData', staff()))).toBe(true);
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleIds: [], roleNames: [] })))).toBe(true);
+      expect(rolesHaveAnyAction).not.toHaveBeenCalled();
+    });
+
+    it('a role merely CALLED like the platform role is not it: names match exactly (no case folding, no substring)', async () => {
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'system_admin', roleNames: ['system_admin'] })))).toBe(true);
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'SYSTEM_ADMIN_LEAD', roleNames: ['SYSTEM_ADMIN_LEAD'] })))).toBe(true);
+    });
+
+    it('stale JWT claims never decide: a stale SYSTEM_ADMIN claim (live roles [ROLE_A]) passes; a SYSTEM_ADMIN role gained since the token (live [ROLE_A, SYSTEM_ADMIN]) is refused at once', async () => {
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'SYSTEM_ADMIN', roleNames: ['ROLE_A'] })))).toBe(true);
+      expect(await guard.canActivate(contextFor('businessData', staff({ roleName: 'ROLE_A', roleNames: ['ROLE_A', 'SYSTEM_ADMIN'] })))).toBe(false);
+    });
+
+    it('falls back to [roleName] only for a principal built without roleNames at all', async () => {
+      const { roleNames: _roleNames, roleIds: _roleIds, ...withoutLiveSet } = staff();
+
+      expect(await guard.canActivate(contextFor('businessData', { ...withoutLiveSet, roleName: 'SYSTEM_ADMIN' }))).toBe(false);
+      expect(await guard.canActivate(contextFor('businessData', { ...withoutLiveSet, roleName: 'SUPER_ADMIN' }))).toBe(true);
+      expect(await guard.canActivate(contextFor('businessData', { ...withoutLiveSet, roleName: 'FINANCE' }))).toBe(true);
+    });
+
+    it('a plain @Authenticated route (no @BusinessOnly) stays open to SUPER_ADMIN: the caller\'s own account data, reference data and navigation are not business data', async () => {
+      expect(await guard.canActivate(contextFor('selfService', staff({ roleName: 'SUPER_ADMIN', roleNames: ['SUPER_ADMIN'] })))).toBe(true);
     });
   });
 

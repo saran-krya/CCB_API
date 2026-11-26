@@ -4,6 +4,7 @@ import { ForbiddenException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { MeterService } from './meter.service';
 import { MeterController } from './meter.controller';
+import { MeterAssignmentService } from './meter-assignment.service';
 import { MasterMeter } from './entities/master-meter.entity';
 import { SubMeter } from './entities/sub-meter.entity';
 import { Community } from '../community/entities/community.entity';
@@ -36,6 +37,8 @@ describe('MeterService.updateSubMeter field-level scope', () => {
   let unitsRepo: { findOne: jest.Mock };
   let rolesHaveAction: jest.Mock;
   let auditService: { record: jest.Mock };
+  let manager: { save: jest.Mock };
+  let meterAssignments: { remap: jest.Mock; currentBySubMeterIds: jest.Mock };
 
   const EXISTING_METER = {
     id: 55,
@@ -58,6 +61,9 @@ describe('MeterService.updateSubMeter field-level scope', () => {
     unitsRepo = { findOne: jest.fn().mockResolvedValue({ id: 42 }) };
     rolesHaveAction = jest.fn();
     auditService = { record: jest.fn().mockResolvedValue(undefined) };
+    // the unit change + the save now run in one transaction; the manager hands the save to the same repo mock the assertions read
+    manager = { save: jest.fn((_type, entity) => subMetersRepo.save(entity)) };
+    meterAssignments = { remap: jest.fn().mockResolvedValue(undefined), currentBySubMeterIds: jest.fn().mockResolvedValue(new Map()) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [
@@ -72,8 +78,9 @@ describe('MeterService.updateSubMeter field-level scope', () => {
         { provide: AttributeService, useValue: {} },
         { provide: AuditService, useValue: auditService },
         { provide: CustomerService, useValue: {} },
-        { provide: DataSource, useValue: {} },
+        { provide: DataSource, useValue: { transaction: jest.fn((work: (m: unknown) => unknown) => work(manager)) } },
         { provide: RolePermissionsService, useValue: { rolesHaveAction } },
+        { provide: MeterAssignmentService, useValue: meterAssignments },
       ],
     }).compile();
 

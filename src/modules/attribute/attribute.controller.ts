@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Patch, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
@@ -8,6 +9,7 @@ import { AttributeQueryDto, UpdateAttributeDto } from './dto/attribute.dto';
 
 @ApiBearerAuth()
 @ApiTags('Attributes')
+@RouteScope(ROUTE_SCOPE.SHARED)
 @Controller({ path: 'attributes', version: '1' })
 export class AttributeController {
   constructor(private readonly attributes: AttributeService) {}

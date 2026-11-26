@@ -8,6 +8,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../../common/utils/business-code.util';
 import { assertNotSelfReview, nextMajorVersion } from '../../common/utils/versioning.util';
 import { Community } from '../community/entities/community.entity';
@@ -16,6 +18,8 @@ import { LovService } from '../lov/lov.service';
 import { WorkflowType } from '../workflow/dto/workflow.dto';
 import { WorkflowOrchestrationService } from '../workflow/workflow-orchestration.service';
 import {
+  BILLING_CYCLE_SEARCH_COLUMNS,
+  BILLING_CYCLE_SORT_COLUMNS,
   BillingCycleQueryDto,
   CreateBillingCycleDto,
   DeprecateBillingCycleDto,
@@ -334,10 +338,7 @@ export class BillingCycleService {
   }
 
   async findAll(query: BillingCycleQueryDto) {
-    const { communityId, propertyId, property, frequency, status, readingStartDay, readingEndDay, sortBy, sortOrder, search } = query;
-
-    const SORTABLE = new Set(['createdAt', 'updatedAt', 'status', 'frequency', 'readingStartDay', 'readingEndDay']);
-    const orderCol = SORTABLE.has(sortBy ?? '') ? sortBy! : 'createdAt';
+    const { communityId, propertyId, property, frequency, status, readingStartDay, readingEndDay, search } = query;
 
     const qb = this.versions
       .createQueryBuilder('bc')
@@ -346,22 +347,18 @@ export class BillingCycleService {
       .leftJoinAndSelect('master.property', 'property')
       .leftJoinAndSelect('bc.submittedBy', 'submittedBy')
       .leftJoinAndSelect('bc.approvedBy', 'approvedBy')
-      .leftJoinAndSelect('bc.parentVersion', 'parentVersion')
-      .orderBy(`bc.${orderCol}`, sortOrder ?? SORT_ORDER.DESC);
+      .leftJoinAndSelect('bc.parentVersion', 'parentVersion');
+    // ORDER BY only ever from the allowlist; every search word is a bound, wildcard-escaped LIKE (common/utils/sort.util.ts, search-text.util.ts).
+    applySort(qb, BILLING_CYCLE_SORT_COLUMNS, query, { key: 'createdAt' }, 'bc.id');
 
     if (communityId) qb.andWhere('master.community_id = :communityId', { communityId });
     if (propertyId) qb.andWhere('master.property_id = :propertyId', { propertyId });
-    if (property) qb.andWhere('property.property_name LIKE :propertyName', { propertyName: `%${property}%` });
+    applySearch(qb, ['property.property_name'], property, 'propName');
     if (frequency) qb.andWhere('bc.frequency = :frequency', { frequency });
     if (status) qb.andWhere('bc.status = :status', { status });
     if (readingStartDay) qb.andWhere('bc.reading_start_day = :readingStartDay', { readingStartDay });
     if (readingEndDay) qb.andWhere('bc.reading_end_day = :readingEndDay', { readingEndDay });
-    if (search) {
-      qb.andWhere(
-        '(community.name LIKE :s OR property.property_name LIKE :s OR property.property_code LIKE :s OR master.businessCode LIKE :s)',
-        { s: `%${search}%` },
-      );
-    }
+    applySearch(qb, BILLING_CYCLE_SEARCH_COLUMNS, search);
 
     const result = await paginate(qb, query);
     return {

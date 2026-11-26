@@ -5,6 +5,7 @@ import { IngestionService } from './ingestion.service';
 import { SftpService } from './sftp.service';
 import { ValidationService } from './validation.service';
 import { MeterHierarchyResolverService } from './meter-hierarchy-resolver.service';
+import { ReadingCheckContextService } from './reading-check-context.service';
 import { SftpIngestionLog } from './entities/sftp-ingestion-log.entity';
 import { TriggerSource } from './entities/trigger-source.enum';
 
@@ -37,6 +38,7 @@ describe('IngestionService — "_TEST" filename guard', () => {
         { provide: MeterHierarchyResolverService, useValue: hierarchyResolver },
         { provide: DataSource, useValue: dataSource },
         { provide: getRepositoryToken(SftpIngestionLog), useValue: ingestionLogsRepo },
+        { provide: ReadingCheckContextService, useValue: { loadSettings: jest.fn(), loadHistories: jest.fn() } },
       ],
     }).compile();
 

@@ -4,10 +4,11 @@ import { IsInt, IsOptional, IsString, Max, Min, MinLength } from 'class-validato
 import { MAX_SEARCH_TERM_LENGTH } from '../../../common/utils/search-text.util';
 
 export class GlobalSearchQueryDto {
-  @ApiPropertyOptional({ description: 'Search text, matched against each module\'s own identifying fields.' })
+  @ApiPropertyOptional({ description: 'Search text, matched against each module\'s own identifying fields. Every word must match; a text over 100 characters returns no results.' })
   @IsString()
   @MinLength(1)
-  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  // trimmed and single-spaced like every search box's text (cleanSearchInput); a blank one stays '' so MinLength rejects it
+  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value))
   q!: string;
 
   @ApiPropertyOptional({ description: 'Maximum results PER module/entity type, not a total cap.', default: 10 })

@@ -2,6 +2,10 @@ import { Column, Entity, JoinColumn, ManyToOne, Unique } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
 import { Provider } from './provider.entity';
 
+// RETIRED 2026-11-16 — Provider Management was removed from CCB. This entity (table `provider_roles`) is kept only as the
+// historical record; nothing reads or writes it. The comments below describe the retired workflow and name services that no
+// longer exist. See provider-archive.module.ts and docs/PROVIDER_MANAGEMENT_RETIREMENT.md.
+
 /**
  * The two business roles a Provider can hold for this deployment.
  *

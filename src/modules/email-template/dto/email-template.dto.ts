@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsIn, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { Trim } from '../../../common/validators/person-fields.validator';
 import { FOOTER_TEXT_MAX_LENGTH, LOGO_URL_MAX_LENGTH } from '../email-branding';
+import { EMAIL_EVENT_CODE_PATTERN } from '../email-events';
 import {
   COMPANY_NAME_MAX_LENGTH,
   EMAIL_LOCALES,
@@ -9,6 +10,9 @@ import {
   EMAIL_TEMPLATE_MESSAGE,
   TEMPLATE_KEY_PATTERN,
 } from '../email-template.constants';
+import { SearchTerm } from '../../../common/dto/search-term.decorator';
+import { RequestedScope } from '../../../common/dto/requested-scope.decorator';
+import type { RbacScope } from '../../../common/constants/rbac-scope.constants';
 
 export class EmailTemplateQueryDto {
   @ApiPropertyOptional({ enum: EMAIL_LOCALES })
@@ -26,10 +30,12 @@ export class EmailTemplateQueryDto {
   @IsIn(['true', 'false'])
   active?: 'true' | 'false';
 
-  @ApiPropertyOptional({ description: 'Matches the template name, key or subject' })
-  @IsOptional()
-  @IsString()
+  @SearchTerm('Matches the template name, key or subject. Every word must match one of them.')
   search?: string;
+
+  // The administration area a SUPER_ADMIN's request works in; ignored for everybody else (their own area decides). Declared because the global ValidationPipe refuses an undeclared query parameter.
+  @RequestedScope()
+  scope?: RbacScope;
 }
 
 /** The content of a message, shared by preview and test-send (the editor sends what is on screen, saved or not). */
@@ -56,6 +62,19 @@ export class EmailContentDto {
   @IsString()
   @MaxLength(EMAIL_TEMPLATE_LIMITS.BODY_MAX)
   bodyText?: string | null;
+}
+
+/** The content of a message for a preview or a test e-mail, optionally written for one e-mail event. */
+export class EmailPreviewDto extends EmailContentDto {
+  @ApiPropertyOptional({
+    description:
+      'The e-mail event the message is written for. The preview and the test e-mail then use that event\'s sample values, and a placeholder the event does not supply is refused.',
+    example: 'PASSWORD_RECOVERY_REQUESTED',
+  })
+  @IsOptional()
+  @IsString()
+  @Matches(EMAIL_EVENT_CODE_PATTERN)
+  eventCode?: string;
 }
 
 export class CreateEmailTemplateDto extends EmailContentDto {

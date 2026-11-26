@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -14,8 +15,8 @@ import {
   ApiBearerAuth,
   ApiTags,
 } from '@nestjs/swagger';
-import { ROLES } from '@app/common/constants/global';
-import { Roles } from '../../common/decorators/roles.decorator';
+import { Permission } from '../../common/decorators/permission.decorator';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
@@ -28,7 +29,9 @@ import {
 
 @ApiBearerAuth()
 @ApiTags('Actions')
-@Roles(ROLES.SUPER_ADMIN)
+// The permission catalogue's action rows: the PLATFORM's (docs/PLATFORM_RBAC.md) — reading needs PLATFORM_CONFIG_VIEW, every write PLATFORM_CONFIG_MANAGE; only a platform role can hold either.
+@Permission(ACTION_CODES.PLATFORM_CONFIG_MANAGE)
+@RouteScope(ROUTE_SCOPE.SYSTEM)
 @Controller({
   path: 'actions',
   version: '1',
@@ -47,12 +50,14 @@ export class ActionsController {
   }
 
   @Get()
+  @Permission(ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE)
   findAll(
   ) {
     return this.actionsService.findAll();
   }
 
   @Get(':id')
+  @Permission(ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE)
   findOne(
     @Param('id', ParseIntPipe) id: number,
   ) {

@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   BadRequestException,
   Body,
@@ -18,6 +19,7 @@ const MAX_UPLOAD_BYTES = 15 * BYTES_PER_MB;
 
 @ApiBearerAuth()
 @ApiTags('OCR')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'ocr', version: '1' })
 export class OcrController {
   constructor(private readonly ocr: OcrService) {}

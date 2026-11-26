@@ -4,8 +4,6 @@ import { createHash } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { CronTime } from 'cron';
 import { CommunityService } from '../../community/community.service';
-import { DevelopmentService } from '../../development/development.service';
-import { PhaseService } from '../../phase/phase.service';
 import { PropertyService } from '../../property/property.service';
 import { UnitService } from '../../unit/unit.service';
 import { Actor, SYSTEM_ACTOR } from '../../../common/security/actor';
@@ -42,7 +40,7 @@ interface HierarchyService {
 interface RunSyncOptions {
   syncType: SyncType;
   /** Defaults to the source's own `supportedEntities`. Always processed in hierarchy order (Community before
-   *  Development before Phase before Property before Unit) regardless of the order given here — a child
+   *  Property before Unit) regardless of the order given here — a child
    *  can never be processed before the parent it might reference. */
   entityTypes?: MappedEntityType[];
   triggerType: SyncTriggerType;
@@ -60,14 +58,11 @@ const PAGE_FETCH_RETRY_DELAYS_MS = [500, 1500, 4500];
 export const STALE_LOCK_MS = 60 * 60 * 1000;
 const HIERARCHY_ORDER: MappedEntityType[] = [
   MappedEntityType.COMMUNITY,
-  MappedEntityType.DEVELOPMENT,
-  MappedEntityType.PHASE,
   MappedEntityType.PROPERTY,
   MappedEntityType.UNIT,
 ];
 const PARENT_FIELD_NAME: Partial<Record<MappedEntityType, string>> = {
-  [MappedEntityType.DEVELOPMENT]: 'communityId',
-  [MappedEntityType.PHASE]: 'developmentId',
+  [MappedEntityType.PROPERTY]: 'communityId',
   [MappedEntityType.UNIT]: 'propertyId',
 };
 
@@ -131,8 +126,6 @@ export class SyncOrchestratorService {
     private readonly genericRestAdapter: GenericRestAdapter,
     private readonly mockAdapter: MockAdapter,
     private readonly communityService: CommunityService,
-    private readonly developmentService: DevelopmentService,
-    private readonly phaseService: PhaseService,
     private readonly propertyService: PropertyService,
     private readonly unitService: UnitService,
   ) {}
@@ -143,8 +136,6 @@ export class SyncOrchestratorService {
     // before they ever reach here, so this uniform dynamic-dispatch cast is safe despite the loose typing.
     const map: Record<MappedEntityType, unknown> = {
       [MappedEntityType.COMMUNITY]: this.communityService,
-      [MappedEntityType.DEVELOPMENT]: this.developmentService,
-      [MappedEntityType.PHASE]: this.phaseService,
       [MappedEntityType.PROPERTY]: this.propertyService,
       [MappedEntityType.UNIT]: this.unitService,
     };
@@ -558,9 +549,7 @@ export class SyncOrchestratorService {
 
   /** Resolves `parentExternalId` to the real CCB foreign-key field(s) this entity type's `create()` needs,
    *  via the SAME `EntitySourceMapping` table — "validate parent references before creating... records".
-   *  Property is the one hierarchy level with two legitimate parent shapes in CCB's own data model (always
-   *  a Community, OPTIONALLY also a Phase — see `property.service.ts`'s own `'phaseId' in dto'` handling),
-   *  so a Property record's parent may resolve against either a synced Phase or a synced Community directly. */
+   *  A Property's parent is its Community, a Unit's parent its Property. */
   private async resolveParentFields(
     source: IntegrationSource,
     entityType: MappedEntityType,
@@ -572,21 +561,6 @@ export class SyncOrchestratorService {
       // The record itself never declared a parent at all -- a genuine data problem, not sequencing; no
       // amount of re-syncing fixes this without the external record changing.
       throw new MissingRequiredFieldError(`${entityType} record is missing its required parent reference.`);
-    }
-
-    if (entityType === MappedEntityType.PROPERTY) {
-      const phaseMapping = await this.mappings.findOne({
-        where: { source: { id: source.id }, externalId: parentExternalId, entityType: MappedEntityType.PHASE },
-      });
-      if (phaseMapping) {
-        const phase = await this.phaseService.findOneEntity(phaseMapping.entityId) as unknown as { id: number; development: { community: { id: number } } };
-        return { communityId: phase.development.community.id, phaseId: phase.id };
-      }
-      const communityMapping = await this.mappings.findOne({
-        where: { source: { id: source.id }, externalId: parentExternalId, entityType: MappedEntityType.COMMUNITY },
-      });
-      if (communityMapping) return { communityId: communityMapping.entityId };
-      throw new UnresolvedParentError(`Parent community/phase (external id "${parentExternalId}") has not been synced yet.`);
     }
 
     const mapping = await this.mappings.findOne({

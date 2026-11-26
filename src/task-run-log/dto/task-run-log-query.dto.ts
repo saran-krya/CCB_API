@@ -2,6 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { BasePaginationDto } from '../../common/dto/base-pagination.dto';
 import { TaskRunKind, TaskRunStatus } from '../entities/task-run.enums';
+import { SortableBy } from '../../common/dto/sortable-by.decorator';
 
 export const TASK_RUN_LOG_SORT_COLUMNS = ['startedAt', 'taskName', 'status', 'durationMs'] as const;
 export type TaskRunLogSortColumn = (typeof TASK_RUN_LOG_SORT_COLUMNS)[number];
@@ -11,9 +12,7 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 /** Filters of GET /task-run-logs. Every filter is optional and they combine with AND; `search` (inherited
  *  from BasePaginationDto) matches a partial, case-insensitive `taskName`. */
 export class TaskRunLogQueryDto extends BasePaginationDto {
-  @ApiPropertyOptional({ enum: TASK_RUN_LOG_SORT_COLUMNS, default: 'startedAt' })
-  @IsOptional()
-  @IsIn(TASK_RUN_LOG_SORT_COLUMNS)
+  @SortableBy(TASK_RUN_LOG_SORT_COLUMNS, { default: 'startedAt' })
   sortBy?: TaskRunLogSortColumn;
 
   @ApiPropertyOptional({ enum: TaskRunKind, description: 'Scheduled job run vs outbound email attempt' })

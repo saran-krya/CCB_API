@@ -2,10 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { SftpIngestionLog } from './entities/sftp-ingestion-log.entity';
 import { MeterReading } from './entities/meter-reading.entity';
 import { SftpIngestionStatus } from './entities/sftp-ingestion-status.enum';
-import { SftpFileQueryDto } from './dto/sftp-file-query.dto';
+import { SFTP_FILE_SEARCH_COLUMNS, SFTP_FILE_SORT_COLUMNS, SftpFileQueryDto } from './dto/sftp-file-query.dto';
 import { Community } from '../community/entities/community.entity';
 import { MasterMeter } from '../meter/entities/master-meter.entity';
 import { SubMeter } from '../meter/entities/sub-meter.entity';
@@ -15,20 +17,6 @@ import {
   toSftpFileListResponseDto,
 } from './dto/sftp-file-list-response.dto';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
-
-
-const SORTABLE_COLUMNS: Record<string, string> = {
-  createdAt: 'log.createdAt',
-  fileName: 'log.fileName',
-  fileStatus: 'log.fileStatus',
-  fileSizeBytes: 'log.fileSizeBytes',
-  processingCompletedAt: 'log.processingCompletedAt',
-  receivedMeterCount: 'log.receivedMeterCount',
-  validReadingCount: 'log.validReadingCount',
-  anomalyCount: 'log.anomalyCount',
-  community: 'community.name',
-  property: 'property.name',
-};
 
 
 @Injectable()
@@ -42,19 +30,18 @@ export class SftpFileListService {
   ) {}
 
   async findAll(query: SftpFileQueryDto): Promise<SftpFileListResponseDto> {
-    const { status, communityId, property, sftpDate, readingDate, search, sortBy, sortOrder } = query;
-
-    const orderCol = SORTABLE_COLUMNS[sortBy ?? ''] ?? SORTABLE_COLUMNS.createdAt;
+    const { status, communityId, property, sftpDate, readingDate, search } = query;
 
     const qb = this.ingestionLogs
       .createQueryBuilder('log')
       .leftJoinAndSelect('log.property', 'property')
-      .leftJoinAndSelect('log.community', 'community')
-      .orderBy(orderCol, sortOrder ?? SORT_ORDER.DESC);
+      .leftJoinAndSelect('log.community', 'community');
+    // ORDER BY only ever from the allowlist; every search word is a bound, wildcard-escaped LIKE (common/utils/sort.util.ts, search-text.util.ts).
+    applySort(qb, SFTP_FILE_SORT_COLUMNS, query, { key: 'createdAt' });
 
     if (status) qb.andWhere('log.file_status = :status', { status });
     if (communityId) qb.andWhere('community.id = :communityId', { communityId });
-    if (property) qb.andWhere('property.property_name LIKE :property', { property: `%${property}%` });
+    applySearch(qb, ['property.property_name'], property, 'propName');
     // Two independent, single-column filters — never OR'd together. See SftpFileQueryDto's own doc
     // comments on each field for exactly why: sftpDate (file upload/processing date) and
     // readingDate (the meter-reading date parsed from the filename) answer two genuinely different
@@ -65,9 +52,7 @@ export class SftpFileListService {
     if (readingDate) {
       qb.andWhere('log.reading_date = :readingDate', { readingDate });
     }
-    if (search) {
-      qb.andWhere('(log.file_name LIKE :search OR log.dtu LIKE :search)', { search: `%${search}%` });
-    }
+    applySearch(qb, SFTP_FILE_SEARCH_COLUMNS, search);
 
     const result = await paginate(qb, query);
     const resolved = await this.resolveFileLocations(result.items);

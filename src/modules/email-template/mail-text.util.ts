@@ -34,3 +34,18 @@ export function formatExpiryTime(expiresAt: Date, hours: number, locale: string)
 export function emailLocaleOf(preference: string | null | undefined): 'en' | 'ar' {
   return typeof preference === 'string' && preference.trim().toLowerCase().startsWith('ar') ? 'ar' : 'en';
 }
+
+const DURATION_UNIT_EN: Readonly<Record<string, string>> = { s: 'second', m: 'minute', h: 'hour', d: 'day' };
+const DURATION_UNIT_AR: Readonly<Record<string, string>> = { s: 'ثانية', m: 'دقيقة', h: 'ساعة', d: 'يوم' };
+
+/**
+ * "in 48 hours" / "خلال 48 ساعة" for a duration written like the ACTIVATION_TOKEN_EXPIRY setting (`48h`, `2d`, `30m`). The English words are exactly
+ * what the customer activation e-mail has always said. A value that is not of that shape is passed through as "in <value>".
+ */
+export function describeDuration(duration: string, locale: string): string {
+  const match = duration.match(/^(\d+)([smhd])$/);
+  if (!match) return locale === 'ar' ? `خلال ${duration}` : `in ${duration}`;
+  const value = Number(match[1]);
+  if (locale === 'ar') return `خلال ${value} ${DURATION_UNIT_AR[match[2]]}`;
+  return `in ${value} ${DURATION_UNIT_EN[match[2]]}${value === 1 ? '' : 's'}`;
+}

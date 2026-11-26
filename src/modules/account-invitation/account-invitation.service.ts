@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
@@ -10,10 +10,13 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { PASSWORD_HASH_ROUNDS } from '../../common/constants/auth.constants';
 import { APP_ENVIRONMENT } from '../../common/constants/env.constants';
 import { PaginatedResult } from '../../common/interfaces/paginated-result.interface';
-import { actorFrom, isSuperAdminActor } from '../../common/security/actor';
+import { ROLES } from '../../common/constants/global';
+import { RBAC_SCOPE, RbacScope } from '../../common/constants/rbac-scope.constants';
+import { actorFrom, isSystemScopeActor, isSuperAdminActor, SYSTEM_ACTOR, workingScope } from '../../common/security/actor';
+import { SYSTEM_PROTECTED_ROLE_NAMES, isAdministratorRoleName, isSystemAdministratorRoleName } from '../../common/security/administrator-roles';
 import { isDuplicateKeyError } from '../../common/utils/db-error.util';
 import { paginate } from '../../common/utils/pagination.util';
-import { likeContainsPattern } from '../../common/utils/search-text.util';
+import { applySearch } from '../../common/utils/search-text.util';
 import { generateSecureToken, hashSecureToken } from '../../common/utils/secure-token.util';
 import { resolveAppEnvironment } from '../../config/runtime-config';
 import { MailService } from '../../mail/mail.service';
@@ -21,7 +24,11 @@ import { Customer, CustomerAccountStatus } from '../customer/entities/customer.e
 import { CustomerService } from '../customer/customer.service';
 import { CustomerDepositDetails, CustomerInvitationIssueOptions, CustomerInvitationIssuer } from '../customer/customer-invitation.port';
 import { IamService } from '../iam/iam.service';
-import { SYSTEM_TEMPLATE_KEY } from '../email-template/email-template.constants';
+import { RbacScopeService } from '../iam/rbac-scope.service';
+import { SystemAdminProvisioningService } from '../iam/system-admin-provisioning.service';
+import { Role } from '../role/entities/role.entity';
+import { EmailDispatchService } from '../email-template/email-dispatch.service';
+import { EMAIL_EVENT, EmailEventCode } from '../email-template/email-events';
 import { EmailTemplateService } from '../email-template/email-template.service';
 import { emailLocaleOf, formatExpiryTime, maskEmailAddress } from '../email-template/mail-text.util';
 import { CreateUserDto } from '../user/dto/create-user.dto';
@@ -33,8 +40,8 @@ import {
   INVITATION_AUDIT_MODULE,
   INVITATION_CANCEL_REASON,
   INVITATION_ENV,
+  INVITATION_KIND,
   INVITATION_LIFETIME_HOURS,
-  INVITATION_MAIL_PURPOSE,
   INVITATION_MAX_CREATED_PER_ACTOR_PER_HOUR,
   INVITATION_MAX_SENDS,
   INVITATION_MESSAGE,
@@ -43,16 +50,29 @@ import {
   INVITATION_SEND_ERROR_MAX_LENGTH,
   INVITATION_STATUS,
   INVITATION_WEB_PATH,
+  InvitationKind,
   InvitationPrincipal,
   InvitationStatus,
+  PLATFORM_OWNED_INVITATION_KINDS,
 } from './account-invitation.constants';
-import { AcceptInvitationDto, InvitationQueryDto, InviteStaffDto, ValidateInvitationDto } from './dto/account-invitation.dto';
+import { AcceptInvitationDto, InvitationQueryDto, InviteStaffDto, InviteSystemAdministratorDto, ValidateInvitationDto } from './dto/account-invitation.dto';
 import { AccountInvitation } from './entities/account-invitation.entity';
 
 /** `DATE_ADD(NOW(6), INTERVAL 24 HOUR)`: the expiry is stamped by the database, the same clock every later comparison uses. */
 const EXPIRY_SQL = `DATE_ADD(NOW(6), INTERVAL ${INVITATION_LIFETIME_HOURS} HOUR)`;
 
 export type InvitationSendStatus = 'SENT' | 'FAILED' | 'NOT_SENT';
+
+/**
+ * Which e-mail event an invitation send is. A raised Security Deposit always uses the deposit message — on a re-send too, since the customer still
+ * has to pay it; otherwise the first message is the staff or the customer invitation and a later one the "resent" message. It names the EVENT, never
+ * a template: which template that event sends is its assignment (EmailDispatchService).
+ */
+export function invitationEventCode(options: { deposit: boolean; isNew: boolean; staff: boolean }): EmailEventCode {
+  if (options.deposit) return EMAIL_EVENT.CUSTOMER_DEPOSIT_INVITED;
+  if (!options.isNew) return EMAIL_EVENT.INVITATION_RESENT;
+  return options.staff ? EMAIL_EVENT.STAFF_INVITED : EMAIL_EVENT.CUSTOMER_INVITED;
+}
 
 export interface InvitationView {
   id: number;
@@ -75,6 +95,32 @@ export interface InvitationView {
   acceptedAt: Date | null;
   cancelledAt: Date | null;
   cancelReason: string | null;
+  /** Whose the invitation is (INVITATION_KIND) — set on the rows the Invitations list returns; the views of a send / cancel result leave it out. */
+  kind?: InvitationKind;
+  /** Which scope owns it — PLATFORM (platform administrators' and the handed-over business administrators') or BUSINESS (internal users' and customers') — derived from `kind`; set with it. */
+  owner?: RbacScope;
+  /** What THIS caller may do with the row right now (status and ownership and permissions together) — a hint for the page's buttons, set on the rows the list returns. The service enforces every action again. */
+  actions?: InvitationActions;
+}
+
+/** The actions an Invitations row offers to the caller: resend (a pending or expired invitation), cancel (a pending one) and reissue (a cancelled handover invitation — the super administrator's). */
+export interface InvitationActions {
+  resend: boolean;
+  cancel: boolean;
+  reissue: boolean;
+}
+
+/**
+ * What a PLATFORM administrator may read of the BUSINESS's own invitations (its internal users'): how many are in each status and how many e-mails did not go out — NUMBERS ONLY. No name, e-mail address,
+ * account id, inviter or delivery text is in it, so the platform sees whether the business's invitations are flowing (the mail server is the platform's) without seeing who the business invites.
+ */
+export interface InvitationBusinessSummary {
+  pending: number;
+  accepted: number;
+  expired: number;
+  cancelled: number;
+  /** Live invitations (pending or expired) whose last e-mail did not go out. */
+  notDelivered: number;
 }
 
 export interface InvitationDelivery {
@@ -152,11 +198,17 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     private readonly config: ConfigService,
     private readonly mail: MailService,
     private readonly templates: EmailTemplateService,
+    private readonly dispatch: EmailDispatchService,
     private readonly audit: AuditService,
     private readonly users: UserService,
     private readonly userRoles: UserRoleService,
     private readonly customers: CustomerService,
     private readonly iam: IamService,
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md): which roles are PLATFORM roles, so an invitation can be told apart as the platform's or the business's. Optional so a unit
+    // test can build the service without it — absent, SUPER_ADMIN (by its exact name) is the only platform role, which is how the service behaved before the scopes.
+    @Optional() private readonly rbacScope?: RbacScopeService,
+    // The predefined SYSTEM_ADMIN role's provisioning (the "Create System Administrator" flow assigns the role it guarantees). Optional so a unit test can build the service without it.
+    @Optional() private readonly systemAdmins?: SystemAdminProvisioningService,
   ) {}
 
   // ── Capability ────────────────────────────────────────────────────────────────────────────────
@@ -173,9 +225,13 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
    * it becomes active when its owner accepts. If the e-mail cannot be sent the account and its invitation still exist: the result says so and
    * the invitation can be re-sent.
    */
-  async inviteStaff(dto: InviteStaffDto, principal: AuthenticatedUser): Promise<InviteStaffResult> {
-    this.assertSuperAdmin(principal);
-    const actor = actorFrom(principal);
+  async inviteStaff(dto: InviteStaffDto, principal: AuthenticatedUser, options: { provisioning?: boolean } = {}): Promise<InviteStaffResult> {
+    await this.assertMayInviteStaff(principal, ACTION_CODES.CREATE_USER);
+    // `provisioning` is passed by one caller only — the Setup (SetupService.createBusinessAdmin / createAdditionalBusinessAdmin / createSystemAdmin), where the super administrator brings an initial
+    // administrator into being: the account is then created by the system on its behalf (the role is the one the API chose, never the administrator's). A request never carries it (the route passes
+    // nothing), so a signed-in administrator creating a user in any other way is held to the roles it may grant (UserService.assertMayGrant): a platform-ONLY administrator platform roles
+    // only, a business administrator business roles, the super administrator either scope's — never a mix.
+    const actor = options.provisioning ? SYSTEM_ACTOR : actorFrom(principal);
     await this.assertCreationRate(principal.sub);
 
     // `language` is not a user detail: it says which language the invitation (and the page its link opens) is in.
@@ -187,8 +243,43 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     // account it is for (the e-mail, the acceptance page and the user's first sign-in then all agree). Left out: the account has none, English.
     if (language) await this.userRows.update(created.id, { preferredLanguageCode: language });
 
-    const issued = await this.issue({ type: INVITATION_PRINCIPAL.STAFF, id: created.id, actorId: principal.sub });
+    const issued = this.issueResultFor(await this.issue({ type: INVITATION_PRINCIPAL.STAFF, id: created.id, actorId: principal.sub }), principal);
     return { ...issued, user: { id: created.id, firstName: created.firstName, lastName: created.lastName, email: created.email } };
+  }
+
+  /**
+   * Creates a SYSTEM ADMINISTRATOR — a platform administrator — and invites them: the "Create System Administrator" flow (details → role → review → send invitation), through the very same
+   * path as every staff invitation (inviteStaff: the same checks, the same single-use token, e-mail, audit). What differs is only WHO chooses the role: the API does.
+   *   - the account ALWAYS gets the protected SYSTEM_ADMIN role (SystemAdminProvisioningService finds or creates it, with its system policy; never a role the request names);
+   *   - the request may add further PLATFORM roles (`additionalRoleIds`) — never SUPER_ADMIN, never a business role: a payload cannot mint a super administrator or give a platform account
+   *     business access (and the assignment boundary still holds the caller to roles whose permissions it holds itself);
+   *   - the caller must stand on the platform side (the super administrator, or a platform administrator holding PLATFORM_ADMIN_CREATE — a business administrator can neither reach nor use it).
+   */
+  async inviteSystemAdministrator(dto: InviteSystemAdministratorDto, principal: AuthenticatedUser): Promise<InviteStaffResult & { roleIds: number[] }> {
+    if (!isSystemScopeActor(actorFrom(principal))) throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_MANAGE);
+    if (!this.systemAdmins) throw new ConflictException(INVITATION_MESSAGE.SYSTEM_ADMIN_ROLE_UNAVAILABLE);
+    const provisioned = await this.systemAdmins.ensureSystemAdminRole({ actorId: principal.sub });
+    if (provisioned.state === 'needs-adoption') throw new ConflictException(INVITATION_MESSAGE.SYSTEM_ADMIN_ROLE_UNAVAILABLE);
+
+    const additional = [...new Set(dto.additionalRoleIds ?? [])].filter((roleId) => roleId !== provisioned.role.id);
+    await this.assertAdditionalPlatformRoles(additional);
+
+    const { additionalRoleIds: _additional, ...details } = dto;
+    void _additional;
+    const roleIds = [provisioned.role.id, ...additional];
+    const result = await this.inviteStaff({ ...details, roleIds } as InviteStaffDto, principal);
+    return { ...result, roleIds };
+  }
+
+  /** Every additional role of a system administrator must exist and be a PLATFORM role that is not SUPER_ADMIN (SYSTEM_ADMIN itself is assigned by the API, never named). */
+  private async assertAdditionalPlatformRoles(roleIds: readonly number[]): Promise<void> {
+    if (roleIds.length === 0) return;
+    const found = await this.dataSource.getRepository(Role).find({ where: { id: In([...roleIds]) }, select: { id: true, roleName: true }, loadEagerRelations: false });
+    if (found.length !== roleIds.length) throw new BadRequestException(INVITATION_MESSAGE.ADDITIONAL_ROLE_NOT_FOUND);
+    for (const role of found) {
+      const platformRole = isSystemAdministratorRoleName(role.roleName) || (this.rbacScope ? await this.rbacScope.isSystemScopeRoleId(role.id) : false);
+      if (isAdministratorRoleName(role.roleName) || !platformRole) throw new ForbiddenException(INVITATION_MESSAGE.PLATFORM_ROLES_ONLY);
+    }
   }
 
   /** Sends an invitation to an EXISTING staff account that is still waiting to be set up (inactive, no password) and has none yet, or re-sends it. */
@@ -197,10 +288,13 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     // The first invitation of an account counts towards the administrator's hourly creation limit, however the account itself came to be.
     const existing = await this.invitations.findOne({ where: { principalType: INVITATION_PRINCIPAL.STAFF, principalId: userId }, select: { id: true } });
     if (!existing) await this.assertCreationRate(principal.sub);
-    return this.issue({ type: INVITATION_PRINCIPAL.STAFF, id: userId, actorId: principal.sub, enforceSendLimits: true });
+    return this.issueResultFor(await this.issue({ type: INVITATION_PRINCIPAL.STAFF, id: userId, actorId: principal.sub, enforceSendLimits: true }), principal);
   }
 
-  /** Re-sends an invitation: the earlier link stops working, a new one is valid for another 24 hours. */
+  /**
+   * Re-sends an invitation — only while it is PENDING or EXPIRED (a cancelled one is invited again from the account, an accepted one never): the earlier link stops working at once, a new one is
+   * valid for another 24 hours. The status is judged under the account's row lock AND by the UPDATE itself, so a cancellation that commits at the same moment cannot be undone by a re-send.
+   */
   async resend(id: number, principal: AuthenticatedUser): Promise<IssueResult> {
     const invitation = await this.findOrFail(id);
     if (invitation.principalType === INVITATION_PRINCIPAL.STAFF) {
@@ -208,7 +302,26 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     } else {
       await this.assertMayManage(invitation.principalType, principal);
     }
-    return this.issue({ type: invitation.principalType, id: invitation.principalId, actorId: principal.sub, enforceSendLimits: true });
+    return this.issueResultFor(
+      await this.issue({
+        type: invitation.principalType,
+        id: invitation.principalId,
+        actorId: principal.sub,
+        enforceSendLimits: true,
+        requireStatus: { statuses: [INVITATION_STATUS.PENDING, INVITATION_STATUS.EXPIRED], message: INVITATION_MESSAGE.NOT_RESENDABLE },
+      }),
+      principal,
+    );
+  }
+
+  /** An issue result as the caller may read it: the mail server's own error text (and the stored reason of the invitation) only for a platform administrator — see forViewer. */
+  private issueResultFor<T extends IssueResult>(result: T, principal: AuthenticatedUser): T {
+    if (isSystemScopeActor(actorFrom(principal))) return result;
+    return {
+      ...result,
+      invitation: this.forViewer(result.invitation, principal),
+      delivery: result.delivery.error ? { ...result.delivery, error: INVITATION_MESSAGE.DELIVERY_FAILED_FOR_BUSINESS } : result.delivery,
+    };
   }
 
   /**
@@ -252,6 +365,10 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     /** An administrator re-sending: the cooldown and the send cap are checked HERE, under the account's row lock, so parallel requests for the
      *  same account take turns and every later one sees the earlier one's stamp (see `lastSentAt` below). */
     enforceSendLimits?: boolean;
+    /** The invitation must already exist and be in one of these statuses (a re-send of a pending or expired one; a new invitation after a cancelled one), else `message`
+     *  is the 409. Judged under the account's row lock AND again by the UPDATE itself, so a cancellation that commits at the same moment cannot be turned back into a
+     *  live invitation by a re-send that read the status a moment earlier. */
+    requireStatus?: { statuses: readonly InvitationStatus[]; message: string };
   }): Promise<IssueResult> {
     const base = this.portalBase(input.type);
 
@@ -285,11 +402,18 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
         // The first consistent read of this transaction happens here — after the account lock was granted — so it sees whatever the previous
         // issuer of the account committed.
         const existing = await manager.getRepository(AccountInvitation).findOne({ where: { principalType: input.type, principalId: input.id } });
+        if (input.requireStatus) {
+          if (!existing) throw new NotFoundException(INVITATION_MESSAGE.NOT_FOUND);
+          if (!input.requireStatus.statuses.includes(existing.status)) throw new ConflictException(input.requireStatus.message);
+        }
         if (existing && input.enforceSendLimits) await this.assertMayResend(existing, manager);
 
         let invitationId: number;
         if (existing) {
-          await manager
+          const guard = input.requireStatus
+            ? { sql: 'id = :id AND status IN (:...statuses)', params: { id: existing.id, statuses: [...input.requireStatus.statuses] } }
+            : { sql: 'id = :id', params: { id: existing.id } };
+          const reopened = await manager
             .createQueryBuilder()
             .update(AccountInvitation)
             .set({
@@ -301,8 +425,10 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
               // A live invitation keeps counting towards its send cap; one that was accepted, cancelled or ran out starts a new round.
               ...(existing.status === INVITATION_STATUS.PENDING ? {} : { sentCount: 0 }),
             })
-            .where('id = :id', { id: existing.id })
+            .where(guard.sql, guard.params)
             .execute();
+          // the status was re-checked by the UPDATE: it changed since it was read (a cancellation or an acceptance committed in between)
+          if (input.requireStatus && reopened.affected !== 1) throw new ConflictException(input.requireStatus.message);
           invitationId = existing.id;
         } else {
           const result = await manager
@@ -341,15 +467,10 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     const invitation = await this.invitations.findOneOrFail({ where: { id: issued.invitationId } });
     // A raised deposit always uses the deposit message — on a re-send too, since the customer still has to pay it; otherwise the first message is
     // the staff or customer invitation and a later one the "resent" message.
-    const templateKey = input.deposit
-      ? SYSTEM_TEMPLATE_KEY.CUSTOMER_DEPOSIT_INVITATION
-      : issued.isNew
-        ? input.type === INVITATION_PRINCIPAL.STAFF
-          ? SYSTEM_TEMPLATE_KEY.STAFF_INVITATION
-          : SYSTEM_TEMPLATE_KEY.CUSTOMER_INVITATION
-        : SYSTEM_TEMPLATE_KEY.INVITATION_RESENT;
+    // Which event this is — never which template: the event's assignment (EmailDispatchService) decides the template.
+    const eventCode = invitationEventCode({ deposit: !!input.deposit, isNew: issued.isNew, staff: input.type === INVITATION_PRINCIPAL.STAFF });
     const delivery = await this.deliver(invitation, issued.rawToken, issued.account, {
-      templateKey,
+      eventCode,
       invitedBy: await this.inviterName(input.actorId),
       extraValues: input.deposit ? { customerReference: input.deposit.customerReference, depositAmount: input.deposit.amountLabel } : undefined,
       base,
@@ -363,7 +484,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     invitation: AccountInvitation,
     rawToken: string,
     account: AccountSnapshot,
-    options: { templateKey: string; invitedBy: string; extraValues?: Record<string, string>; base: PortalBase },
+    options: { eventCode: string; invitedBy: string; extraValues?: Record<string, string>; base: PortalBase },
   ): Promise<InvitationDelivery> {
     let result: InvitationDelivery;
     try {
@@ -371,22 +492,19 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
         result = { sent: false, error: options.base.error };
       } else {
         const link = `${options.base.url}${INVITATION_WEB_PATH.ACCEPT}?token=${rawToken}`;
-        const message = await this.templates.render(options.templateKey, account.locale, {
-          firstName: account.firstName,
-          lastName: account.lastName,
-          email: invitation.email,
-          invitedBy: options.invitedBy,
-          invitationLink: link,
-          expiryTime: formatExpiryTime(invitation.expiresAt, INVITATION_LIFETIME_HOURS, account.locale),
-          ...options.extraValues,
-        });
-        result = await this.mail.send({
-          to: invitation.email,
-          subject: message.subject,
-          html: message.html,
-          text: message.text,
-          purpose: INVITATION_MAIL_PURPOSE.INVITATION,
-        });
+        result = await this.dispatch.sendForEvent(
+          options.eventCode,
+          { to: invitation.email, locale: account.locale },
+          {
+            firstName: account.firstName,
+            lastName: account.lastName,
+            email: invitation.email,
+            invitedBy: options.invitedBy,
+            invitationLink: link,
+            expiryTime: formatExpiryTime(invitation.expiresAt, INVITATION_LIFETIME_HOURS, account.locale),
+            ...options.extraValues,
+          },
+        );
       }
     } catch (error) {
       result = { sent: false, error: describeError(error) };
@@ -404,11 +522,14 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
 
     if (!result.sent) {
       this.logger.warn(`Invitation ${invitation.id} could not be sent: ${error}`);
+      // The row follows the invitation's ISSUER into its audit trail (a platform administrator's invitation is the platform trail's, audit-scope.ts), and it never carries the delivery error itself: that text
+      // (mail host, port, account, the server's reply) is platform infrastructure — it stays in `lastSendError`, which the API shows to a platform administrator only.
       await this.audit.record({
         moduleName: INVITATION_AUDIT_MODULE,
         entityId: invitation.id,
         action: INVITATION_AUDIT_ACTION.SEND_FAILED,
-        newValue: { principalType: invitation.principalType, principalId: invitation.principalId, error },
+        newValue: { principalType: invitation.principalType, principalId: invitation.principalId, delivery: 'FAILED' },
+        performedBy: invitation.createdBy ?? undefined,
       });
     }
     return error === null ? { sent: true } : { sent: false, error };
@@ -416,33 +537,50 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
 
   // ── Cancelling ────────────────────────────────────────────────────────────────────────────────
 
+  /**
+   * Cancels a PENDING invitation — never an expired one (it is unusable already; it is re-sent instead) and never an accepted one: its token stops working at once, the account, its audit trail and
+   * its history are kept, and nothing is deleted. Who may: whoever manages that KIND of invitation (assertMayManage) — and, for a staff account, the ownership rules of the account itself.
+   */
   async cancel(id: number, principal: AuthenticatedUser): Promise<InvitationView> {
     const invitation = await this.findOrFail(id);
-    if (invitation.principalType === INVITATION_PRINCIPAL.STAFF) this.assertSuperAdmin(principal);
     await this.assertMayManage(invitation.principalType, principal);
     if (invitation.principalType === INVITATION_PRINCIPAL.STAFF) {
+      // The invitation of a business administrator the PLATFORM handed the installation over to (the initial one, or one the super administrator added later) is the PLATFORM's: only a super
+      // administrator cancels it, by the very method (and rule) the Initial setup page's route uses, and everybody else, a business administrator included, is refused whatever Users permissions
+      // it holds.
+      if (await this.isPlatformHandover(invitation.principalId)) {
+        return this.forViewer(await this.cancelForInitialAdministrator(invitation.principalId, principal), principal);
+      }
       const actor = actorFrom(principal);
       // A super administrator's account is only ever handled by a super administrator, here too.
-      await this.userRoles.assertActorMayModifyUser(actor, invitation.principalId);
+      await this.userRoles.assertActorMayModifyUser(actor, invitation.principalId, undefined, { invitation: true });
       await this.userRoles.assertActorMayTakeOverAccount(actor, invitation.principalId, 'cancel the invitation of');
     }
+    return this.forViewer(await this.cancelByAdministrator(invitation, principal, "status = 'PENDING' AND expires_at > NOW(6)", INVITATION_MESSAGE.NOT_CANCELLABLE), principal);
+  }
 
+  /**
+   * Cancels the invitation row — only while it is still in the status `condition` allows (a fixed SQL fragment written in this file, never input): the token stops working at
+   * once, the account and the invitation's history are kept, and the cancellation is audited with who did it. The condition is part of the UPDATE, so an acceptance that
+   * commits at the same moment wins or loses cleanly — an accepted invitation is never turned into a cancelled one, and nothing here touches the account.
+   */
+  private async cancelByAdministrator(invitation: AccountInvitation, principal: AuthenticatedUser, condition: string, refusal: string): Promise<InvitationView> {
     const result = await this.invitations
       .createQueryBuilder()
       .update(AccountInvitation)
       .set({ status: INVITATION_STATUS.CANCELLED, cancelledAt: () => 'NOW(6)', cancelReason: INVITATION_CANCEL_REASON.ADMINISTRATOR })
-      .where("id = :id AND status IN ('PENDING', 'EXPIRED')", { id })
+      .where(`id = :id AND ${condition}`, { id: invitation.id })
       .execute();
-    if (result.affected !== 1) throw new ConflictException('Only a pending or expired invitation can be cancelled');
+    if (result.affected !== 1) throw new ConflictException(refusal);
 
     await this.audit.record({
       moduleName: INVITATION_AUDIT_MODULE,
-      entityId: id,
+      entityId: invitation.id,
       action: INVITATION_AUDIT_ACTION.CANCELLED,
       newValue: { reason: INVITATION_CANCEL_REASON.ADMINISTRATOR, principalType: invitation.principalType, principalId: invitation.principalId },
       performedBy: principal.sub,
     });
-    return this.toView(await this.findOrFail(id), await this.namesFor([invitation.createdBy]));
+    return this.toView(await this.findOrFail(invitation.id), await this.namesFor([invitation.createdBy]));
   }
 
   /**
@@ -454,7 +592,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     const runner = manager ?? this.dataSource.manager;
     const rows = await runner.getRepository(AccountInvitation).find({
       where: { principalType: type, principalId: id, status: In<InvitationStatus>([INVITATION_STATUS.PENDING, INVITATION_STATUS.EXPIRED]) },
-      select: { id: true },
+      select: { id: true, createdBy: true },
     });
     for (const row of rows) {
       // The status is checked again inside the UPDATE itself. The SELECT above can be an older snapshot (this runs inside the transaction of
@@ -473,25 +611,136 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
           entityId: row.id,
           action: INVITATION_AUDIT_ACTION.CANCELLED,
           newValue: { reason, principalType: type, principalId: id },
+          // With no signed-in actor (a system withdrawal) the row follows the invitation's issuer into its audit trail instead of falling into the business trail.
+          performedBy: row.createdBy ?? undefined,
         },
         runner,
       );
     }
   }
 
+  // ── The business administrators the platform hands the installation over to (the super administrator's handover) ───────────────
+
+  /**
+   * The invitation of the FIRST business administrator — and of any further one the super administrator adds — is the one business-account invitation the platform side (SUPER_ADMIN)
+   * manages: from the Initial setup page, through SetupService, which has already checked that the account holds BUSINESS_ADMIN, and from the Invitations page. It is the very same invitation as
+   * every other (one row per account, one token whose hash is stored, the same e-mail events and audit); only the permission rule differs, and it is stricter: the caller must BE a super
+   * administrator (a business administrator, or anyone holding the Users permissions, is refused here whatever the route says), and nothing but the invitation is reachable — the account is never
+   * edited, deactivated or deleted through it, and once the invitation is accepted the account is the business's own (UserRoleService.assertActorMayModifyUser). Every method re-checks the
+   * invitation's status where it changes it, so a cancel and a re-send that arrive together cannot both win.
+   * (The method names say "initial administrator" for history: they serve every handover invitation.)
+   */
+  private assertPlatformAdministrator(principal: AuthenticatedUser): void {
+    if (!this.isSuperAdmin(principal)) throw new ForbiddenException(INVITATION_MESSAGE.PLATFORM_ADMIN_ONLY);
+  }
+
+  /** The staff invitations of these accounts, by account id (an account with none is absent). Nothing secret is in a view: no token, no link. */
+  async viewsForStaff(userIds: readonly number[]): Promise<Map<number, InvitationView>> {
+    if (userIds.length === 0) return new Map();
+    const rows = await this.invitations.find({ where: { principalType: INVITATION_PRINCIPAL.STAFF, principalId: In([...userIds]) } });
+    const names = await this.namesFor(rows.map((row) => row.createdBy));
+    return new Map(rows.map((row) => [row.principalId, this.toView(row, names)]));
+  }
+
+  /** Sends the invitation again — only while it is pending or expired. The earlier link stops working; the new one is valid for another 24 hours. */
+  async resendForInitialAdministrator(userId: number, principal: AuthenticatedUser): Promise<IssueResult> {
+    this.assertPlatformAdministrator(principal);
+    return this.issue({
+      type: INVITATION_PRINCIPAL.STAFF,
+      id: userId,
+      actorId: principal.sub,
+      enforceSendLimits: true,
+      requireStatus: { statuses: [INVITATION_STATUS.PENDING, INVITATION_STATUS.EXPIRED], message: INVITATION_MESSAGE.NOT_RESENDABLE },
+    });
+  }
+
+  /** A NEW invitation for an account whose earlier one was cancelled — the only way back from a cancellation, and open to the platform administrator alone. */
+  async reissueForInitialAdministrator(userId: number, principal: AuthenticatedUser): Promise<IssueResult> {
+    this.assertPlatformAdministrator(principal);
+    return this.issue({
+      type: INVITATION_PRINCIPAL.STAFF,
+      id: userId,
+      actorId: principal.sub,
+      enforceSendLimits: true,
+      requireStatus: { statuses: [INVITATION_STATUS.CANCELLED], message: INVITATION_MESSAGE.NOT_REISSUABLE },
+    });
+  }
+
+  /** Cancels a PENDING invitation (one that has run out reads EXPIRED and is re-sent, not cancelled). The account is kept and an accepted invitation is never touched. */
+  async cancelForInitialAdministrator(userId: number, principal: AuthenticatedUser): Promise<InvitationView> {
+    this.assertPlatformAdministrator(principal);
+    const invitation = await this.invitations.findOne({ where: { principalType: INVITATION_PRINCIPAL.STAFF, principalId: userId } });
+    if (!invitation) throw new NotFoundException(INVITATION_MESSAGE.NOT_FOUND);
+    return this.cancelByAdministrator(invitation, principal, "status = 'PENDING' AND expires_at > NOW(6)", INVITATION_MESSAGE.NOT_CANCELLABLE);
+  }
+
   // ── Reading ───────────────────────────────────────────────────────────────────────────────────
 
-  /** The invitations the caller may see: staff ones need VIEW_USER, customer ones VIEW_CUSTOMER. */
+  /**
+   * The invitations the caller may see — by WHOSE they are (INVITATION_KIND) and in the caller's WORKING scope (workingScope). The two scopes never see each other's invitations (the same rule as the
+   * Users list, docs/PLATFORM_RBAC.md), and the SUPER_ADMIN — the one cross-scope identity — names the scope it wants (`?scope=`; the platform's when it names none):
+   *  - PLATFORM scope (a platform-only administrator, or the super administrator on the platform side), with PLATFORM_ADMIN_VIEW: the invitations of the PLATFORM administrators — the accounts that hold a
+   *    platform role (SYSTEM_ADMIN, other platform roles; the owner's own only for a super administrator) — and, for the super administrator only, the invitations of the business administrators it
+   *    handed the installation over to (the initial one, and any it added later: INITIAL / ADDITIONAL_BUSINESS_ADMIN). Never the business's other invitations (internal users, customers): those are the
+   *    business administrator's, and all a platform-ONLY administrator may read of them is the anonymous status summary (businessSummary);
+   *  - BUSINESS scope (a business administrator or any business role, or the super administrator on the business side): the BUSINESS invitations only — internal users' (VIEW_USER) and customers'
+   *    (VIEW_CUSTOMER) — never a platform administrator's and never the handover invitations of the platform. Whatever the caller sees, a delivery error is the mail server's own words only for a
+   *    platform-side caller (forViewer).
+   * Each row says whose it is (`kind`, `owner`) and what the caller may do with it (`actions`). The permission check comes first and reads nothing else, so a caller without the code is refused before
+   * any lookup.
+   */
   async list(query: InvitationQueryDto, principal: AuthenticatedUser): Promise<PaginatedResult<InvitationView>> {
+    const actor = actorFrom(principal);
+    const wanted: RbacScope = workingScope(actor) ?? RBAC_SCOPE.BUSINESS;
+    const platformScope = wanted === RBAC_SCOPE.SYSTEM;
+    const superAdmin = isSuperAdminActor(actor);
     const granted = await this.grantedCodes(principal);
     const allowed: InvitationPrincipal[] = [];
-    // Staff invitations belong to the Administration Console: VIEW_USER is not enough on its own, the caller must be a super administrator.
-    if (granted.has(ACTION_CODES.VIEW_USER) && this.isSuperAdmin(principal)) allowed.push(INVITATION_PRINCIPAL.STAFF);
-    if (granted.has(ACTION_CODES.VIEW_CUSTOMER)) allowed.push(INVITATION_PRINCIPAL.CUSTOMER);
+    if (platformScope) {
+      // A platform-only principal never holds a business code (the resolver drops them), so its one door is PLATFORM_ADMIN_VIEW.
+      if (granted.has(ACTION_CODES.PLATFORM_ADMIN_VIEW)) allowed.push(INVITATION_PRINCIPAL.STAFF);
+    } else {
+      if (granted.has(ACTION_CODES.VIEW_USER)) allowed.push(INVITATION_PRINCIPAL.STAFF);
+      if (granted.has(ACTION_CODES.VIEW_CUSTOMER)) allowed.push(INVITATION_PRINCIPAL.CUSTOMER);
+    }
     if (allowed.length === 0) throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_VIEW);
     if (query.principalType && !allowed.includes(query.principalType)) throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_VIEW);
 
     const qb = this.invitations.createQueryBuilder('i').where('i.principal_type IN (:...allowed)', { allowed });
+    const own = await this.ownership();
+    if (platformScope) {
+      // The platform administrators' accounts (the owner's own only for a super administrator) — plus, for the super administrator, the handover invitations.
+      const platformAdmins = superAdmin ? own.platformAccount.sql : `(${own.platformAccount.sql} AND NOT ${own.ownerAccount.sql})`;
+      qb.andWhere(`(${platformAdmins}${superAdmin ? ` OR ${own.handover.sql}` : ''})`, { ...own.platformAccount.params, ...own.ownerAccount.params, ...(superAdmin ? own.handover.params : {}) });
+    } else {
+      // The business's own: for the staff rows, not a platform account and not a handover invitation of the platform; customer rows are the business's as they are.
+      qb.andWhere(`(i.principal_type <> :staffType OR (NOT ${own.platformAccount.sql} AND NOT ${own.handover.sql}))`, {
+        staffType: INVITATION_PRINCIPAL.STAFF,
+        ...own.platformAccount.params,
+        ...own.handover.params,
+      });
+    }
+    if (query.kind) {
+      // A filter only ever narrows the rows the caller already may see (a kind of the other scope simply matches nothing).
+      const staffOnly = 'i.principal_type = :kindStaffType';
+      const kindParams = { kindStaffType: INVITATION_PRINCIPAL.STAFF, kindCustomerType: INVITATION_PRINCIPAL.CUSTOMER, ...own.platformAccount.params, ...own.handover.params, ...own.initial.params };
+      switch (query.kind) {
+        case INVITATION_KIND.CUSTOMER:
+          qb.andWhere('i.principal_type = :kindCustomerType', kindParams);
+          break;
+        case INVITATION_KIND.PLATFORM_ADMINISTRATOR:
+          qb.andWhere(`(${staffOnly} AND ${own.platformAccount.sql})`, kindParams);
+          break;
+        case INVITATION_KIND.INITIAL_BUSINESS_ADMIN:
+          qb.andWhere(`(${staffOnly} AND NOT ${own.platformAccount.sql} AND ${own.initial.sql})`, kindParams);
+          break;
+        case INVITATION_KIND.ADDITIONAL_BUSINESS_ADMIN:
+          qb.andWhere(`(${staffOnly} AND ${own.handover.sql} AND NOT ${own.initial.sql})`, kindParams);
+          break;
+        default:
+          qb.andWhere(`(${staffOnly} AND NOT ${own.platformAccount.sql} AND NOT ${own.handover.sql})`, kindParams);
+      }
+    }
     if (query.principalType) qb.andWhere('i.principal_type = :principalType', { principalType: query.principalType });
     if (query.principalId !== undefined) qb.andWhere('i.principal_id = :principalId', { principalId: query.principalId });
 
@@ -502,14 +751,256 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     } else if (query.status) {
       qb.andWhere('i.status = :status', { status: query.status });
     }
-    // % and _ in the search text are literal characters (likeContainsPattern escapes them), as in every other list of this project.
-    const term = query.search?.trim();
-    if (term) qb.andWhere('(i.email LIKE :search OR i.recipient_name LIKE :search)', { search: likeContainsPattern(term) });
+    // Every word of the search must be found in the e-mail address or the recipient's name; % and _ are literal characters, as in every other list of this project.
+    applySearch(qb, ['i.email', 'i.recipient_name'], query.search);
     qb.orderBy('i.createdAt', 'DESC').addOrderBy('i.id', 'DESC');
 
     const page = await paginate(qb, query);
     const names = await this.namesFor(page.items.map((item) => item.createdBy));
-    return { items: page.items.map((item) => this.toView(item, names)), pagination: page.pagination };
+    const kinds = await this.kindsFor(page.items);
+    return {
+      items: page.items.map((item) => {
+        const kind = kinds.get(item.id);
+        const view = this.toView(item, names, kind);
+        return this.forViewer({ ...view, actions: this.actionsFor(view, kind, granted, superAdmin, platformScope) }, principal);
+      }),
+      pagination: page.pagination,
+    };
+  }
+
+  /**
+   * What the caller may do with a row, as a hint for the page's buttons — the same rules the actions themselves enforce (status, then ownership, then the permissions), so the page never offers a
+   * button the API would refuse:
+   *   resend  — a PENDING or EXPIRED invitation;     cancel — a PENDING (not yet expired) invitation;
+   *   reissue — a CANCELLED invitation of a handover (the super administrator's alone; any other cancelled invitation is invited again from the account).
+   * Ownership: a handover invitation (INITIAL / ADDITIONAL_BUSINESS_ADMIN) is the super administrator's alone; a platform administrator's needs the PLATFORM_ADMIN_* permissions of the platform
+   * twin; an internal user's EDIT_USER (+ RESET_USER_PASSWORD to resend); a customer's EDIT_CUSTOMER. An accepted invitation offers nothing.
+   */
+  private actionsFor(view: InvitationView, kind: InvitationKind | undefined, granted: ReadonlySet<string>, superAdmin: boolean, platformScope: boolean): InvitationActions {
+    const none: InvitationActions = { resend: false, cancel: false, reissue: false };
+    if (kind === undefined || view.status === INVITATION_STATUS.ACCEPTED) return none;
+    let mayManage: boolean;
+    let mayResend: boolean;
+    switch (kind) {
+      case INVITATION_KIND.INITIAL_BUSINESS_ADMIN:
+      case INVITATION_KIND.ADDITIONAL_BUSINESS_ADMIN:
+        mayManage = mayResend = superAdmin;
+        break;
+      case INVITATION_KIND.PLATFORM_ADMINISTRATOR:
+        mayManage = granted.has(ACTION_CODES.PLATFORM_ADMIN_EDIT);
+        mayResend = mayManage && granted.has(ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD);
+        break;
+      case INVITATION_KIND.CUSTOMER:
+        mayManage = mayResend = granted.has(ACTION_CODES.EDIT_CUSTOMER);
+        break;
+      default:
+        // an internal user's — (a super administrator on the platform side is not offered these rows at all)
+        mayManage = !platformScope && granted.has(ACTION_CODES.EDIT_USER);
+        mayResend = mayManage && granted.has(ACTION_CODES.RESET_USER_PASSWORD);
+    }
+    const handover = kind === INVITATION_KIND.INITIAL_BUSINESS_ADMIN || kind === INVITATION_KIND.ADDITIONAL_BUSINESS_ADMIN;
+    return {
+      resend: mayResend && (view.status === INVITATION_STATUS.PENDING || view.status === INVITATION_STATUS.EXPIRED),
+      cancel: mayManage && view.status === INVITATION_STATUS.PENDING,
+      reissue: handover && mayManage && view.status === INVITATION_STATUS.CANCELLED,
+    };
+  }
+
+  /**
+   * What a PLATFORM administrator may read of the BUSINESS's own invitations (its internal users', not its customers'): the number in each status and the number whose e-mail did not go out —
+   * numbers only (InvitationBusinessSummary). The platform owns the mail server, so it must be able to see that the business's invitations are not being delivered; it does not own the business's
+   * people, so it never sees who they are. A row-level view of those invitations would hand the platform administrator the business's staff list, which the Users list withholds from it on
+   * purpose — a count by status carries no name, address or id. Everyone but a platform administrator holding PLATFORM_ADMIN_VIEW is refused, before anything is read.
+   */
+  async businessSummary(principal: AuthenticatedUser): Promise<InvitationBusinessSummary> {
+    const actor = actorFrom(principal);
+    if (!isSystemScopeActor(actor) || !(await this.grantedCodes(principal)).has(ACTION_CODES.PLATFORM_ADMIN_VIEW)) throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_VIEW);
+
+    // The business's own internal users' invitations: not a platform account's, and not a handover invitation of the platform (the initial / additional business administrator's).
+    const own = await this.ownership();
+    const rows = await this.invitations
+      .createQueryBuilder('i')
+      .select("CASE WHEN i.status = 'PENDING' AND i.expires_at <= NOW(6) THEN 'EXPIRED' ELSE i.status END", 'status')
+      .addSelect('COUNT(*)', 'total')
+      .addSelect("SUM(CASE WHEN i.last_send_error IS NOT NULL AND i.status IN ('PENDING', 'EXPIRED') THEN 1 ELSE 0 END)", 'notDelivered')
+      .where('i.principal_type = :staffType', { staffType: INVITATION_PRINCIPAL.STAFF })
+      .andWhere(`NOT ${own.platformAccount.sql} AND NOT ${own.handover.sql}`, { ...own.platformAccount.params, ...own.handover.params })
+      .groupBy('1')
+      .getRawMany<{ status: InvitationStatus; total: string | number; notDelivered: string | number | null }>();
+
+    const summary: InvitationBusinessSummary = { pending: 0, accepted: 0, expired: 0, cancelled: 0, notDelivered: 0 };
+    for (const row of rows) {
+      const total = Number(row.total);
+      if (row.status === INVITATION_STATUS.PENDING) summary.pending = total;
+      else if (row.status === INVITATION_STATUS.ACCEPTED) summary.accepted = total;
+      else if (row.status === INVITATION_STATUS.EXPIRED) summary.expired = total;
+      else if (row.status === INVITATION_STATUS.CANCELLED) summary.cancelled = total;
+      summary.notDelivered += Number(row.notDelivered ?? 0);
+    }
+    return summary;
+  }
+
+  /**
+   * Whose each of these invitations is (INVITATION_KIND), by invitation id. Derived from the ACCOUNT (and, for a business administrator, from who issued the invitation), with the very predicates the
+   * list filters on (ownership), so what a row is called and whether the caller may see it can never disagree: a customer's is CUSTOMER; a staff account holding a platform role is
+   * PLATFORM_ADMINISTRATOR (a platform role wins, even on an account that also holds a business role — such an account is the platform's until its roles are sorted out, see
+   * scripts/maintenance/audit-iam-rbac.ts); the initial business administrator's is INITIAL_BUSINESS_ADMIN; a later business administrator whose invitation a platform administrator issued is
+   * ADDITIONAL_BUSINESS_ADMIN; every other staff account is BUSINESS_USER.
+   */
+  private async kindsFor(rows: readonly AccountInvitation[]): Promise<Map<number, InvitationKind>> {
+    const kinds = new Map<number, InvitationKind>();
+    const staff = rows.filter((row) => row.principalType === INVITATION_PRINCIPAL.STAFF);
+    for (const row of rows) if (row.principalType !== INVITATION_PRINCIPAL.STAFF) kinds.set(row.id, INVITATION_KIND.CUSTOMER);
+    if (staff.length === 0) return kinds;
+
+    const own = await this.ownership();
+    const idsOf = async (predicate: { sql: string; params: Record<string, unknown> }): Promise<Set<number>> => {
+      const matching = await this.invitations
+        .createQueryBuilder('i')
+        .select('i.id', 'id')
+        .where('i.id IN (:...ids)', { ids: staff.map((row) => row.id) })
+        .andWhere(predicate.sql, predicate.params)
+        .getRawMany<{ id: number | string }>();
+      return new Set(matching.map((row) => Number(row.id)));
+    };
+    const [platformIds, handoverIds] = await Promise.all([idsOf(own.platformAccount), idsOf({ sql: own.handover.sql, params: own.handover.params })]);
+    for (const row of staff) {
+      const initial = own.initialId !== null && row.principalId === own.initialId;
+      kinds.set(
+        row.id,
+        platformIds.has(row.id)
+          ? INVITATION_KIND.PLATFORM_ADMINISTRATOR
+          : initial
+            ? INVITATION_KIND.INITIAL_BUSINESS_ADMIN
+            : handoverIds.has(row.id)
+              ? INVITATION_KIND.ADDITIONAL_BUSINESS_ADMIN
+              : INVITATION_KIND.BUSINESS_USER,
+      );
+    }
+    return kinds;
+  }
+
+  /** The ids of the PLATFORM roles — SUPER_ADMIN, SYSTEM_ADMIN and the roles of the scope registry; empty when there is no registry (the predicate then falls back to the two predefined names). */
+  private async platformRoleIdList(): Promise<number[]> {
+    return this.rbacScope ? [...(await this.rbacScope.systemRoleIds())] : [];
+  }
+
+  /**
+   * The SQL (with its bound parameters) for "the account in `userColumn` holds a PLATFORM role" — the one predicate every scope decision of this module is made with. By role id (the scope registry) when
+   * there are platform roles; otherwise by the EXACT names of the two predefined platform roles, SUPER_ADMIN and SYSTEM_ADMIN (BINARY: the database compares names case- and accent-insensitively, and
+   * only the reserved name itself is the protected role). `1 = 0` when neither exists. The parameter names are fixed, so one query may use the fragment more than once.
+   */
+  private holdsSystemScopeRoleSql(userColumn: string, systemRoleIds: readonly number[]): { sql: string; params: Record<string, unknown> } {
+    const exists = (condition: string) => `EXISTS (
+            SELECT 1
+            FROM user_roles ur_platform
+            INNER JOIN roles r_platform ON r_platform.id = ur_platform.role_id AND r_platform.deleted_at IS NULL
+            WHERE ur_platform.user_id = ${userColumn}
+              AND ur_platform.deleted_at IS NULL
+              AND ${condition}
+          )`;
+    if (systemRoleIds.length > 0) return { sql: exists('r_platform.id IN (:...scopePlatformRoleIds)'), params: { scopePlatformRoleIds: [...systemRoleIds] } };
+    const names = [...SYSTEM_PROTECTED_ROLE_NAMES];
+    if (names.length === 0) return { sql: '1 = 0', params: {} };
+    return { sql: exists('BINARY r_platform.role_name IN (:...scopePlatformRoleNames)'), params: { scopePlatformRoleNames: names } };
+  }
+
+  /** The SQL (with its bound parameter) for "the account in `userColumn` holds the role named `roleName`" — the EXACT stored name (BINARY), under an alias of its own so it can sit beside the platform predicate. */
+  private holdsNamedRoleSql(userColumn: string, alias: string, paramName: string): string {
+    return `EXISTS (
+            SELECT 1
+            FROM user_roles ur_${alias}
+            INNER JOIN roles r_${alias} ON r_${alias}.id = ur_${alias}.role_id AND r_${alias}.deleted_at IS NULL
+            WHERE ur_${alias}.user_id = ${userColumn}
+              AND ur_${alias}.deleted_at IS NULL
+              AND BINARY r_${alias}.role_name = :${paramName}
+          )`;
+  }
+
+  /**
+   * The ownership predicates every scope decision of this module is made with — one place, so the list, its kind filter, the summary and the per-row kind can never disagree:
+   *   platformAccount — the invited staff account holds a PLATFORM role;
+   *   ownerAccount    — the invited staff account holds SUPER_ADMIN (the owner's own invitation, if it ever has one: not shown to anybody but a super administrator);
+   *   initial         — the invited account IS the initial business administrator (`1 = 0` when there is none);
+   *   handover        — the invitation is a HANDOVER of the platform: the invited staff account holds BUSINESS_ADMIN (and no platform role) and is either the initial business administrator or was
+   *                     invited by a platform administrator (the INVITATION'S last issuer holds a platform role — the super administrator adding another business administrator). A business
+   *                     administrator the BUSINESS invited is not a handover: it is the business's own internal user.
+   * `initialId` is the initial business administrator's account id (null when there is none).
+   */
+  private async ownership(): Promise<{
+    platformAccount: { sql: string; params: Record<string, unknown> };
+    ownerAccount: { sql: string; params: Record<string, unknown> };
+    initial: { sql: string; params: Record<string, unknown> };
+    handover: { sql: string; params: Record<string, unknown> };
+    initialId: number | null;
+  }> {
+    const systemRoleIds = await this.platformRoleIdList();
+    const platformAccount = this.holdsSystemScopeRoleSql('i.principal_id', systemRoleIds);
+    const issuedByPlatform = this.holdsSystemScopeRoleSql('i.created_by', systemRoleIds);
+    const ownerAccount = { sql: this.holdsNamedRoleSql('i.principal_id', 'owner', 'invitationOwnerRole'), params: { invitationOwnerRole: ROLES.SUPER_ADMIN } };
+    const businessAdmin = { sql: this.holdsNamedRoleSql('i.principal_id', 'bizadmin', 'invitationBusinessAdminRole'), params: { invitationBusinessAdminRole: ROLES.BUSINESS_ADMIN } };
+    const initialId = await this.initialBusinessAdministratorId();
+    const initial = initialId === null ? { sql: '1 = 0', params: {} } : { sql: 'i.principal_id = :initialBusinessAdminId', params: { initialBusinessAdminId: initialId } };
+    const handover = {
+      sql: `(i.principal_type = :handoverStaffType AND NOT ${platformAccount.sql} AND ${businessAdmin.sql} AND (${initial.sql} OR ${issuedByPlatform.sql}))`,
+      params: { handoverStaffType: INVITATION_PRINCIPAL.STAFF, ...platformAccount.params, ...businessAdmin.params, ...initial.params, ...issuedByPlatform.params },
+    };
+    return { platformAccount, ownerAccount, initial, handover, initialId };
+  }
+
+  /**
+   * The INITIAL business administrator's account id: the lowest-id live holder of BUSINESS_ADMIN (matched on its exact name) that holds no platform role, or null when there is none. Derived from the data,
+   * like the initial SUPER_ADMIN (UserRoleService.initialAdministratorId) — the setup creates the FIRST business administrator (SetupService.createBusinessAdmin), so it is the oldest account of the
+   * role, and it stays "the initial one" after it is activated, which is what keeps its accepted invitation in the platform administrator's list as history. A business administrator added later has a
+   * higher id: its invitation is the platform's handover when a platform administrator issued it (ADDITIONAL_BUSINESS_ADMIN) and the business's own when the business did.
+   */
+  private async initialBusinessAdministratorId(): Promise<number | null> {
+    const platformAccount = this.holdsSystemScopeRoleSql('u.id', await this.platformRoleIdList());
+    const row = await this.userRows
+      .createQueryBuilder('u')
+      .select('MIN(u.id)', 'id')
+      .where(
+        `EXISTS (
+          SELECT 1
+          FROM user_roles ur_business
+          INNER JOIN roles r_business ON r_business.id = ur_business.role_id AND r_business.deleted_at IS NULL
+          WHERE ur_business.user_id = u.id
+            AND ur_business.deleted_at IS NULL
+            AND BINARY r_business.role_name = :businessAdminRole
+        )`,
+        { businessAdminRole: ROLES.BUSINESS_ADMIN },
+      )
+      .andWhere(`NOT ${platformAccount.sql}`, platformAccount.params)
+      .getRawOne<{ id: number | string | null }>();
+    return row?.id === null || row?.id === undefined ? null : Number(row.id);
+  }
+
+  /** Whether `userId` is the initial business administrator's account (see initialBusinessAdministratorId). */
+  private async isInitialBusinessAdministrator(userId: number): Promise<boolean> {
+    return (await this.initialBusinessAdministratorId()) === userId;
+  }
+
+  /** Whether the invitation of staff account `userId` is a HANDOVER of the platform (see ownership): the initial business administrator's, or a later business administrator's that a platform
+   *  administrator issued. Such an invitation is handled by a super administrator alone. */
+  private async isPlatformHandover(userId: number): Promise<boolean> {
+    if (await this.isInitialBusinessAdministrator(userId)) return true;
+    const own = await this.ownership();
+    const row = await this.invitations
+      .createQueryBuilder('i')
+      .select('i.id', 'id')
+      .where('i.principal_type = :lookupStaffType AND i.principal_id = :lookupUserId', { lookupStaffType: INVITATION_PRINCIPAL.STAFF, lookupUserId: userId })
+      .andWhere(own.handover.sql, own.handover.params)
+      .getRawOne<{ id: number | string }>();
+    return row !== undefined && row !== null;
+  }
+
+  /**
+   * An invitation view as the caller may read it. The mail server is the PLATFORM's: its own error text (host, port, account name, the server's reply) is shown to a platform administrator only; a caller of
+   * the business scope reads one fixed sentence saying delivery failed and who to ask. (The invitation's own status and the fact that it failed stay visible — only the infrastructure detail is withheld.)
+   */
+  private forViewer<T extends { lastSendError?: string | null }>(view: T, principal: AuthenticatedUser): T {
+    if (!view.lastSendError || isSystemScopeActor(actorFrom(principal))) return view;
+    return { ...view, lastSendError: INVITATION_MESSAGE.DELIVERY_FAILED_FOR_BUSINESS };
   }
 
   /** The first name and masked address behind a link, so the acceptance page can greet the person — and the language the e-mail was written in,
@@ -577,6 +1068,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
             entityId: invitation.id,
             action: INVITATION_AUDIT_ACTION.CANCELLED,
             newValue: { reason: INVITATION_CANCEL_REASON.ACCOUNT_NOT_AWAITING_SETUP, principalType: invitation.principalType, principalId: invitation.principalId },
+            performedBy: invitation.createdBy ?? undefined,
           },
           manager,
         );
@@ -623,14 +1115,17 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     try {
       const base = this.portalBase(invitation.principalType);
       if ('error' in base) return;
-      const message = await this.templates.render(SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED, account.locale, {
-        firstName: account.firstName,
-        lastName: account.lastName,
-        email: invitation.email,
-        invitedBy: await this.inviterName(invitation.createdBy),
-        signInLink: `${base.url}${INVITATION_WEB_PATH.SIGN_IN}`,
-      });
-      await this.mail.send({ to: invitation.email, subject: message.subject, html: message.html, text: message.text, purpose: INVITATION_MAIL_PURPOSE.ACTIVATED });
+      await this.dispatch.sendForEvent(
+        EMAIL_EVENT.ACCOUNT_ACTIVATED,
+        { to: invitation.email, locale: account.locale },
+        {
+          firstName: account.firstName,
+          lastName: account.lastName,
+          email: invitation.email,
+          invitedBy: await this.inviterName(invitation.createdBy),
+          signInLink: `${base.url}${INVITATION_WEB_PATH.SIGN_IN}`,
+        },
+      );
     } catch (error) {
       this.logger.warn(`The activation confirmation for invitation ${invitation.id} could not be sent: ${describeError(error)}`);
     }
@@ -670,6 +1165,8 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
         entityId: invitation.id,
         action: INVITATION_AUDIT_ACTION.EXPIRED,
         newValue: { principalType: invitation.principalType, principalId: invitation.principalId },
+        // The scheduler has no actor: the row follows the invitation's issuer into its audit trail (a platform administrator's invitation is the platform trail's), not the business trail.
+        performedBy: invitation.createdBy ?? undefined,
       });
       await this.notifyExpired(invitation);
     }
@@ -682,19 +1179,16 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
       // Nobody to tell if the account is gone or was set up another way meanwhile.
       if (!account || !account.awaitingSetup || !sameEmail(account.email, invitation.email)) return;
 
-      const message = await this.templates.render(SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED, account.locale, {
-        firstName: account.firstName,
-        lastName: account.lastName,
-        email: invitation.email,
-        invitedBy: await this.inviterName(invitation.createdBy),
-      });
-      const result = await this.mail.send({
-        to: invitation.email,
-        subject: message.subject,
-        html: message.html,
-        text: message.text,
-        purpose: INVITATION_MAIL_PURPOSE.EXPIRED,
-      });
+      const result = await this.dispatch.sendForEvent(
+        EMAIL_EVENT.INVITATION_EXPIRED,
+        { to: invitation.email, locale: account.locale },
+        {
+          firstName: account.firstName,
+          lastName: account.lastName,
+          email: invitation.email,
+          invitedBy: await this.inviterName(invitation.createdBy),
+        },
+      );
       if (result.sent) {
         await this.invitations
           .createQueryBuilder()
@@ -715,10 +1209,28 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     return isSuperAdminActor(actorFrom(principal));
   }
 
-  /** Staff invitations are managed by a SUPER_ADMIN only. This is checked here IN ADDITION to the Users permission codes (which the server already
-   *  withholds from every other role, see administration-permissions.ts), so the rule does not depend on how those codes are granted. */
-  private assertSuperAdmin(principal: AuthenticatedUser): void {
-    if (!this.isSuperAdmin(principal)) throw new ForbiddenException(INVITATION_MESSAGE.STAFF_SUPER_ADMIN_ONLY);
+  /** Creating a staff account with an invitation takes the Users permission for it (CREATE_USER) — the route says so too, this is the same rule held at the
+   *  service. A super administrator passes. For everyone else the protections of the account itself still apply inside UserService.create: only roles the
+   *  caller holds every permission of can be given (the assignment boundary), and never SUPER_ADMIN. */
+  private async assertMayInviteStaff(principal: AuthenticatedUser, code: string): Promise<void> {
+    if (this.isSuperAdmin(principal)) return;
+    if (!(await this.grantedCodes(principal)).has(this.staffCode(principal, code))) throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_MANAGE);
+  }
+
+  /** The Users permission a caller needs to manage a STAFF account: a platform administrator (a holder of a platform role) holds the platform twin of each business Users code
+   *  (docs/PLATFORM_RBAC.md) — PLATFORM_ADMIN_CREATE / _EDIT / _RESET_PASSWORD — and never the business one; everybody else the business code. */
+  private staffCode(principal: AuthenticatedUser, businessCode: string): string {
+    if (principal.platformScope !== true && !this.isSuperAdmin(principal)) return businessCode;
+    switch (businessCode) {
+      case ACTION_CODES.CREATE_USER:
+        return ACTION_CODES.PLATFORM_ADMIN_CREATE;
+      case ACTION_CODES.EDIT_USER:
+        return ACTION_CODES.PLATFORM_ADMIN_EDIT;
+      case ACTION_CODES.RESET_USER_PASSWORD:
+        return ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD;
+      default:
+        return businessCode;
+    }
   }
 
   /** The Action codes the caller holds right now (live roles plus their own inline policies). */
@@ -728,7 +1240,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
 
   /** 403 unless the caller may edit this KIND of account (EDIT_USER for staff, EDIT_CUSTOMER for customers). The route only knows "either". */
   private async assertMayManage(type: InvitationPrincipal, principal: AuthenticatedUser): Promise<void> {
-    const needed = type === INVITATION_PRINCIPAL.STAFF ? ACTION_CODES.EDIT_USER : ACTION_CODES.EDIT_CUSTOMER;
+    const needed = type === INVITATION_PRINCIPAL.STAFF ? this.staffCode(principal, ACTION_CODES.EDIT_USER) : ACTION_CODES.EDIT_CUSTOMER;
     if (!(await this.grantedCodes(principal)).has(needed)) throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_MANAGE);
   }
 
@@ -740,13 +1252,21 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
    * is covered by CREATE_USER, exactly as creating one with a temporary password is.
    */
   private async assertMayIssueStaffLink(principal: AuthenticatedUser, userId: number, action: string): Promise<void> {
-    this.assertSuperAdmin(principal);
     const granted = await this.grantedCodes(principal);
-    if (!granted.has(ACTION_CODES.EDIT_USER) || !granted.has(ACTION_CODES.RESET_USER_PASSWORD)) {
+    if (!granted.has(this.staffCode(principal, ACTION_CODES.EDIT_USER)) || !granted.has(this.staffCode(principal, ACTION_CODES.RESET_USER_PASSWORD))) {
       throw new ForbiddenException(INVITATION_MESSAGE.MAY_NOT_ISSUE_STAFF_LINK);
     }
     const actor = actorFrom(principal);
-    await this.userRoles.assertActorMayModifyUser(actor, userId);
+    // The business accounts the PLATFORM sends a link to: the INITIAL business administrator's activation, and that of a business administrator a platform administrator added (the handover of
+    // the installation — the e-mailed link may have expired). It is the platform's invitation, so only a super administrator handles it (assertPlatformAdministrator — the rule the Initial setup
+    // page's routes hold too): a business administrator or any other business role, whatever Users permissions it holds, is refused here. The link goes to the address the account ALREADY has;
+    // nothing else of that account is within the platform's reach (it cannot edit its e-mail, reset its password or change its roles — UserRoleService.assertActorMayModifyUser), so this hands it no
+    // way into the business.
+    if (await this.isPlatformHandover(userId)) {
+      this.assertPlatformAdministrator(principal);
+      return;
+    }
+    await this.userRoles.assertActorMayModifyUser(actor, userId, undefined, { invitation: true });
     await this.userRoles.assertActorMayTakeOverAccount(actor, userId, action);
   }
 
@@ -877,7 +1397,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
     return new Map(rows.map((row) => [row.id, `${row.firstName} ${row.lastName}`.trim()]));
   }
 
-  private toView(invitation: AccountInvitation, names: Map<number, string>): InvitationView {
+  private toView(invitation: AccountInvitation, names: Map<number, string>, kind?: InvitationKind): InvitationView {
     const expired = invitation.status === INVITATION_STATUS.PENDING && invitation.expiresAt.getTime() <= Date.now();
     // From what DELIVERY recorded, not from the attempt time (issue() stamps that before the e-mail is sent): a message counts as sent only once
     // deliver() has counted it, so an invitation whose delivery never finished (a restart mid-send) reads NOT_SENT rather than SENT.
@@ -899,6 +1419,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
       acceptedAt: invitation.acceptedAt,
       cancelledAt: invitation.cancelledAt,
       cancelReason: invitation.cancelReason,
+      ...(kind !== undefined ? { kind, owner: PLATFORM_OWNED_INVITATION_KINDS.has(kind) ? RBAC_SCOPE.SYSTEM : RBAC_SCOPE.BUSINESS } : {}),
     };
   }
 }

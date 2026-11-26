@@ -27,7 +27,7 @@ const walk = (dir, out = []) => {
 const isCompiledJs = (file) => file.endsWith('.js');
 
 // 1. The files production actually starts.
-for (const required of ['src/main.js', 'src/app.module.js', 'src/config/data-source.js', 'scripts/maintenance/super-admin.js']) {
+for (const required of ['src/main.js', 'src/app.module.js', 'src/config/data-source.js', 'src/workers/mqtt-worker.js', 'scripts/maintenance/super-admin.js']) {
   if (!fs.existsSync(path.join(dist, required))) problems.push(`dist/${required} is missing — run "npm run build" (nest build), not a plain tsc.`);
 }
 if (fs.existsSync(path.join(dist, 'main.js'))) warnings.push('dist/main.js exists — a leftover from a build with a different layout. start:prod runs dist/src/main.js; delete dist and rebuild.');

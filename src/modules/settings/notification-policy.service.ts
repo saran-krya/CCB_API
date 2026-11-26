@@ -33,7 +33,7 @@ const SYSTEM_SWITCH: Record<NotificationChannel, keyof SystemDefaults['notificat
  * refusal is not an error and nothing is queued for later).
  *
  * NOT covered, on purpose: transactional mail to customers and accounts — activation links, one-time codes, password resets,
- * security-deposit links and receipts (CustomerService sends them through MailService.sendTemplate). They are not
+ * security-deposit links and receipts (CustomerService sends them as e-mail events through EmailDispatchService). They are not
  * notifications in this sense and must NEVER be blocked by any preference or switch: an administrator turning email
  * notifications off must not stop a customer from activating their account. Only staff notifications are asked about here, and
  * MailService itself stays policy-free for the same reason.

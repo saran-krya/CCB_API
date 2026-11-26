@@ -1,5 +1,19 @@
 # CCB on-premises: the customer's SUPER_ADMIN, installation and upgrades
 
+> **Superseded in part (2026-11-24).** There are now **two** predefined roles — `SUPER_ADMIN` (platform) and `BUSINESS_ADMIN` (business) — and user, role and policy management are **delegable business permissions** again (they are no
+> longer "administration permissions" held by `SUPER_ADMIN` alone): §2, §3 and §3.1 below describe the earlier model. See [ROLE_RESPONSIBILITIES.md](ROLE_RESPONSIBILITIES.md) for the current responsibilities,
+> [BOOTSTRAP_AND_HANDOVER.md](BOOTSTRAP_AND_HANDOVER.md) for first launch and the customer handover (the setup token is now derived, not held in memory), [EMAIL_ARCHITECTURE.md](EMAIL_ARCHITECTURE.md) and
+> [READING_SOURCE_RESPONSIBILITIES.md](READING_SOURCE_RESPONSIBILITIES.md). The installation steps (§5), the maintenance tool (§7) and the account protections (§4) remain in force; the BUSINESS_ADMIN's accounts are now
+> protected from delegated administrators in the same way as `SUPER_ADMIN`'s.
+
+> **Final model (2026-11-25) — supersedes the 2026-11-24 note that stood here.** There are **three** predefined roles: `SUPER_ADMIN`, `SYSTEM_ADMIN` and `BUSINESS_ADMIN`. The `SUPER_ADMIN` is the **owner of the installation and the one
+> cross-scope administrator**: System Administration **and** Business Administration. It holds every action code **except the 9 business-approval codes** (separation of duties — it never approves), has no `@Roles` bypass and no
+> break-glass, and its cross-scope reach is granted by its protected, exact role name. The `SYSTEM_ADMIN` (System Administration only — platform ∪ common permissions, no business access) and the `BUSINESS_ADMIN` (Business
+> Administration only) sit below it; the business's *day-to-day* users, roles and policies are the `BUSINESS_ADMIN`'s, and the SUPER_ADMIN reaches them in its Business scope. The earlier (2026-11-24) statement that a SUPER_ADMIN is
+> "the platform administrator only ... no business permission" **no longer applies**; §2's "it holds every action code except the business-approval codes" row is, in effect, **true again**, while its "all users / Roles & Permissions /
+> Policies as SUPER_ADMIN-only administration permissions" rows are still superseded (those are delegable business permissions, plus the platform `PLATFORM_*` twins). There is one shared shell and no console switch. See
+> [ROLE_RESPONSIBILITIES.md](ROLE_RESPONSIBILITIES.md) and [PLATFORM_RBAC.md](PLATFORM_RBAC.md) §0.
+
 > **Status (2026-11-11): implemented in code, never compiled, run or tested** — the work was done under a "no tests, no builds, no servers, no SQL" order. Everything below says what the code is written to do and what still needs a decision. Nothing here was executed against any database.
 > Companion documents: [VENDOR_MODULE_REMOVAL.md](VENDOR_MODULE_REMOVAL.md) (what was removed from the customer application and what was kept) and [PROPOSED_SCHEMA_CHANGES.md](PROPOSED_SCHEMA_CHANGES.md) (database changes that are **proposed, not made, and wait for approval**).
 

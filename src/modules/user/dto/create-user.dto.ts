@@ -126,11 +126,13 @@ export class CreateUserDto {
 
 }
 
-// No role field and no password field. Roles are changed only through POST/DELETE /users/:id/roles, the
-// one path that enforces the privilege, self-change, last-role and last-SUPER_ADMIN rules; a password is
-// changed only through the dedicated change-password / admin-reset flows (which verify the current
-// password or the actor's authority, apply the password policy and revoke sessions). With the global
-// forbidNonWhitelisted pipe, a request carrying either field is answered with a 400 (see UserService.update).
+// `roleIds` is OPTIONAL here, and its meaning is exact: left out, no role is touched; given, it is the COMPLETE set the user
+// should hold afterwards (non-empty, no duplicates — the same rules as at creation, so an empty list is a 400, never "remove
+// everything"). UserService.update applies only the DIFFERENCE, through the same UserRoleService writes as POST/DELETE
+// /users/:id/roles, so the privilege, one-scope, self-change, last-role and last-SUPER_ADMIN rules hold on both paths.
+// No password field: a password is changed only through the dedicated change-password / admin-reset flows (which verify the
+// current password or the actor's authority, apply the password policy and revoke sessions). With the global
+// forbidNonWhitelisted pipe, a request carrying a password — or the stale single `roleId` — is answered with a 400.
 export class UpdateUserDto extends PartialType(
-  OmitType(CreateUserDto, ["roleIds", "password"] as const),
+  OmitType(CreateUserDto, ["password"] as const),
 ) { }

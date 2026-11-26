@@ -15,6 +15,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import {
   CustomerAccountStatus,
   CustomerAccountType,
@@ -183,7 +185,15 @@ export class CreateCompanyDto {
 
 export class UpdateCompanyDto extends PartialType(CreateCompanyDto) {}
 
+/** The fields the Customers list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. Only columns the list query SELECTs — never a credential or personal-detail column. */
+export const CUSTOMER_SORT_COLUMNS = aliasColumns('c', ['fullName', 'businessCode', 'residentType', 'email', 'mobile', 'accountStatus', 'registeredDate', 'createdAt']);
+/** What the Customers `search` looks in — every word must match one of these. */
+export const CUSTOMER_SEARCH_COLUMNS = ['c.fullName', 'c.businessCode', 'c.email', 'c.mobile', 'unit.unitNumber'] as const;
+
 export class CustomerQueryDto extends BasePaginationDto {
+  @SortableBy(CUSTOMER_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional({ example: 1 })
   @Type(() => Number)
   @IsInt()

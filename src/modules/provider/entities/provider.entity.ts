@@ -2,6 +2,10 @@ import { Column, Entity, OneToMany } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
 import { ProviderRoleAssignment } from './provider-role.entity';
 
+// RETIRED 2026-11-16 — Provider Management was removed from CCB. This entity (table `providers`) is kept only as the historical
+// record; nothing reads or writes it. The comments below describe the retired workflow and name services that no longer exist.
+// See provider-archive.module.ts and docs/PROVIDER_MANAGEMENT_RETIREMENT.md.
+
 export enum ProviderStatus {
   ACTIVE = 'active',
   INACTIVE = 'inactive',

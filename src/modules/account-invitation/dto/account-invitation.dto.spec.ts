@@ -90,4 +90,12 @@ describe('InvitationQueryDto', () => {
     expect(await failures(InvitationQueryDto, { status: 'DONE' })).toEqual(['status']);
     expect(await failures(InvitationQueryDto, { limit: '1000' })).toEqual(['limit']);
   });
+
+  it('can be narrowed to one kind of invitation (whose it is), and refuses an unknown kind', async () => {
+    for (const kind of ['PLATFORM_ADMINISTRATOR', 'INITIAL_BUSINESS_ADMIN', 'BUSINESS_USER', 'CUSTOMER']) {
+      expect(await failures(InvitationQueryDto, { kind })).toEqual([]);
+    }
+    expect(await failures(InvitationQueryDto, { kind: 'SUPER_ADMIN' })).toEqual(['kind']);
+    expect(await failures(InvitationQueryDto, { kind: 'business_user' })).toEqual(['kind']);
+  });
 });

@@ -4,9 +4,9 @@ import { CreateUserDto, UpdateUserDto } from './create-user.dto';
 
 // Request-validation tests for the multi-role user DTOs, run through a ValidationPipe built with the
 // exact options main.ts installs globally. whitelist + forbidNonWhitelisted is what turns a stale
-// client that still sends the old single `roleId` into a 400 (intended: the frontend ships in lockstep),
-// and what keeps UpdateUserDto from ever accepting a role field — role changes go only through the
-// dedicated POST/DELETE /users/:id/roles endpoints.
+// client that still sends the old single `roleId` into a 400 (intended: the frontend ships in lockstep).
+// `roleIds` is accepted on create (required) and on update (optional, the complete set) with the same rules,
+// besides the POST/DELETE /users/:id/roles endpoints that change one role at a time.
 describe('user role DTO validation (global ValidationPipe options)', () => {
   const pipe = new ValidationPipe({
     whitelist: true,
@@ -80,10 +80,32 @@ describe('user role DTO validation (global ValidationPipe options)', () => {
       });
     });
 
-    it('accepts NO role field of any kind — roles change only through POST/DELETE /users/:id/roles', async () => {
-      expect(await rejectionMessages(UpdateUserDto, { roleIds: [2] })).toContain('property roleIds should not exist');
+    // `roleIds` on an update is the COMPLETE set the user should hold afterwards — optional, but when given it is held to the rules of creation.
+    it('leaves roleIds out when the request does not name it — so an update that omits it can never be read as "no roles"', async () => {
+      const body = (await validate(UpdateUserDto, { firstName: 'Renamed' })) as { roleIds?: number[] };
+      expect(body.roleIds).toBeUndefined();
+    });
+
+    it('accepts one or several role ids, keeping their order', async () => {
+      await expect(validate(UpdateUserDto, { roleIds: [7] })).resolves.toMatchObject({ roleIds: [7] });
+      await expect(validate(UpdateUserDto, { firstName: 'Renamed', roleIds: [5, 2, 9] })).resolves.toMatchObject({ firstName: 'Renamed', roleIds: [5, 2, 9] });
+    });
+
+    it('rejects an empty array — "remove every role" is a lock-out, never a way to clear roles', async () => {
+      expect(await rejectionMessages(UpdateUserDto, { firstName: 'Renamed', roleIds: [] })).toContain('roleIds should not be empty');
+    });
+
+    it('rejects duplicate ids, a non-array, a non-integer and a non-positive id', async () => {
+      expect((await rejectionMessages(UpdateUserDto, { roleIds: [2, 5, 2] })).join(' ')).toMatch(/unique/);
+      expect(await rejectionMessages(UpdateUserDto, { roleIds: 7 })).toContain('roleIds must be an array');
+      expect((await rejectionMessages(UpdateUserDto, { roleIds: ['2'] })).join(' ')).toMatch(/must be an integer number/);
+      expect((await rejectionMessages(UpdateUserDto, { roleIds: [0] })).join(' ')).toMatch(/must not be less than 1/);
+    });
+
+    it('still rejects the stale single `roleId` and a password — 400, never silently ignored', async () => {
       expect(await rejectionMessages(UpdateUserDto, { roleId: 2 })).toContain('property roleId should not exist');
-      expect(await rejectionMessages(UpdateUserDto, { firstName: 'Renamed', roleIds: [] })).toContain('property roleIds should not exist');
+      expect(await rejectionMessages(UpdateUserDto, { roleIds: [2], roleId: 2 })).toContain('property roleId should not exist');
+      expect(await rejectionMessages(UpdateUserDto, { password: 'Sneaky-New-Password-1!' })).toContain('property password should not exist');
     });
 
     it('still validates the profile fields it does accept', async () => {

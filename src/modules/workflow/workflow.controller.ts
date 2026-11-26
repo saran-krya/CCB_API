@@ -1,8 +1,10 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Put } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { Authenticated } from '../../common/decorators/authenticated.decorator';
+import { BusinessOnly } from '../../common/decorators/business-only.decorator';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { UpdateApprovalLevelsDto } from './dto/approval-level.dto';
 import { SetApproversDto } from './dto/set-approvers.dto';
@@ -19,6 +21,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 // orchestration engine this controller also exposes (versioned definitions + live instances).
 @ApiBearerAuth()
 @ApiTags('Workflow')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'workflow', version: '1' })
 export class WorkflowController {
   constructor(
@@ -106,6 +109,7 @@ export class WorkflowController {
   // "any signed-in staff session" because that per-type check is made inside the handler.
   @Get('instances/:workflowType/:businessObjectId')
   @Authenticated()
+  @BusinessOnly()
   @ApiOperation({ summary: "The live/most-recent workflow instance for one business object — current level, SLA status, full step history. Authorized by the caller's real domain view/approve access for that workflowType, not WORKFLOW_VIEW." })
   @ApiParam({ name: 'workflowType', enum: WorkflowType })
   @ApiParam({ name: 'businessObjectId', type: Number })
@@ -120,6 +124,7 @@ export class WorkflowController {
 
   @Get('instances/:workflowType')
   @Authenticated()
+  @BusinessOnly()
   @ApiOperation({ summary: "Every in-flight (WAITING_FOR_APPROVAL) instance for a workflow type — read-only queue visibility, no action lives here. Authorized by the caller's real domain view/approve access for that workflowType, not WORKFLOW_VIEW." })
   @ApiParam({ name: 'workflowType', enum: WorkflowType })
   async listInFlightInstances(@Param('workflowType') workflowType: WorkflowType, @CurrentUser() user?: AuthenticatedUser) {

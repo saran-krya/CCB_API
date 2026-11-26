@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Action } from '../actions/entities/action.entity';
+import { EmailTemplateModule } from '../email-template/email-template.module';
 import { RolePermission } from '../role-permissions/entities/role-permission.entity';
 import { RolePermissionsModule } from '../role-permissions/role-permissions.module';
 import { Role } from '../role/entities/role.entity';
@@ -61,6 +62,8 @@ import { WorkflowSlaSchedulerService } from './workflow-sla-scheduler.service';
     RolePermissionsModule,
     UserRoleModule,
     SettingsModule,
+    // EmailDispatchService: the SLA notices are e-mail events.
+    EmailTemplateModule,
   ],
   controllers: [WorkflowController],
   providers: [WorkflowService, WorkflowDefinitionService, WorkflowOrchestrationService, WorkflowSlaSchedulerService],

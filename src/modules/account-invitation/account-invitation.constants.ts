@@ -5,6 +5,35 @@ export const INVITATION_PRINCIPAL = PRINCIPAL_TYPE;
 export type InvitationPrincipal = PrincipalType;
 export const INVITATION_PRINCIPAL_VALUES: readonly string[] = [PRINCIPAL_TYPE.STAFF, PRINCIPAL_TYPE.CUSTOMER];
 
+/**
+ * WHOSE an invitation is — derived from the account it is for, never stored (docs/PLATFORM_RBAC.md, "Invitations"):
+ *  - PLATFORM_ADMINISTRATOR: a staff account that holds a PLATFORM role (SYSTEM_ADMIN, another platform role, or SUPER_ADMIN). Owned by the PLATFORM scope.
+ *  - INITIAL_BUSINESS_ADMIN: the FIRST business administrator — the lowest-id holder of BUSINESS_ADMIN that holds no platform role. The super administrator's handover of the
+ *    installation, so it is owned by the PLATFORM scope; only a super administrator manages it (the Initial setup page and the Invitations page are two doors to the same rule).
+ *  - ADDITIONAL_BUSINESS_ADMIN: a LATER business administrator whose invitation was issued by a platform administrator (the super administrator creating another business administrator). The same
+ *    handover, the same owner, the same rule as the initial one: only a super administrator manages it, the business does not see it. A business administrator the BUSINESS itself invited is not
+ *    this kind — it is a BUSINESS_USER.
+ *  - BUSINESS_USER: any other staff account — the customer organisation's own internal users (a business administrator the business invited included). Owned by the BUSINESS scope.
+ *  - CUSTOMER: a customer-portal account. Owned by the BUSINESS scope.
+ * One mechanism, one table, one service: the kind only decides who may SEE and who may MANAGE a row.
+ */
+export const INVITATION_KIND = {
+  PLATFORM_ADMINISTRATOR: 'PLATFORM_ADMINISTRATOR',
+  INITIAL_BUSINESS_ADMIN: 'INITIAL_BUSINESS_ADMIN',
+  ADDITIONAL_BUSINESS_ADMIN: 'ADDITIONAL_BUSINESS_ADMIN',
+  BUSINESS_USER: 'BUSINESS_USER',
+  CUSTOMER: 'CUSTOMER',
+} as const;
+export type InvitationKind = (typeof INVITATION_KIND)[keyof typeof INVITATION_KIND];
+export const INVITATION_KIND_VALUES: readonly string[] = Object.values(INVITATION_KIND);
+
+/** The kinds the PLATFORM owns: the platform administrators' own, and the business administrators the super administrator hands the installation over to. Everything else is the business's. */
+export const PLATFORM_OWNED_INVITATION_KINDS: ReadonlySet<InvitationKind> = new Set<InvitationKind>([
+  INVITATION_KIND.PLATFORM_ADMINISTRATOR,
+  INVITATION_KIND.INITIAL_BUSINESS_ADMIN,
+  INVITATION_KIND.ADDITIONAL_BUSINESS_ADMIN,
+]);
+
 export const INVITATION_STATUS = {
   PENDING: 'PENDING',
   ACCEPTED: 'ACCEPTED',
@@ -81,9 +110,18 @@ export const INVITATION_MESSAGE = {
   PORTAL_URL_INVALID: 'The web address configured for invitation links is not a valid http(s) address, so the invitation e-mail could not be sent.',
   PORTAL_URL_NOT_HTTPS: 'Invitation links must use https in production; the configured web address does not, so the invitation e-mail could not be sent.',
   NO_EMAIL: 'This account has no e-mail address to send an invitation to.',
+  NOT_RESENDABLE: 'Only a pending or expired invitation can be sent again.',
+  NOT_CANCELLABLE: 'Only a pending invitation can be cancelled.',
+  NOT_REISSUABLE: 'A new invitation can only be sent after the earlier one was cancelled.',
+  PLATFORM_ADMIN_ONLY: "Only the super administrator manages the invitation of a business administrator that the platform issued.",
+  SYSTEM_ADMIN_ROLE_UNAVAILABLE:
+    'The predefined SYSTEM_ADMIN role is not available on this installation: a role of that exact name exists and is not system-managed. Rename it, restart the API, and try again.',
+  PLATFORM_ROLES_ONLY: 'Only platform roles can be given to a system administrator — never SUPER_ADMIN, never a business role.',
+  ADDITIONAL_ROLE_NOT_FOUND: 'One of the additional roles does not exist.',
+  /** What the e-mail delivery error of an invitation reads for a caller of the BUSINESS scope: the mail server belongs to the platform, so its own words (host, port, account, server reply) are not shown. */
+  DELIVERY_FAILED_FOR_BUSINESS: 'The invitation e-mail could not be delivered. Please ask the platform administrator to check the mail server settings, then send the invitation again.',
   MAY_NOT_VIEW: 'You do not have permission to view these invitations.',
   MAY_NOT_MANAGE: 'You do not have permission to manage this kind of invitation.',
-  STAFF_SUPER_ADMIN_ONLY: 'Only a SUPER_ADMIN can invite, re-send to, cancel for or list staff accounts.',
   MAY_NOT_ISSUE_STAFF_LINK:
     'Sending an invitation to an existing staff account needs both the edit-user and the reset-password permissions, because whoever opens the link chooses that account\'s password.',
 } as const;

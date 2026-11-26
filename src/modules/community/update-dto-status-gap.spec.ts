@@ -1,8 +1,6 @@
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { UpdateCommunityDto } from '../community/dto/create-community.dto';
-import { UpdateDevelopmentDto } from '../development/dto/create-development.dto';
-import { UpdatePhaseDto } from '../phase/dto/create-phase.dto';
 import { UpdatePropertyDto } from '../property/dto/create-property.dto';
 
 /**
@@ -12,14 +10,12 @@ import { UpdatePropertyDto } from '../property/dto/create-property.dto';
  * dedicated `*_STATUS` permission's own endpoint entirely. The app's global ValidationPipe
  * (`whitelist: true, forbidNonWhitelisted: true` — src/main.ts) turns an unrecognized property into a 400,
  * which is what actually enforces this at runtime; these tests exercise that same mechanism directly against
- * each of the four DTOs this applies to (Unit is deliberately excluded — see unit.service.spec.ts's own
+ * each of the DTOs this applies to (Unit is deliberately excluded — see unit.service.spec.ts's own
  * comment for why it has no equivalent dedicated endpoint to fall back on).
  */
 describe('Update*Dto status field removal (the DTO-inheritance gap)', () => {
   const cases: Array<{ name: string; dto: new () => object; validBase: Record<string, unknown> }> = [
     { name: 'UpdateCommunityDto', dto: UpdateCommunityDto, validBase: { name: 'Azizi Rivera', code: 'AZR' } },
-    { name: 'UpdateDevelopmentDto', dto: UpdateDevelopmentDto, validBase: { name: 'North', code: 'AZR-N', communityId: 1 } },
-    { name: 'UpdatePhaseDto', dto: UpdatePhaseDto, validBase: { name: 'Phase 1', code: 'AZR-N-P1', developmentId: 1 } },
     { name: 'UpdatePropertyDto', dto: UpdatePropertyDto, validBase: { name: 'Tower A', code: 'AZR-T01' } },
   ];
 

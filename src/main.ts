@@ -15,6 +15,8 @@ import { HttpMetricsMiddleware } from './metrics/http-metrics.middleware';
 import { judgeNodeRuntime } from './config/node-support';
 import { resolveAppEnvironment, resolveSwaggerEnabled } from './config/runtime-config';
 import { APP_ENVIRONMENT } from './common/constants/env.constants';
+import { INGEST_ROUTE, readingIngestBodyReader } from './modules/reading-source/reading-ingest-body';
+import { ReadingPushService } from './modules/reading-source/reading-push.service';
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
@@ -73,6 +75,11 @@ async function bootstrap() {
   // service and the AccessDeniedAuditService middleware further down, whose res.on('finish') listener
   // must be registered while this context is active to see it) runs inside its async context.
   app.use(app.get(RequestContextService).middleware());
+  // The public meter-reading webhook needs its body as the exact RAW bytes (the signature is an HMAC over them) and at the size a batch of readings really is:
+  // this reader is mounted on that one path BEFORE the application's JSON parser (which would refuse anything over 100 KB and keeps raw bytes only for JSON).
+  // Every other route keeps the parser and limits it had. Before the sender has proved itself the reader buffers only what the named source allows, and only
+  // for a source that exists. See src/modules/reading-source/reading-ingest-body.ts.
+  app.use(`/${apiPrefix}/v1/${INGEST_ROUTE}`, readingIngestBodyReader({ limitFor: (code) => app.get(ReadingPushService, { strict: false }).bodyLimitFor(code) }));
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

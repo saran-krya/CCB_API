@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { stat } from 'fs/promises';
 import { extname } from 'path';
 import { ACCEPTED_READING_FILE_EXTENSIONS } from './sftp.service';
+import { isValidIsoDate, METER_ID_MAX_LENGTH, parseReadingNumber } from './reading-values.util';
 
 const REQUIRED_HEADERS = ['meter_id', 'reading_date', 'reading_value', 'unit'] as const;
 
@@ -24,11 +25,15 @@ export interface FileValidationResult {
   errors: string[];
 }
 
+/** Which rule a row failed — the stable key the ingestion maps to a stored anomaly code (the message text is for people and may change). */
+export type RowValidationRule = 'REQUIRED' | 'NOT_NUMERIC' | 'OUT_OF_RANGE' | 'NEGATIVE' | 'BAD_DATE' | 'TOO_LONG';
+
 export interface RowValidationError {
   row: number;
   field: string;
   message: string;
   severity: AnomalySeverity;
+  rule?: RowValidationRule;
 }
 
 export interface RowValidationResult {
@@ -85,29 +90,32 @@ export class ValidationService {
 
       const meterId = row.meter_id?.trim();
       if (!meterId) {
-        errors.push({ row: rowNumber, field: 'meter_id', message: 'meter_id is required', severity: AnomalySeverity.CRITICAL });
+        errors.push({ row: rowNumber, field: 'meter_id', message: 'meter_id is required', severity: AnomalySeverity.CRITICAL, rule: 'REQUIRED' });
+      } else if (meterId.length > METER_ID_MAX_LENGTH) {
+        errors.push({ row: rowNumber, field: 'meter_id', message: `meter_id is longer than ${METER_ID_MAX_LENGTH} characters`, severity: AnomalySeverity.CRITICAL, rule: 'TOO_LONG' });
       }
 
       const readingDate = row.reading_date?.trim();
       if (!readingDate) {
-        errors.push({ row: rowNumber, field: 'reading_date', message: 'reading_date is required', severity: AnomalySeverity.LOW });
+        errors.push({ row: rowNumber, field: 'reading_date', message: 'reading_date is required', severity: AnomalySeverity.LOW, rule: 'REQUIRED' });
+      } else if (!isValidIsoDate(readingDate)) {
+        errors.push({ row: rowNumber, field: 'reading_date', message: `reading_date "${readingDate.slice(0, 30)}" is not a valid date (expected YYYY-MM-DD)`, severity: AnomalySeverity.LOW, rule: 'BAD_DATE' });
       }
 
-      const readingValueRaw = row.reading_value?.trim();
-      if (!readingValueRaw) {
-        errors.push({ row: rowNumber, field: 'reading_value', message: 'reading_value is required', severity: AnomalySeverity.HIGH });
-      } else {
-        const readingValue = Number(readingValueRaw);
-        if (Number.isNaN(readingValue)) {
-          errors.push({ row: rowNumber, field: 'reading_value', message: 'reading_value must be numeric', severity: AnomalySeverity.HIGH });
-        } else if (readingValue < 0) {
-          errors.push({ row: rowNumber, field: 'reading_value', message: 'Value cannot be negative', severity: AnomalySeverity.MEDIUM });
-        }
+      const parsed = parseReadingNumber(row.reading_value);
+      if (!parsed.ok && parsed.reason === 'missing') {
+        errors.push({ row: rowNumber, field: 'reading_value', message: 'reading_value is required', severity: AnomalySeverity.HIGH, rule: 'REQUIRED' });
+      } else if (!parsed.ok && parsed.reason === 'not-numeric') {
+        errors.push({ row: rowNumber, field: 'reading_value', message: 'reading_value must be numeric', severity: AnomalySeverity.HIGH, rule: 'NOT_NUMERIC' });
+      } else if (!parsed.ok) {
+        errors.push({ row: rowNumber, field: 'reading_value', message: 'reading_value is out of range', severity: AnomalySeverity.HIGH, rule: 'OUT_OF_RANGE' });
+      } else if (parsed.value < 0) {
+        errors.push({ row: rowNumber, field: 'reading_value', message: 'Value cannot be negative', severity: AnomalySeverity.MEDIUM, rule: 'NEGATIVE' });
       }
 
       const unit = row.unit?.trim();
       if (!unit) {
-        errors.push({ row: rowNumber, field: 'unit', message: 'unit is required', severity: AnomalySeverity.LOW });
+        errors.push({ row: rowNumber, field: 'unit', message: 'unit is required', severity: AnomalySeverity.LOW, rule: 'REQUIRED' });
       }
     });
 

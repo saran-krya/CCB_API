@@ -1,12 +1,11 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   BadRequestException,
   Body,
   Controller,
-  Delete,
   Get,
   Param,
   ParseIntPipe,
-  Patch,
   Post,
   Query,
   UploadedFile,
@@ -24,13 +23,12 @@ import {
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
+import { SourceOnlyMasterData } from '../../common/decorators/source-only-master-data.decorator';
 import { MAX_IMPORT_FILE_SIZE_BYTES } from '../../common/constants/file.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import {
   CreateUnitDto,
   UnitQueryDto,
-  UpdateOccupancyDto,
-  UpdateUnitDto,
 } from './dto/create-unit.dto';
 import { UnitDetailDto, UnitListDto } from './dto/unit-response.dto';
 import { UnitService } from './unit.service';
@@ -38,12 +36,14 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('Units')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'units', version: '1' })
 export class UnitController {
   constructor(private readonly units: UnitService) {}
 
   @Post()
   @Permission(ACTION_CODES.CREATE_UNIT)
+  @SourceOnlyMasterData('Units')
   @ApiOperation({ summary: 'Create a unit' })
   create(
     @Body() dto: CreateUnitDto,
@@ -54,6 +54,7 @@ export class UnitController {
 
   @Post('import')
   @Permission(ACTION_CODES.IMPORT_UNIT, ACTION_CODES.CREATE_UNIT)
+  @SourceOnlyMasterData('Units')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMPORT_FILE_SIZE_BYTES } }))
   @ApiConsumes('multipart/form-data')
   @ApiOperation({ summary: 'Bulk import units from an uploaded Excel (.xlsx) file' })
@@ -77,8 +78,8 @@ export class UnitController {
   // Also VIEW_COMMUNITY: same reasoning as PropertyController's GET :id — the Communities
   // feature's own unit drill-through page (communities/[id]/properties/[propertyId]/units/[unitId])
   // needs this same read-only detail, and PropertyDetailDto already summarizes each unit inline for
-  // a Community viewer. Does NOT grant create/edit/delete (still CREATE_UNIT/EDIT_UNIT/DELETE_UNIT
-  // only).
+  // a Community viewer. Does NOT grant create/import (still CREATE_UNIT/IMPORT_UNIT, closed routes
+  // for synced master data).
   // Also CREATE_REGISTRATION_REQUEST/EDIT_REGISTRATION_REQUEST: Registration creation's
   // useUnitsByIdsQuery re-fetches each selected unit's own detail by id (useRegistrationCreation.ts)
   // as reference data, not to manage Unit as a module. Tariff's applicability picker only calls the
@@ -91,40 +92,5 @@ export class UnitController {
   @ApiParam({ name: 'id', type: Number })
   findOne(@Param('id', ParseIntPipe) id: number) {
     return this.units.findOne(id);
-  }
-
-  @Patch(':id')
-  @Permission(ACTION_CODES.EDIT_UNIT)
-  @ApiOperation({ summary: 'Update unit' })
-  @ApiParam({ name: 'id', type: Number })
-  update(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateUnitDto,
-    @CurrentUser() user?: AuthenticatedUser,
-  ) {
-    return this.units.update(id, dto, user?.sub);
-  }
-
-  @Patch(':id/occupancy')
-  @Permission(ACTION_CODES.UNIT_OCCUPANCY)
-  @ApiOperation({ summary: 'Update unit occupancy status' })
-  @ApiParam({ name: 'id', type: Number })
-  updateOccupancy(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: UpdateOccupancyDto,
-    @CurrentUser() user?: AuthenticatedUser,
-  ) {
-    return this.units.updateOccupancy(id, dto, user?.sub);
-  }
-
-  @Delete(':id')
-  @Permission(ACTION_CODES.DELETE_UNIT)
-  @ApiOperation({ summary: 'Soft-delete a unit' })
-  @ApiParam({ name: 'id', type: Number })
-  remove(
-    @Param('id', ParseIntPipe) id: number,
-    @CurrentUser() user?: AuthenticatedUser,
-  ) {
-    return this.units.remove(id, user?.sub);
   }
 }

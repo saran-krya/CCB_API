@@ -75,38 +75,51 @@ describe('UserService.findAll — single combined search (name OR email OR mobil
   });
 
   describe('search', () => {
-    it('adds no filter condition at all when search.query is empty', async () => {
+    it('adds no filter condition at all when search is empty', async () => {
       await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC' } as any);
       expect(andWhereCalls).toHaveLength(0);
     });
 
-    it("adds exactly one OR'd condition covering name, email, mobile and ANY role when search.query is given", async () => {
-      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', ['search.query']: 'john' } as any);
+    it("adds exactly one OR'd condition covering name, email, mobile and ANY role when search is given", async () => {
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'john' } as any);
       expect(andWhereCalls).toHaveLength(1);
       const [{ sql, params }] = andWhereCalls;
-      expect(sql).toContain('LIKE :term');
-      expect(sql).toMatch(/OR\s+user\.email LIKE :term/);
-      expect(sql).toMatch(/OR\s+user\.mobile LIKE :term/);
-      expect(params).toEqual({ term: '%john%' });
+      expect(sql).toContain('LIKE :w0');
+      expect(sql).toMatch(/OR\s+user\.email LIKE :w0/);
+      expect(sql).toMatch(/OR\s+user\.mobile LIKE :w0/);
+      expect(params).toEqual({ w0: '%john%' });
     });
 
     it("matches a role through EXISTS over the user's live assignments — any one matching role is enough, and no row is multiplied", async () => {
-      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', ['search.query']: 'fin' } as any);
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'fin' } as any);
       const [{ sql }] = andWhereCalls;
       expect(sql).toMatch(/OR\s+EXISTS\s*\(/);
       expect(sql).toMatch(/FROM\s+user_roles\s+ur/);
       expect(sql).toMatch(/ur\.user_id\s*=\s*user\.id/);
       expect(sql).toMatch(/ur\.deleted_at IS NULL/);
       expect(sql).toMatch(/r\.deleted_at IS NULL/);
-      expect(sql).toMatch(/r\.role_name LIKE :term/);
+      expect(sql).toMatch(/r\.role_name LIKE :w0/);
       // the old single-role predicate over a joined `role` alias must be gone
       expect(sql).not.toMatch(/role\.roleName/);
     });
 
-    it("uses one shared :term for every leg, so the role leg searches exactly what the name/email/mobile legs do", async () => {
-      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', ['search.query']: 'fin' } as any);
+    it("uses one shared parameter for every leg of a word, so the role leg searches exactly what the name/email/mobile legs do", async () => {
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'fin' } as any);
       const [{ sql }] = andWhereCalls;
-      expect(sql.match(/:term/g)).toHaveLength(4);
+      expect(sql.match(/:w0/g)).toHaveLength(4);
+    });
+
+    it('a multi-word search needs EVERY word somewhere (name, email, mobile or a role), in any order — one AND-ed condition per word', async () => {
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'john kumar' } as any);
+      expect(andWhereCalls).toHaveLength(2);
+      expect(andWhereCalls[0].params).toEqual({ w0: '%john%' });
+      expect(andWhereCalls[1].params).toEqual({ w1: '%kumar%' });
+      expect(andWhereCalls[1].sql).toMatch(/OR\s+EXISTS\s*\(/);
+    });
+
+    it('% and _ typed in the box are searched literally', async () => {
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: '50%_off' } as any);
+      expect(andWhereCalls[0].params).toEqual({ w0: '%50\\%\\_off%' });
     });
   });
 
@@ -114,7 +127,7 @@ describe('UserService.findAll — single combined search (name OR email OR mobil
     it('never joins user_roles (or anything else) on the paginated query — one row per user by construction, so skip/take and the total count users', async () => {
       page = { items: [{ id: 1, firstName: 'A' }], total: 1 };
 
-      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', ['search.query']: 'fin' } as any);
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'fin' } as any);
 
       expect(joinCalls).toEqual([]);
     });
@@ -181,14 +194,14 @@ describe('UserService.findAll — single combined search (name OR email OR mobil
     it("looks up the page's roles in ONE batched query for exactly the users on the page — a role search never narrows a user's roles in the response", async () => {
       page = { items: [{ id: 1, firstName: 'A', lastName: 'B' }, { id: 2, firstName: 'C', lastName: 'D' }], total: 2 };
 
-      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', ['search.query']: 'fin' } as any);
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'fin' } as any);
 
       expect(userRoleService.getRolesForUsers).toHaveBeenCalledTimes(1);
       expect(userRoleService.getRolesForUsers).toHaveBeenCalledWith([1, 2]);
     });
 
     it('does not look up roles at all for an empty page', async () => {
-      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', ['search.query']: 'nobody' } as any);
+      await service.findAll({ page: 1, limit: 10, sortOrder: 'DESC', search: 'nobody' } as any);
 
       expect(userRoleService.getRolesForUsers).not.toHaveBeenCalled();
     });
@@ -239,13 +252,13 @@ describe('UserService.findAll — single combined search (name OR email OR mobil
   });
 
   // A SUPER_ADMIN account is invisible to anyone who is not a super administrator — in the list and in its count.
-  describe('SUPER_ADMIN accounts are hidden from a viewer who is not a super administrator', () => {
+  describe('platform accounts — SUPER_ADMIN and SYSTEM_ADMIN holders — are hidden from a business viewer; the owner\'s account from every viewer but a super administrator', () => {
     const delegated: Actor = { kind: 'user', id: 2, roleNames: ['USER_MANAGER'] };
     const superAdmin: Actor = { kind: 'user', id: 1, roleNames: ['SUPER_ADMIN'] };
     const secondarySuperAdmin: Actor = { kind: 'user', id: 3, roleNames: ['USER_MANAGER', 'SUPER_ADMIN'] };
     const query = { page: 1, limit: 10, sortOrder: 'DESC' } as any;
 
-    it('adds one NOT EXISTS over the live role assignments, matched on the EXACT role name, for any other viewer', async () => {
+    it('adds one NOT EXISTS over the live role assignments, matched on the EXACT role names of the platform roles, for a business viewer', async () => {
       await service.findAll(query, delegated);
 
       expect(andWhereCalls).toHaveLength(1);
@@ -254,27 +267,34 @@ describe('UserService.findAll — single combined search (name OR email OR mobil
       expect(sql).toMatch(/ur_admin\.user_id\s*=\s*user\.id/);
       expect(sql).toMatch(/ur_admin\.deleted_at IS NULL/);
       expect(sql).toMatch(/r_admin\.deleted_at IS NULL/);
-      expect(sql).toMatch(/BINARY r_admin\.role_name = :administratorRole0/);
-      expect(params).toEqual({ administratorRole0: 'SUPER_ADMIN' });
+      expect(sql).toMatch(/BINARY r_admin\.role_name IN \(:\.\.\.platformRoleNames\)/);
+      expect(params).toEqual({ platformRoleNames: ['SUPER_ADMIN', 'SYSTEM_ADMIN'] });
       // still no join: the page keeps one row per user
       expect(joinCalls).toEqual([]);
     });
 
-    it('hides nothing from a super administrator (even by a secondary role), from the system, or when there is no viewer', async () => {
+    it('lists the SYSTEM scope to a super administrator (even by a secondary role) — an EXISTS over a platform role, with the owner\'s own account NOT excluded — and filters nothing for the system or when there is no viewer', async () => {
       await service.findAll(query, superAdmin);
       await service.findAll(query, secondarySuperAdmin);
+
+      expect(andWhereCalls).toHaveLength(2);
+      for (const call of andWhereCalls) {
+        expect(call.sql).toMatch(/^\s*EXISTS\s*\(/);
+        expect(call.params).toEqual({ platformRoleNames: ['SUPER_ADMIN', 'SYSTEM_ADMIN'] });
+      }
+
+      andWhereCalls.length = 0;
       await service.findAll(query, SYSTEM_ACTOR);
       await service.findAll(query);
-
       expect(andWhereCalls).toHaveLength(0);
     });
 
     it('combines with the search term — both conditions apply', async () => {
-      await service.findAll({ ...query, ['search.query']: 'fin' }, delegated);
+      await service.findAll({ ...query, search: 'fin' }, delegated);
 
       expect(andWhereCalls).toHaveLength(2);
       expect(andWhereCalls.some((call) => /NOT EXISTS/.test(call.sql))).toBe(true);
-      expect(andWhereCalls.some((call) => call.params?.term === '%fin%')).toBe(true);
+      expect(andWhereCalls.some((call) => call.params?.w0 === '%fin%')).toBe(true);
     });
   });
 });

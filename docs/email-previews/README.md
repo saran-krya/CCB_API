@@ -1,7 +1,8 @@
 # E-mail previews
 
-Generated on 2026-11-12 by the running API (`POST /email-templates/preview`, the same renderer that sends the real e-mails) from the 12 built-in
-templates, with the **default** brand (company name "CCB", header #1F2937, button #185FA5) and the sample values the editor's Preview uses (the link
+Generated on 2026-11-12 by the running API (`POST /email-templates/preview`, the same renderer that sends the real e-mails) from the 12 invitation-flow
+templates that existed then (the catalogue now has 22: Password Recovery, Customer Activation, Customer Activation (Security Deposit), Approval Overdue and
+Approval Escalated are not in this folder — preview them in Email templates, or from Event assignments), with the **default** brand (company name "CCB", header #1F2937, button #185FA5) and the sample values the editor's Preview uses (the link
 in them does not work). Open the `.html` files in a browser; the `.txt` files are the plain-text alternatives that go out with each message.
 
 | Message | Language | File | Subject (with the sample brand) |

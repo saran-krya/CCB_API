@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/decorators/permission.decorator';
@@ -12,6 +13,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('SFTP Files')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'sftp/files', version: '1' })
 export class SftpFileListController {
   constructor(private readonly fileList: SftpFileListService) {}

@@ -19,7 +19,7 @@ export enum CoolingServiceAgreementAction {
 @Entity('cooling_service_agreement_history')
 export class CoolingServiceAgreementHistory extends BaseEntity {
   @ManyToOne(() => CoolingServiceAgreement, { nullable: false, onDelete: 'CASCADE' })
-  @JoinColumn({ name: 'agreement_id' })
+  @JoinColumn({ name: 'agreement_id', foreignKeyConstraintName: 'FK_csah_agreement' })
   agreement!: CoolingServiceAgreement;
 
   @Column({ name: 'action_type', type: 'enum', enum: CoolingServiceAgreementAction })

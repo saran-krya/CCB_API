@@ -1,13 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { IsNull, MoreThanOrEqual, Repository } from 'typeorm';
+import { Repository, SelectQueryBuilder } from 'typeorm';
 import { AuditLogQueryService } from '../../audit/audit-log-query.service';
+import { AUDIT_SCOPE } from '../../audit/audit-scope';
 import { RefreshToken } from '../../auth/entities/refresh-token.entity';
 import { PRINCIPAL_TYPE } from '../../common/constants/auth.constants';
 import { ROLES } from '../../common/constants/global';
-import { Policy } from '../iam/entities/policy.entity';
 import { PModule } from '../pmodules/entities/pmodule.entity';
-import { Role } from '../role/entities/role.entity';
 import { SystemHealthService } from '../system-health/system-health.service';
 import { User } from '../user/entities/user.entity';
 import { UserRole } from '../user-role/entities/user-role.entity';
@@ -23,9 +22,13 @@ export const DASHBOARD_RECENT_ACTIVITY_COUNT = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * The SUPER_ADMIN dashboard section: internal-user statistics, access configuration, the module catalog, the latest audit
+ * The SUPER_ADMIN dashboard section: platform-administrator statistics, the live staff sessions, the module catalog, the latest audit
  * entries and system health. Read-only and uncached — each figure is a count over the live tables (or a live health probe)
  * taken when the dashboard is opened, so nothing on it is hardcoded or stale.
+ *
+ * It is the PLATFORM's view and holds no business figure: the user counts are of the platform administrators (the accounts that hold SUPER_ADMIN — the only
+ * accounts a platform administrator administers), the business's own roles and policies are not counted at all (they are the BUSINESS_ADMIN's), and the recent
+ * activity is the platform audit trail's (audit-scope.ts) — no business entry.
  */
 @Injectable()
 export class PlatformDashboardService {
@@ -33,8 +36,6 @@ export class PlatformDashboardService {
     @InjectRepository(User) private readonly users: Repository<User>,
     @InjectRepository(UserRole) private readonly userRoles: Repository<UserRole>,
     @InjectRepository(RefreshToken) private readonly refreshTokens: Repository<RefreshToken>,
-    @InjectRepository(Role) private readonly roles: Repository<Role>,
-    @InjectRepository(Policy) private readonly policies: Repository<Policy>,
     @InjectRepository(PModule) private readonly modules: Repository<PModule>,
     private readonly auditLogs: AuditLogQueryService,
     private readonly health: SystemHealthService,
@@ -51,26 +52,23 @@ export class PlatformDashboardService {
       mustChangePassword,
       signedInRecently,
       neverSignedIn,
-      roles,
-      policies,
       activeStaffSessions,
       totalModules,
       activeModules,
       recentActivity,
       health,
     ] = await Promise.all([
-      this.users.count(),
-      this.users.count({ where: { active: true } }),
+      this.platformAdministrators().getCount(),
+      this.platformAdministrators().andWhere('user.active = :active', { active: true }).getCount(),
       this.countActiveSuperAdmins(),
-      this.users.count({ where: { active: true, mustChangePassword: true } }),
-      this.users.count({ where: { active: true, lastLoginAt: MoreThanOrEqual(since) } }),
-      this.users.count({ where: { active: true, lastLoginAt: IsNull() } }),
-      this.roles.count(),
-      this.policies.count(),
+      this.platformAdministrators().andWhere('user.active = :active AND user.mustChangePassword = :mustChange', { active: true, mustChange: true }).getCount(),
+      this.platformAdministrators().andWhere('user.active = :active AND user.lastLoginAt >= :since', { active: true, since }).getCount(),
+      this.platformAdministrators().andWhere('user.active = :active AND user.lastLoginAt IS NULL', { active: true }).getCount(),
       this.countActiveStaffSessions(now),
       this.modules.count(),
       this.modules.count({ where: { isActive: true } }),
-      this.auditLogs.recent(DASHBOARD_RECENT_ACTIVITY_COUNT),
+      // The PLATFORM trail only: the platform administrator reads no business activity, not even in a recent-activity widget.
+      this.auditLogs.recent(DASHBOARD_RECENT_ACTIVITY_COUNT, AUDIT_SCOPE.PLATFORM),
       this.health.summary(),
     ]);
 
@@ -88,7 +86,7 @@ export class PlatformDashboardService {
     return {
       generatedAt: now.toISOString(),
       users: userStats,
-      access: { roles, policies, activeStaffSessions },
+      access: { activeStaffSessions },
       modules: { total: totalModules, active: activeModules },
       alerts: buildPlatformAlerts(userStats, health),
       recentActivity,
@@ -96,11 +94,27 @@ export class PlatformDashboardService {
     };
   }
 
+  /** The platform administrators: the accounts that hold SUPER_ADMIN (NOT a join — one row per account, however many roles it holds). A fresh builder per call, so each count adds its own conditions. */
+  private platformAdministrators(): SelectQueryBuilder<User> {
+    return this.users.createQueryBuilder('user').where(
+      `EXISTS (
+        SELECT 1
+        FROM user_roles ur_platform
+        INNER JOIN roles r_platform ON r_platform.id = ur_platform.role_id AND r_platform.deleted_at IS NULL
+        WHERE ur_platform.user_id = user.id
+          AND ur_platform.deleted_at IS NULL
+          AND BINARY r_platform.role_name = :platformRole
+      )`,
+      { platformRole: ROLES.SUPER_ADMIN },
+    );
+  }
+
   private countActiveSuperAdmins(): Promise<number> {
     return this.userRoles
       .createQueryBuilder('ur')
       .innerJoin('ur.user', 'user', 'user.active = :active AND user.deletedAt IS NULL', { active: true })
-      .innerJoin('ur.role', 'role', 'role.roleName = :roleName', { roleName: ROLES.SUPER_ADMIN })
+      // BINARY: only the exact SUPER_ADMIN row counts (the database compares names case- and accent-insensitively — administrator-roles.ts).
+      .innerJoin('ur.role', 'role', 'BINARY role.roleName = :roleName', { roleName: ROLES.SUPER_ADMIN })
       .getCount();
   }
 

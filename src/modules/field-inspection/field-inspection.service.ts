@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { FieldInspectionRequest } from './entities/field-inspection-request.entity';
-import { MeterReading, ReadingApprovalStatus, ReadingValidationStatus } from '../sftp/entities/meter-reading.entity';
+import { MeterReading, ReadingValidationStatus, UNRESOLVED_READING_STATUSES } from '../sftp/entities/meter-reading.entity';
 import { Property } from '../property/entities/property.entity';
 import { User } from '../user/entities/user.entity';
 import { LovService } from '../lov/lov.service';
@@ -51,7 +51,7 @@ export class FieldInspectionService {
       .leftJoinAndSelect('r.propertyUnit', 'unit')
       .where('r.property_id = :propertyId', { propertyId })
       .andWhere('r.validation_status = :status', { status: ReadingValidationStatus.ANOMALY })
-      .andWhere('r.approval_status = :approval', { approval: ReadingApprovalStatus.PENDING })
+      .andWhere('r.approval_status IN (:...unresolvedStatuses)', { unresolvedStatuses: UNRESOLVED_READING_STATUSES })
       .orderBy('r.reading_date', SORT_ORDER.DESC);
 
     if (excludeIds.length > 0) {

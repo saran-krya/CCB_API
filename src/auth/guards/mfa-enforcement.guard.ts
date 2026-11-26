@@ -5,7 +5,7 @@ import { ENV_KEY } from '../../common/constants/env.constants';
 import { ALLOW_PENDING_MFA_ENROLLMENT_KEY } from '../../common/decorators/allow-pending-mfa-enrollment.decorator';
 import { AuthPrincipal } from '../interfaces/authenticated-user.interface';
 import { PRINCIPAL_TYPE } from '../../common/constants/auth.constants';
-import { ROLES } from '../../common/constants/global';
+import { isAdministratorRoleName } from '../../common/security/administrator-roles';
 
 /** Machine-readable code of the 403 this guard raises — mirrors PASSWORD_CHANGE_REQUIRED exactly; the web app
  *  keys its redirect to the MFA-enrollment screen on it. */
@@ -36,7 +36,7 @@ export class MfaEnforcementGuard implements CanActivate {
     const user = context.switchToHttp().getRequest<{ user?: AuthPrincipal }>().user;
     if (!user || user.type === PRINCIPAL_TYPE.CUSTOMER) return true;
     if (user.mfaEnabled) return true;
-    if (!(user.roleNames ?? [user.roleName]).includes(ROLES.SUPER_ADMIN)) return true;
+    if (!(user.roleNames ?? [user.roleName]).some(isAdministratorRoleName)) return true;
 
     const allowed = this.reflector.getAllAndOverride<boolean>(ALLOW_PENDING_MFA_ENROLLMENT_KEY, [
       context.getHandler(),

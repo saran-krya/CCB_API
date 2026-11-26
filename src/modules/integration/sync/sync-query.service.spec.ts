@@ -1,20 +1,24 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Actor } from '../../../common/security/actor';
 import { MappedEntityType } from '../entities/entity-source-mapping.entity';
+import { SyncExecutionStatus } from '../entities/sync-execution.entity';
 import { ConflictResolution, SyncRecordAction, SyncRecordResult } from '../entities/sync-record-result.entity';
 import { ListSyncExecutionsQueryDto, ListSyncRecordResultsQueryDto } from '../dto/sync-query.dto';
+import { BUSINESS_ACCESS, PLATFORM_ACCESS } from '../integration-source-access';
+import { INTEGRATION_ACCESS_MESSAGE } from '../integration.constants';
 import { SyncQueryService } from './sync-query.service';
 
 /**
  * Behavior coverage for SyncQueryService itself — NOT a permission spec. This service is not route-gated;
- * `SyncController` above it carries the class-level `@Roles(...ADMINISTRATOR_ROLES)` (see
- * sync-controller-permission.spec.ts). All three constructor dependencies are plain jest.fn()-based mocks,
+ * `SyncController` above it names INTEGRATION_SOURCE_SYNC / INTEGRATION_SOURCE_VIEW on every route (see
+ * sync-controller-permission.spec.ts); the service only decides how a run's technical error text is shown
+ * to the caller's access. All three constructor dependencies are plain jest.fn()-based mocks,
  * not the in-memory fake repos sync-orchestrator.service.spec.ts uses — this service's own logic (guard
  * clauses, which fields get written, which query builder gets which where-clause) is simple enough to assert
  * directly against mock calls.
  */
 describe('SyncQueryService', () => {
-  let executionsRepo: { createQueryBuilder: jest.Mock };
+  let executionsRepo: { createQueryBuilder: jest.Mock; findOne: jest.Mock };
   let recordResultsRepo: { findOne: jest.Mock; save: jest.Mock; createQueryBuilder: jest.Mock };
   let auditService: { record: jest.Mock };
   let hierarchyUpdate: jest.Mock;
@@ -64,7 +68,7 @@ describe('SyncQueryService', () => {
   };
 
   beforeEach(() => {
-    executionsRepo = { createQueryBuilder: jest.fn() };
+    executionsRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
     recordResultsRepo = { findOne: jest.fn(), save: jest.fn(), createQueryBuilder: jest.fn() };
     auditService = { record: jest.fn().mockResolvedValue(undefined) };
     hierarchyUpdate = jest.fn().mockResolvedValue(undefined);
@@ -211,6 +215,103 @@ describe('SyncQueryService', () => {
       await service.listExecutions(7, { page: 1, limit: 20, sortBy: '(SELECT 1); DROP TABLE sync_executions; --' } as ListSyncExecutionsQueryDto);
 
       expect(qb.orderBy).toHaveBeenCalledWith('e.startedAt', 'DESC');
+    });
+  });
+
+  describe('a run\'s technical error text (docs/INTEGRATION_RESPONSIBILITIES.md)', () => {
+    const TECHNICAL = 'connect ECONNREFUSED 10.0.0.5:443 (feed.internal)';
+    const failedRun = (overrides: Record<string, unknown> = {}) => ({
+      id: 9,
+      triggerType: 'manual',
+      syncType: 'full',
+      entityTypes: ['communities'],
+      status: SyncExecutionStatus.FAILED,
+      startedAt: new Date('2026-01-01T00:00:00.000Z'),
+      finishedAt: new Date('2026-01-01T00:00:05.000Z'),
+      recordsFetched: 0,
+      recordsCreated: 0,
+      recordsUpdated: 0,
+      recordsSkipped: 0,
+      recordsFailed: 0,
+      errorSummary: TECHNICAL,
+      triggeredBy: 7,
+      ...overrides,
+    });
+    const listOne = async (run: unknown, ...access: [] | [typeof BUSINESS_ACCESS]) => {
+      executionsRepo.createQueryBuilder.mockReturnValue(makeQueryBuilderStub([[run], 1]));
+      return (await service.listExecutions(7, { page: 1, limit: 20 } as ListSyncExecutionsQueryDto, ...access)).items[0];
+    };
+
+    it('the business reads a neutral sentence, never the host, port or account the text names', async () => {
+      const item = await listOne(failedRun(), BUSINESS_ACCESS);
+
+      expect(item.errorSummary).toBe(INTEGRATION_ACCESS_MESSAGE.ERROR_DETAIL_HIDDEN);
+      expect(JSON.stringify(item)).not.toContain('10.0.0.5');
+    });
+
+    it('the platform administrator reads the technical text', async () => {
+      expect((await listOne(failedRun(), PLATFORM_ACCESS)).errorSummary).toBe(TECHNICAL);
+    });
+
+    it('a caller that passes no access gets the restrictive view: forgetting it hides the text, it does not leak it', async () => {
+      expect((await listOne(failedRun())).errorSummary).toBe(INTEGRATION_ACCESS_MESSAGE.ERROR_DETAIL_HIDDEN);
+    });
+
+    it('a run with no error shows none to either side', async () => {
+      expect((await listOne(failedRun({ errorSummary: null }), BUSINESS_ACCESS)).errorSummary).toBeNull();
+      expect((await listOne(failedRun({ errorSummary: null }), PLATFORM_ACCESS)).errorSummary).toBeNull();
+    });
+
+    it('getExecution applies the same rule', async () => {
+      executionsRepo.findOne.mockResolvedValue({ ...failedRun(), source: { id: 7 } });
+
+      expect((await service.getExecution(9, BUSINESS_ACCESS)).errorSummary).toBe(INTEGRATION_ACCESS_MESSAGE.ERROR_DETAIL_HIDDEN);
+      expect((await service.getExecution(9, PLATFORM_ACCESS)).errorSummary).toBe(TECHNICAL);
+    });
+  });
+
+  describe('connectionHealth() — what the connection did on the latest run', () => {
+    const latest = (overrides: Record<string, unknown>) => executionsRepo.findOne.mockResolvedValue({ id: 1, startedAt: new Date('2026-01-01T00:00:00.000Z'), errorSummary: null, ...overrides });
+
+    it('"never" when the source has not run', async () => {
+      executionsRepo.findOne.mockResolvedValue(null);
+
+      expect(await service.connectionHealth(7)).toEqual({ state: 'never', lastAttemptAt: null, lastError: null });
+    });
+
+    it('reads only the latest run of that source', async () => {
+      latest({ status: SyncExecutionStatus.SUCCEEDED });
+
+      await service.connectionHealth(7);
+
+      expect(executionsRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { source: { id: 7 } }, order: { startedAt: 'DESC' } }));
+    });
+
+    it('"ok" after a run that succeeded, and after one whose RECORDS failed (the source was reached — that is the business\'s to read)', async () => {
+      latest({ status: SyncExecutionStatus.SUCCEEDED });
+      expect((await service.connectionHealth(7)).state).toBe('ok');
+
+      latest({ status: SyncExecutionStatus.PARTIALLY_FAILED });
+      expect((await service.connectionHealth(7)).state).toBe('ok');
+
+      latest({ status: SyncExecutionStatus.FAILED, errorSummary: null });
+      expect((await service.connectionHealth(7)).state).toBe('ok');
+    });
+
+    it('"failing", with the technical text, when the run died before it read a record', async () => {
+      latest({ status: SyncExecutionStatus.FAILED, errorSummary: 'The external system responded with HTTP 401 while fetching communities.' });
+
+      expect(await service.connectionHealth(7)).toEqual({
+        state: 'failing',
+        lastAttemptAt: '2026-01-01T00:00:00.000Z',
+        lastError: 'The external system responded with HTTP 401 while fetching communities.',
+      });
+    });
+
+    it('"running" while a run is in progress', async () => {
+      latest({ status: SyncExecutionStatus.RUNNING });
+
+      expect((await service.connectionHealth(7)).state).toBe('running');
     });
   });
 

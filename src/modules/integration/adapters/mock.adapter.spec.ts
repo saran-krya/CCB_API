@@ -146,9 +146,7 @@ describe('MockAdapter (Phase 2 — Integration Synchronization Engine, controlle
     });
 
     const parentCases: [MappedEntityType, string][] = [
-      [MappedEntityType.DEVELOPMENT, 'communities'],
-      [MappedEntityType.PHASE, 'developments'],
-      [MappedEntityType.PROPERTY, 'phases'],
+      [MappedEntityType.PROPERTY, 'communities'],
       [MappedEntityType.UNIT, 'properties'],
     ];
 
@@ -182,14 +180,14 @@ describe('MockAdapter (Phase 2 — Integration Synchronization Engine, controlle
   describe('fetchPage — authConfig.mockOrphanExternalIds', () => {
     it('gives exactly the listed external id a parentExternalId that does not exist anywhere in the dataset', async () => {
       const result = await adapter.fetchPage({
-        authConfig: { mockRecordCount: 5, mockOrphanExternalIds: ['developments-2'] },
-        entityType: MappedEntityType.DEVELOPMENT,
+        authConfig: { mockRecordCount: 5, mockOrphanExternalIds: ['properties-2'] },
+        entityType: MappedEntityType.PROPERTY,
         pageSize: 100,
       });
       const byId = new Map(result.records.map((r) => [r.externalId, r]));
 
-      expect(byId.get('developments-2')?.parentExternalId).toBe('communities-nonexistent');
-      for (const id of ['developments-0', 'developments-1', 'developments-3', 'developments-4']) {
+      expect(byId.get('properties-2')?.parentExternalId).toBe('communities-nonexistent');
+      for (const id of ['properties-0', 'properties-1', 'properties-3', 'properties-4']) {
         expect(byId.get(id)?.parentExternalId).toBe('communities-0');
       }
 

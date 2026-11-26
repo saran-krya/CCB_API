@@ -19,6 +19,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import { IsAmountOrPercentage } from '../../../common/validators/amount-or-percentage.validator';
 import { IsPositiveWhenEnabled } from '../../../common/validators/is-positive-when-enabled.validator';
 import {
@@ -162,7 +164,23 @@ export class RejectTariffDto {
   rejectionNotes!: string;
 }
 
+/**
+ * The fields the Tariffs list (and the approval queue built on it) can be sorted by (`sortBy`) → the column each sorts on. The list's query contract:
+ * anything else is a 400. `submittedBy` / `approvedBy` sort on the joined user's first name.
+ */
+export const TARIFF_SORT_COLUMNS = {
+  businessCode: 'master.businessCode',
+  ...aliasColumns('version', ['name', 'status', 'version', 'propertyType', 'rateType', 'applicability', 'effectiveFrom', 'effectiveTo', 'submittedOn', 'approvalDate', 'rejectionReason', 'createdAt']),
+  submittedBy: 'submittedBy.firstName',
+  approvedBy: 'approvedBy.firstName',
+} as const;
+/** What the Tariffs `search` looks in — every word must match one of these. */
+export const TARIFF_SEARCH_COLUMNS = ['version.name', 'master.business_code'] as const;
+
 export class TariffQueryDto extends BasePaginationDto {
+  @SortableBy(TARIFF_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional({ enum: TariffStatus })
   @IsOptional()
   @IsEnum(TariffStatus)

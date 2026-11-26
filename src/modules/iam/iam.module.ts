@@ -13,7 +13,11 @@ import { User } from '../user/entities/user.entity';
 import { Action } from '../actions/entities/action.entity';
 import { IamService } from './iam.service';
 import { AssignmentBoundaryService } from './assignment-boundary.service';
+import { BusinessAdminProvisioningService } from './business-admin-provisioning.service';
+import { SystemAdminProvisioningService } from './system-admin-provisioning.service';
+import { PolicyAccessService } from './policy-access.service';
 import { PolicyQueryService } from './policy-query.service';
+import { PolicyPermissionsService } from './policy-permissions.service';
 import { UserInlinePolicyService } from './user-inline-policy.service';
 import { RoleInlinePolicyService } from './role-inline-policy.service';
 import { PolicyController, RolePolicyController } from './policy.controller';
@@ -45,7 +49,10 @@ import { AuditModule } from '../../audit/audit.module';
     PolicyController, ResourceController, RolePolicyController, UserInlinePolicyController,
     RoleInlinePolicyController, UserPermissionsController,
   ],
-  providers: [IamService, AssignmentBoundaryService, PolicyQueryService,UserInlinePolicyService, RoleInlinePolicyService, UserPermissionsService],
-  exports: [IamService, AssignmentBoundaryService],
+  providers: [
+    IamService, AssignmentBoundaryService, BusinessAdminProvisioningService, SystemAdminProvisioningService, PolicyAccessService, PolicyQueryService, PolicyPermissionsService,
+    UserInlinePolicyService, RoleInlinePolicyService, UserPermissionsService,
+  ],
+  exports: [IamService, AssignmentBoundaryService, BusinessAdminProvisioningService, SystemAdminProvisioningService],
 })
 export class IamModule {}

@@ -33,7 +33,7 @@ describe('RolePermissionsService audit trail', () => {
     createQueryBuilder: jest.Mock;
   };
   let manager: { getRepository: jest.Mock };
-  // The catalogue lookups of the administration-permissions guard: by default nothing in the saved tree is an administration code.
+  // The catalogue lookups of the platform-permissions guard: by default nothing in the saved tree is a platform code.
   let actionCatalog: { find: jest.Mock };
   let subModuleCatalog: { find: jest.Mock };
   let screenCatalog: { find: jest.Mock };
@@ -216,30 +216,25 @@ describe('RolePermissionsService audit trail', () => {
       expect(auditService.record).not.toHaveBeenCalled();
     });
 
-    it("refuses to rename SUPER_ADMIN to anything else, before any write or audit", async () => {
+    // The permission-tree editor is the BUSINESS administrator's (RolePermissionsController is @Roles(BUSINESS_ADMIN)): the platform role is not found through it by anyone — a
+    // 404 before anything else is looked at, so neither a rename attempt nor a resubmitted tree can reach it.
+    it("does not find the SUPER_ADMIN role through the editor at all (404) — whether the request renames it or not — before any write or audit", async () => {
       roleRepo.findOne.mockResolvedValue({ id: 1, roleName: 'SUPER_ADMIN', roleDescription: '', userCategoryId: 1 } as Role);
 
       await expect(
         service.updateRolePermissions(1, { roleName: 'Root', screenPermissionList: [] } as any, 9),
-      ).rejects.toThrow(ConflictException);
-
-      expect(roleRepo.save).not.toHaveBeenCalled();
-      expect(auditService.record).not.toHaveBeenCalled();
-    });
-
-    it('allows saving SUPER_ADMIN when roleName is resubmitted unchanged', async () => {
-      roleRepo.findOne.mockResolvedValue({ id: 1, roleName: 'SUPER_ADMIN', roleDescription: '', userCategoryId: 1 } as Role);
-      roleRepo.save.mockResolvedValue({ id: 1, roleName: 'SUPER_ADMIN' });
-
+      ).rejects.toThrow(NotFoundException);
       await expect(
         service.updateRolePermissions(1, { roleName: 'SUPER_ADMIN', roleDescription: 'Updated', screenPermissionList: [] } as any, 9),
-      ).resolves.toBeDefined();
+      ).rejects.toThrow(NotFoundException);
 
-      expect(roleRepo.save).toHaveBeenCalled();
+      expect(roleRepo.save).not.toHaveBeenCalled();
+      expect(rolePermissionRepo.save).not.toHaveBeenCalled();
+      expect(auditService.record).not.toHaveBeenCalled();
     });
   });
 
-  // The administration console's permissions (Users, Roles, Policies — iam/administration-permissions.ts) belong to SUPER_ADMIN alone: the
+  // The PLATFORM permissions (the system permission catalogue — iam/administration-permissions.ts) belong to SUPER_ADMIN alone: the
   // legacy permission tree neither saves them for any other role nor shows them.
   describe('administration permissions', () => {
     const tree = (overrides: Record<string, unknown> = {}) =>
@@ -248,10 +243,10 @@ describe('RolePermissionsService audit trail', () => {
     it('refuses (400) to save an administration permission for a new role — nothing is written or audited', async () => {
       roleRepo.findOne.mockResolvedValue(null);
       roleRepo.save.mockResolvedValue(ROLE);
-      actionCatalog.find.mockResolvedValue([{ id: 100, code: 'CREATE_USER' }]);
+      actionCatalog.find.mockResolvedValue([{ id: 100, code: 'VIEW_RESOURCE' }]);
 
       await expect(service.savePermissions(tree(), 7)).rejects.toThrow(BadRequestException);
-      await expect(service.savePermissions(tree(), 7)).rejects.toThrow(/CREATE_USER/);
+      await expect(service.savePermissions(tree(), 7)).rejects.toThrow(/VIEW_RESOURCE/);
 
       expect(rolePermissionRepo.save).not.toHaveBeenCalled();
       expect(auditService.record).not.toHaveBeenCalled();
@@ -260,8 +255,8 @@ describe('RolePermissionsService audit trail', () => {
     it('refuses an administration page (System Admin > User Management) and its screen the same way, on update', async () => {
       roleRepo.findOne.mockResolvedValue({ ...ROLE });
       roleRepo.save.mockResolvedValue(ROLE);
-      subModuleCatalog.find.mockResolvedValue([{ id: 5, code: 'USER_MANAGEMENT' }]);
-      screenCatalog.find.mockResolvedValue([{ id: 10, code: 'USER_LIST' }]);
+      subModuleCatalog.find.mockResolvedValue([{ id: 5, code: 'RESOURCE_CATALOG' }]);
+      screenCatalog.find.mockResolvedValue([{ id: 10, code: 'RESOURCE' }]);
 
       await expect(
         service.updateRolePermissions(
@@ -269,7 +264,7 @@ describe('RolePermissionsService audit trail', () => {
           tree({ screenPermissionList: [{ moduleId: 1, hasAccess: true, subModule: [{ subModuleId: 5, hasAccess: true, screens: [{ screenId: 10, hasAccess: true, actions: [] }] }], screens: [] }] }),
           9,
         ),
-      ).rejects.toThrow(/USER_LIST, USER_MANAGEMENT/);
+      ).rejects.toThrow(/RESOURCE, RESOURCE_CATALOG/);
 
       expect(rolePermissionRepo.save).not.toHaveBeenCalled();
       expect(auditService.record).not.toHaveBeenCalled();
@@ -283,20 +278,21 @@ describe('RolePermissionsService audit trail', () => {
       await expect(service.updateRolePermissions(ROLE.id, tree(), 9)).resolves.toBeDefined();
     });
 
-    it('lets SUPER_ADMIN keep them — the administrator role is never asked', async () => {
+    it('the SUPER_ADMIN role is not edited through this tree by anyone (404) — it holds its platform permissions through its system policy — and the catalogue is never asked', async () => {
       roleRepo.findOne.mockResolvedValue({ id: 1, roleName: 'SUPER_ADMIN', roleDescription: '', userCategoryId: 1 } as Role);
       roleRepo.save.mockResolvedValue({ id: 1, roleName: 'SUPER_ADMIN' });
-      actionCatalog.find.mockResolvedValue([{ id: 100, code: 'CREATE_USER' }]);
+      actionCatalog.find.mockResolvedValue([{ id: 100, code: 'VIEW_RESOURCE' }]);
 
-      await expect(service.updateRolePermissions(1, tree({ roleName: 'SUPER_ADMIN' }), 9)).resolves.toBeDefined();
+      await expect(service.updateRolePermissions(1, tree({ roleName: 'SUPER_ADMIN' }), 9)).rejects.toThrow(NotFoundException);
       expect(actionCatalog.find).not.toHaveBeenCalled();
+      expect(rolePermissionRepo.save).not.toHaveBeenCalled();
     });
   });
 
   describe('the permission tree', () => {
-    const adminSubModule = { id: 10, pModuleId: 1, code: 'USER_MANAGEMENT', name: 'Users', icon: null, url: null, displayOrder: 1 };
+    const adminSubModule = { id: 10, pModuleId: 1, code: 'RESOURCE_CATALOG', name: 'Resource Catalog', icon: null, url: null, displayOrder: 1 };
     const businessSubModule = { id: 11, pModuleId: 1, code: 'ATTRIBUTES', name: 'Attributes', icon: null, url: null, displayOrder: 5 };
-    const adminScreen = { id: 20, subModuleId: 10, pModuleId: null, code: 'USER_LIST', name: 'Userslist', url: '/system-admin/users' };
+    const adminScreen = { id: 20, subModuleId: 10, pModuleId: null, code: 'RESOURCE', name: 'Resources', url: '/system-admin/resources' };
     const actionRow = (id: number, code: string, screenId: number) => ({ id, code, name: code, screenId, parentActionId: null, displayOrder: id });
 
     // The tree service reads through its own injected repositories, so this block builds one with real find mocks.
@@ -305,7 +301,7 @@ describe('RolePermissionsService audit trail', () => {
         rolePermission: { find: jest.fn().mockResolvedValue([]) },
         role: { findOne: jest.fn().mockResolvedValue(role) },
         subModule: { find: jest.fn().mockResolvedValue([adminSubModule, businessSubModule]) },
-        action: { find: jest.fn().mockResolvedValue([actionRow(30, 'VIEW_USER', 20), actionRow(31, 'VIEW_CUSTOMER', 21)]) },
+        action: { find: jest.fn().mockResolvedValue([actionRow(30, 'VIEW_RESOURCE', 20), actionRow(31, 'VIEW_CUSTOMER', 21)]) },
         pModule: { find: jest.fn().mockResolvedValue([{ id: 1, moduleName: 'System Admin', displayOrder: 99, icon: null, url: null, code: 'SYSTEM_ADMIN' }]) },
         screen: { find: jest.fn().mockResolvedValue([adminScreen, { id: 21, subModuleId: 11, pModuleId: null, code: 'ATTRIBUTES', name: 'Attributes', url: null }]) },
       };
@@ -343,11 +339,16 @@ describe('RolePermissionsService audit trail', () => {
       expect(subModuleCodes(result)).toEqual(['ATTRIBUTES']);
     });
 
-    it('lists everything for SUPER_ADMIN, in the editor too', async () => {
-      const result = await (await buildTree({ id: 1, roleName: 'SUPER_ADMIN' })).getPermissionTree(1, { forEditing: true });
+    it('the EDITOR does not find the platform role (SUPER_ADMIN): its tree is a 404 — the editor is the business administrator\'s', async () => {
+      await expect((await buildTree({ id: 1, roleName: 'SUPER_ADMIN' })).getPermissionTree(1, { forEditing: true })).rejects.toThrow(NotFoundException);
+    });
 
-      expect(subModuleCodes(result)).toEqual(['USER_MANAGEMENT', 'ATTRIBUTES']);
-      expect(actionCodes(result)).toEqual(['VIEW_USER', 'VIEW_CUSTOMER']);
+    it('a read that is NOT the editor still lists everything for the SUPER_ADMIN role (its own legacy permissions, the navigation)', async () => {
+      const result = await (await buildTree({ id: 1, roleName: 'SUPER_ADMIN' })).getPermissionTree(1);
+
+      expect(subModuleCodes(result)).toEqual(['RESOURCE_CATALOG', 'ATTRIBUTES']);
+      expect(actionCodes(result)).toEqual(['VIEW_RESOURCE', 'VIEW_CUSTOMER']);
+      expect(result.isSystem).toBe(true);
     });
 
     // REGRESSION: the static navigation catalog (GET /auth/me/nav-catalog -> getAllMenus) is built from this tree for EVERY session. It once lost the
@@ -355,18 +356,18 @@ describe('RolePermissionsService audit trail', () => {
     describe('everything that is NOT the editor keeps the whole structure', () => {
       it('the default tree is unfiltered, for an ordinary role and for no role', async () => {
         const service = await buildTree({ id: 7, roleName: 'Finance Reviewer' });
-        expect(subModuleCodes(await service.getPermissionTree(7))).toEqual(['USER_MANAGEMENT', 'ATTRIBUTES']);
-        expect(subModuleCodes(await (await buildTree(null)).getPermissionTree())).toEqual(['USER_MANAGEMENT', 'ATTRIBUTES']);
+        expect(subModuleCodes(await service.getPermissionTree(7))).toEqual(['RESOURCE_CATALOG', 'ATTRIBUTES']);
+        expect(subModuleCodes(await (await buildTree(null)).getPermissionTree())).toEqual(['RESOURCE_CATALOG', 'ATTRIBUTES']);
       });
 
       it('the navigation catalog (getAllMenus) lists the System Admin pages and their screens and actions — it is not role-specific', async () => {
         const [systemAdmin] = await (await buildTree(null)).getAllMenus();
 
-        expect(systemAdmin.subModule.map((subModule) => subModule.code)).toEqual(['USER_MANAGEMENT', 'ATTRIBUTES']);
+        expect(systemAdmin.subModule.map((subModule) => subModule.code)).toEqual(['RESOURCE_CATALOG', 'ATTRIBUTES']);
         // getAllMenus' own return type keeps only hasAccess on a screen; the rows still carry their codes.
         const adminScreens = systemAdmin.subModule[0].screens as unknown as Array<{ code: string; actions: Array<{ code: string }> }>;
-        expect(adminScreens.map((screen) => screen.code)).toEqual(['USER_LIST']);
-        expect(adminScreens[0].actions.map((action) => action.code)).toEqual(['VIEW_USER']);
+        expect(adminScreens.map((screen) => screen.code)).toEqual(['RESOURCE']);
+        expect(adminScreens[0].actions.map((action) => action.code)).toEqual(['VIEW_RESOURCE']);
       });
     });
   });

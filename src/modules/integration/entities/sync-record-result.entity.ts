@@ -1,7 +1,7 @@
 import { Column, Entity, Index, JoinColumn, ManyToOne } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
 import { SyncExecution } from './sync-execution.entity';
-import { MappedEntityType } from './entity-source-mapping.entity';
+import { MappedEntityType, PERSISTED_ENTITY_TYPES } from './entity-source-mapping.entity';
 
 export enum SyncRecordAction {
   CREATED = 'created',
@@ -38,7 +38,7 @@ export class SyncRecordResult extends BaseEntity {
   @JoinColumn({ name: 'execution_id' })
   execution!: SyncExecution;
 
-  @Column({ name: 'entity_type', type: 'enum', enum: MappedEntityType })
+  @Column({ name: 'entity_type', type: 'enum', enum: PERSISTED_ENTITY_TYPES })
   entityType!: MappedEntityType;
 
   @Column({ name: 'external_id', type: 'varchar', length: 150 })

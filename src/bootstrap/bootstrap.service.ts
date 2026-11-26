@@ -25,6 +25,8 @@ import { CoolingServiceAgreementAction, CoolingServiceAgreementHistory } from '.
 import { User } from '../modules/user/entities/user.entity'
 import { UserRoleService } from '../modules/user-role/user-role.service'
 import { IamService } from '../modules/iam/iam.service'
+import { BusinessAdminProvisioningService } from '../modules/iam/business-admin-provisioning.service'
+import { SystemAdminProvisioningService } from '../modules/iam/system-admin-provisioning.service'
 import { SYSTEM_ACTOR } from '../common/security/actor'
 import { passwordPolicyViolations } from '../common/validators/strong-password.validator'
 import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../common/utils/business-code.util'
@@ -87,6 +89,8 @@ export class BootstrapService implements OnApplicationBootstrap {
     private readonly registrationDocumentRuleService: RegistrationDocumentRuleService,
     private readonly userRoleService: UserRoleService,
     private readonly iamService: IamService,
+    private readonly businessAdminProvisioning: BusinessAdminProvisioningService,
+    private readonly systemAdminProvisioning: SystemAdminProvisioningService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -138,6 +142,46 @@ export class BootstrapService implements OnApplicationBootstrap {
     } catch (err) {
       this.logger.error('Backfill of critical defaults failed — server will still start', err as Error)
     }
+    await this.provisionBusinessAdminRole()
+    await this.provisionSystemAdminRole()
+  }
+
+  /**
+   * The predefined SYSTEM_ADMIN role and its system policy (modules/iam/system-admin-provisioning.service.ts), after the catalogue and the SUPER_ADMIN grants are in step — the mirror of the
+   * BUSINESS_ADMIN provisioning below. Idempotent, and its own try/catch: a failure here is logged and never keeps the server from starting. A role that already carries the exact name
+   * without being system-managed is left untouched and reported (its holders would gain the platform permissions): it has to be renamed by an administrator first.
+   */
+  private async provisionSystemAdminRole(): Promise<void> {
+    try {
+      const result = await this.systemAdminProvisioning.ensureSystemAdminRole()
+      if (result.state === 'needs-adoption') {
+        this.logger.warn(
+          `A role named "${result.role.roleName}" already exists and is not system-managed (${result.holderCount} holder(s)); it was left untouched, so no SYSTEM_ADMIN accounts can be created yet. ` +
+            'Rename it (it would otherwise be treated as the predefined platform role) and restart.',
+        )
+      }
+    } catch (err) {
+      this.logger.error('Provisioning of the SYSTEM_ADMIN role failed — server will still start', err as Error)
+    }
+  }
+
+  /**
+   * The predefined BUSINESS_ADMIN role and its system policy (modules/iam/business-admin-provisioning.service.ts), after the catalogue and the
+   * SUPER_ADMIN grants are in step. Idempotent, and its own try/catch: a failure here is logged and never keeps the server from starting. A role
+   * that already carries the name without being system-managed is left untouched and reported (the initial setup adopts it on request).
+   */
+  private async provisionBusinessAdminRole(): Promise<void> {
+    try {
+      const result = await this.businessAdminProvisioning.ensureBusinessAdminRole()
+      if (result.state === 'needs-adoption') {
+        this.logger.warn(
+          `A role named "${result.role.roleName}" already exists and is not system-managed (${result.holderCount} holder(s)); it was left untouched. ` +
+            'The initial setup (Platform > Setup) can adopt it as the predefined business administrator role.',
+        )
+      }
+    } catch (err) {
+      this.logger.error('Provisioning of the BUSINESS_ADMIN role failed — server will still start', err as Error)
+    }
   }
 
   /** The temporary administrator password lives in the installer's environment only until the account has been created and its
@@ -165,6 +209,8 @@ export class BootstrapService implements OnApplicationBootstrap {
       await this.iamService.ensureResourceCatalog()
       await this.rolePermissionsService.ensureAdminGrants()
       await this.iamService.ensureAdminPolicyGrants()
+      await this.provisionBusinessAdminRole()
+      await this.provisionSystemAdminRole()
 
       if (this.seedsDefaultAdmin()) {
         const adminEmail = this.config.get<string>(

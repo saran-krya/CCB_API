@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -35,6 +36,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('Customers')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'customers', version: '1' })
 export class CustomerController {
   constructor(private readonly customers: CustomerService) {}

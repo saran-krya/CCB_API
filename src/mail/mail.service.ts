@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
-import { MailMessage, MailTemplate, MailTemplateResult } from './mail.interfaces';
+import { MailMessage } from './mail.interfaces';
 import { ENV_KEY } from '../common/constants/env.constants';
 import { TaskRunLogService } from '../task-run-log/task-run-log.service';
 import { TaskRunKind } from '../task-run-log/entities/task-run.enums';
@@ -119,6 +119,9 @@ export class MailService {
       recipientDomain: domainOf(message.to),
       summarize: (result) => (result.sent ? null : result.error ?? 'send failed'),
       isFailure: (result) => !result.sent,
+      eventCode: message.eventCode,
+      templateKey: message.templateKey,
+      outcome: (result) => (result.sent ? 'sent' : 'failed'),
     });
   }
 
@@ -207,16 +210,6 @@ export class MailService {
       );
     }
     return this.verification;
-  }
-
-  /** Renders a template with its variables, then sends it — the one call site most callers need. */
-  async sendTemplate<TVariables>(
-    to: string,
-    template: MailTemplate<TVariables>,
-    variables: TVariables,
-  ): Promise<{ sent: boolean; error?: string }> {
-    const rendered: MailTemplateResult = template(variables);
-    return this.send({ to, ...rendered });
   }
 }
 

@@ -1,13 +1,11 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional } from 'class-validator';
 import { MODULE_CATALOG_STATUS_VALUES, ModuleCatalogStatusFilter } from '../pmodules.constants';
+import { SearchTerm } from '../../../common/dto/search-term.decorator';
 
 /** Filters of GET /pmodules/catalog. */
 export class ModuleCatalogQueryDto {
-  @ApiPropertyOptional({ description: 'Keeps the modules whose own name or code, or that of any sub-module or screen under them, contains this text' })
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
+  @SearchTerm('Keeps the modules whose own name or code, or that of any sub-module or screen under them, contains this text. Every word must match.')
   search?: string;
 
   @ApiPropertyOptional({ enum: MODULE_CATALOG_STATUS_VALUES, default: 'all', description: 'Filters on the MODULE\'s own availability' })

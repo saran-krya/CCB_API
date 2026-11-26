@@ -135,8 +135,6 @@ describe('SyncOrchestratorService (Phase 2 — Integration Synchronization Engin
   let recordResults: ReturnType<typeof fakeRepo<any>>;
   let sourceLocks: ReturnType<typeof fakeSourceLocksRepo>;
   let communities: ReturnType<typeof fakeHierarchyService>;
-  let developments: ReturnType<typeof fakeHierarchyService>;
-  let phases: ReturnType<typeof fakeHierarchyService>;
   let properties: ReturnType<typeof fakeHierarchyService>;
   let units: ReturnType<typeof fakeHierarchyService>;
   let service: SyncOrchestratorService;
@@ -173,15 +171,13 @@ describe('SyncOrchestratorService (Phase 2 — Integration Synchronization Engin
     recordResults = fakeRepo();
     sourceLocks = fakeSourceLocksRepo();
     communities = fakeHierarchyService();
-    developments = fakeHierarchyService();
-    phases = fakeHierarchyService();
     properties = fakeHierarchyService();
     units = fakeHierarchyService();
 
     service = new SyncOrchestratorService(
       sources as never, mappings as never, executions as never, recordResults as never, sourceLocks as never,
       new GenericRestAdapter(), new MockAdapter(),
-      communities as never, developments as never, phases as never, properties as never, units as never,
+      communities as never, properties as never, units as never,
     );
   });
 
@@ -296,14 +292,14 @@ describe('SyncOrchestratorService (Phase 2 — Integration Synchronization Engin
   });
 
   describe('4. Parent-child hierarchy validation', () => {
-    it('rejects a Development record whose parent Community has not been synced yet', async () => {
-      sources.save(makeSource({ supportedEntities: [MappedEntityType.DEVELOPMENT] }));
+    it('rejects a Property record whose parent Community has not been synced yet', async () => {
+      sources.save(makeSource({ supportedEntities: [MappedEntityType.PROPERTY] }));
 
       const execution = await service.runSync(1, { syncType: SyncType.FULL, triggerType: SyncTriggerType.MANUAL });
 
       expect(execution.recordsFailed).toBe(3);
       expect(execution.recordsCreated).toBe(0);
-      expect(developments.createCalls).toHaveLength(0);
+      expect(properties.createCalls).toHaveLength(0);
       const failedResult = recordResults._rows.find((r: any) => r.action === SyncRecordAction.FAILED);
       expect(failedResult.errorMessage).toMatch(/has not been synced yet/);
       // Retryable: this is a SEQUENCING problem, not bad data -- the exact same record succeeds once its
@@ -312,18 +308,18 @@ describe('SyncOrchestratorService (Phase 2 — Integration Synchronization Engin
     });
 
     it('succeeds once the parent Community is synced first (hierarchy order, not request order)', async () => {
-      sources.save(makeSource({ supportedEntities: [MappedEntityType.DEVELOPMENT, MappedEntityType.COMMUNITY] }));
+      sources.save(makeSource({ supportedEntities: [MappedEntityType.PROPERTY, MappedEntityType.COMMUNITY] }));
 
-      // Requested in the "wrong" order -- the orchestrator must still process Community before Development.
+      // Requested in the "wrong" order -- the orchestrator must still process Community before Property.
       const execution = await service.runSync(1, {
         syncType: SyncType.FULL, triggerType: SyncTriggerType.MANUAL,
-        entityTypes: [MappedEntityType.DEVELOPMENT, MappedEntityType.COMMUNITY],
+        entityTypes: [MappedEntityType.PROPERTY, MappedEntityType.COMMUNITY],
       });
 
       expect(execution.recordsFailed).toBe(0);
       expect(communities.createCalls).toHaveLength(3);
-      expect(developments.createCalls).toHaveLength(3);
-      expect(developments.createCalls[0].communityId).toBe(communities.rows[1].id);
+      expect(properties.createCalls).toHaveLength(3);
+      expect(properties.createCalls[0].communityId).toBe(communities.rows[1].id);
     });
   });
 
@@ -398,12 +394,12 @@ describe('SyncOrchestratorService (Phase 2 — Integration Synchronization Engin
 
   describe('8. Manual Sync Now / Sync Selected Entities', () => {
     it('syncs only the entity types explicitly requested, ignoring the rest of supportedEntities', async () => {
-      sources.save(makeSource({ supportedEntities: [MappedEntityType.COMMUNITY, MappedEntityType.DEVELOPMENT] }));
+      sources.save(makeSource({ supportedEntities: [MappedEntityType.COMMUNITY, MappedEntityType.PROPERTY] }));
 
       await service.runSync(1, { syncType: SyncType.FULL, triggerType: SyncTriggerType.MANUAL, entityTypes: [MappedEntityType.COMMUNITY] });
 
       expect(communities.createCalls).toHaveLength(3);
-      expect(developments.createCalls).toHaveLength(0);
+      expect(properties.createCalls).toHaveLength(0);
     });
 
     it('never syncs an entity type outside supportedEntities, even if explicitly requested', async () => {
@@ -425,21 +421,21 @@ describe('SyncOrchestratorService (Phase 2 — Integration Synchronization Engin
 
   describe('9. Failed-record retry', () => {
     it('retryFailedRecords re-runs only the entity types that had retryable failures, and clears them on success', async () => {
-      sources.save(makeSource({ supportedEntities: [MappedEntityType.DEVELOPMENT] }));
+      sources.save(makeSource({ supportedEntities: [MappedEntityType.PROPERTY] }));
       const first = await service.runSync(1, { syncType: SyncType.FULL, triggerType: SyncTriggerType.MANUAL });
-      expect(first.recordsFailed).toBe(3); // no Community synced yet -> every Development fails
+      expect(first.recordsFailed).toBe(3); // no Community synced yet -> every Property fails
 
       // retryFailedRecords deliberately re-runs only the entity types that actually HAD failures
-      // (Development) -- it is not transitively parent-aware, so the admin's own real workflow is to sync
+      // (Property) -- it is not transitively parent-aware, so the admin's own real workflow is to sync
       // the missing parent FIRST (a separate, explicit action), then retry. Reconfiguring supportedEntities
-      // alone would not have created the Community mappings Development needs -- an explicit sync run does.
-      sources.save(makeSource({ supportedEntities: [MappedEntityType.COMMUNITY, MappedEntityType.DEVELOPMENT] }));
+      // alone would not have created the Community mappings Property needs -- an explicit sync run does.
+      sources.save(makeSource({ supportedEntities: [MappedEntityType.COMMUNITY, MappedEntityType.PROPERTY] }));
       await service.runSync(1, { syncType: SyncType.FULL, triggerType: SyncTriggerType.MANUAL, entityTypes: [MappedEntityType.COMMUNITY] });
       const retried = await service.retryFailedRecords(first.id, 7);
 
       expect(retried.triggerType).toBe(SyncTriggerType.MANUAL);
       expect(retried.recordsFailed).toBe(0);
-      expect(developments.createCalls).toHaveLength(3);
+      expect(properties.createCalls).toHaveLength(3);
     });
 
     it('refuses to retry an execution with no retryable failed records', async () => {

@@ -1,9 +1,8 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
-import { ROLES } from '../../common/constants/global';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { Roles } from '../../common/decorators/roles.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
 import {
   CreateTariffDto,
@@ -19,6 +18,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('Tariffs')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'tariffs', version: '1' })
 export class TariffController {
   constructor(
@@ -150,8 +150,8 @@ export class TariffController {
   }
 
   @Post('run-scheduler')
-  @Roles(ROLES.SUPER_ADMIN)
-  @ApiOperation({ summary: 'Manually run the auto-deprecate/auto-expire jobs now (Super Admin only, for ops/testing)' })
+  @Permission(ACTION_CODES.TARIFF_DEPRECATE)
+  @ApiOperation({ summary: 'Manually run the auto-deprecate/auto-expire jobs now (requires TARIFF_DEPRECATE — a business operation, never the platform administrator\'s; for ops/testing)' })
   async runScheduler() {
     const [deprecated, expired] = await Promise.all([
       this.scheduler.autoDeprecateSupersededVersions(),

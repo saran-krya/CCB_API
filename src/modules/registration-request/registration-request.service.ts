@@ -11,6 +11,8 @@ import { DataSource, Repository } from 'typeorm';
 import { AttributeService } from '../attribute/attribute.service';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { CustomerService } from '../customer/customer.service';
 import {
   CreateCustomerDto,
@@ -42,6 +44,8 @@ import {
   PaymentMethodDto,
   PropertyBillingDto,
   RecordDepositPaymentDto,
+  REGISTRATION_REQUEST_SEARCH_COLUMNS,
+  REGISTRATION_REQUEST_SORT_COLUMNS,
   RegistrationRequestQueryDto,
   RequestDepositDto,
   SelectedUnitDto,
@@ -72,7 +76,6 @@ import { RegistrationVersionSnapshot } from './entities/registration-version-sna
 import { RegistrationWorkflowAction, RegistrationWorkflowHistoryEntry } from './entities/registration-workflow-history.entity';
 import { ATTRIBUTE_KEY } from '../attribute/attribute.constants';
 import { LOV_CATEGORY } from '../lov/lov.constants';
-import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { ISO_DATE_LENGTH } from '../../common/constants/time.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
@@ -484,15 +487,16 @@ export class RegistrationRequestService {
   // ── Reads ───────────────────────────────────────────────────────────────────────────────────────
 
   async findAll(query: RegistrationRequestQueryDto) {
-    const { status, channel, search, sortBy, sortOrder, csQueue, customerId } = query;
+    const { status, channel, search, csQueue, customerId } = query;
 
     const qb = this.requests
       .createQueryBuilder('r')
       .leftJoinAndSelect('r.customerDetails', 'cd')
       .leftJoinAndSelect('r.companyDetail', 'cod')
       .leftJoinAndSelect('r.selectedUnitEntries', 'units')
-      .leftJoin('r.customer', 'customer')
-      .orderBy(`r.${sortBy ?? 'createdAt'}`, sortOrder ?? SORT_ORDER.DESC);
+      .leftJoin('r.customer', 'customer');
+    // ORDER BY only ever from the allowlist; every search word is a bound, wildcard-escaped LIKE (common/utils/sort.util.ts, search-text.util.ts).
+    applySort(qb, REGISTRATION_REQUEST_SORT_COLUMNS, query, { key: 'createdAt' });
 
     // Registration Requests' own default view (no `status`/`csQueue` — i.e. no explicit status
     // scope requested) never shows an already-approved request — once a request is approved it
@@ -526,12 +530,7 @@ export class RegistrationRequestService {
     }
     if (channel) qb.andWhere('r.channel = :channel', { channel });
     if (customerId) qb.andWhere('customer.id = :customerId', { customerId });
-    if (search) {
-      qb.andWhere(
-        '(r.businessCode LIKE :s OR cd.firstName LIKE :s OR cd.lastName LIKE :s OR cd.contactPersonName LIKE :s OR cd.email LIKE :s)',
-        { s: `%${search}%` },
-      );
-    }
+    applySearch(qb, REGISTRATION_REQUEST_SEARCH_COLUMNS, search);
 
     const result = await paginate(qb, query);
     return { ...result, items: result.items.map((r) => toFlatResponse(r)) };

@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../common/decorators/route-scope.decorator';
 import {
   BadRequestException,
   Body,
@@ -87,6 +88,7 @@ import { ACTION_CODES } from '../common/constants/action-codes.constants';
  * defence — see CLIENT_MARKER_HEADER).
  */
 @ApiTags('Auth')
+@RouteScope(ROUTE_SCOPE.SELF)
 @Controller({ path: 'auth', version: '1' })
 export class AuthController {
   constructor(
@@ -328,16 +330,17 @@ export class AuthController {
   // service refuses (403) to reset, disable or revoke a SUPER_ADMIN unless the actor is one, and refuses
   // all three on yourself (use the self-service flows, which prove it is really you).
   @Get('users/:id/signin-access')
-  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD, ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD)
   @ApiBearerAuth()
   @ApiOperation({ summary: "Sign-in access status for ANOTHER user (admin view) — never exposes the password itself" })
   @ApiOkResponse({ type: SigninAccessStatusResponseDto })
+  @RouteScope(ROUTE_SCOPE.SHARED)
   getSigninAccessStatus(@Param('id', ParseIntPipe) id: number): Promise<SigninAccessStatusResponseDto> {
     return this.auth.getSigninAccessStatus(id);
   }
 
   @Patch('users/:id/reset-password')
-  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD, ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD)
   @Throttle(strictRateLimit())
   @ApiBearerAuth()
   @ApiOperation({
@@ -346,6 +349,7 @@ export class AuthController {
       'optionally forcing a mandatory change at next sign-in and/or revoking active sessions',
   })
   @ApiOkResponse({ type: AdminResetPasswordResponseDto })
+  @RouteScope(ROUTE_SCOPE.SHARED)
   adminResetPassword(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: AdminResetPasswordDto,
@@ -355,7 +359,7 @@ export class AuthController {
   }
 
   @Patch('users/:id/disable-signin-access')
-  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD, ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD)
   @Throttle(strictRateLimit())
   @ApiBearerAuth()
   @ApiOperation({
@@ -363,6 +367,7 @@ export class AuthController {
       "Admin-triggered 'Disable sign-in access' for ANOTHER user — invalidates their current " +
       "password without touching the account's active/enabled status",
   })
+  @RouteScope(ROUTE_SCOPE.SHARED)
   disableSigninAccess(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: DisableSigninAccessDto,
@@ -372,12 +377,13 @@ export class AuthController {
   }
 
   @Post('users/:id/revoke-sessions')
-  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD, ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD)
   @Throttle(strictRateLimit())
   @ApiBearerAuth()
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: "Admin-triggered 'Revoke active sign-in sessions' for ANOTHER user" })
   @ApiNoContentResponse({ description: 'Sessions revoked' })
+  @RouteScope(ROUTE_SCOPE.SHARED)
   adminRevokeSessions(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() principal: AuthenticatedUser,
@@ -386,7 +392,7 @@ export class AuthController {
   }
 
   @Post('users/:id/unlock-signin')
-  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD, ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD)
   @Throttle(strictRateLimit())
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
@@ -395,6 +401,7 @@ export class AuthController {
       "Admin-triggered 'Unlock sign-in' for ANOTHER user — clears the failed-sign-in counters of the account (every client) so its owner can try again " +
       'at once. A locked client IP stays locked.',
   })
+  @RouteScope(ROUTE_SCOPE.SHARED)
   adminUnlockSignin(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() principal: AuthenticatedUser,
@@ -403,7 +410,7 @@ export class AuthController {
   }
 
   @Post('users/:id/mfa/reset')
-  @Permission(ACTION_CODES.RESET_USER_PASSWORD)
+  @Permission(ACTION_CODES.RESET_USER_PASSWORD, ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD)
   @Throttle(strictRateLimit())
   @ApiBearerAuth()
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -413,6 +420,7 @@ export class AuthController {
       'protections as reset-password above, including the initial-administrator protection (M10/X1).',
   })
   @ApiNoContentResponse({ description: 'MFA disabled on the account' })
+  @RouteScope(ROUTE_SCOPE.SHARED)
   adminResetMfa(
     @Param('id', ParseIntPipe) id: number,
     @CurrentUser() principal: AuthenticatedUser,

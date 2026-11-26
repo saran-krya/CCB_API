@@ -1,27 +1,28 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Patch } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
-import { ROLES } from '../../common/constants/global';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { Roles } from '../../common/decorators/roles.decorator';
+import { Permission } from '../../common/decorators/permission.decorator';
 import { UpdateSecurityPolicyDto } from './dto/update-security-policy.dto';
 import { SecurityPolicyService } from './security-policy.service';
 
 /**
- * Settings > System > Security Policy. `@Roles(SUPER_ADMIN)` — the same simple, non-delegable gate Phase 2/4
- * used for every other sensitive admin action (module catalog protection, password reset, audit export, …), not
- * a granular permission code: these values gate authentication/authorization itself, so they are the
- * installation's super administrator's alone, exactly like the rest of the Administration Console
- * (docs/SECURITY_HARDENING.md §12).
+ * Settings > System > Security Policy. A PLATFORM permission (docs/PLATFORM_RBAC.md): these values gate authentication/authorization itself, so only a platform role can hold the
+ * permission — PLATFORM_CONFIG_VIEW to read the policy, PLATFORM_CONFIG_MANAGE (the class default) to change it — exactly like the rest of the platform administration
+ * (docs/SECURITY_HARDENING.md §12). No business role can hold either.
  */
 @ApiBearerAuth()
 @ApiTags('Security Policy')
+@RouteScope(ROUTE_SCOPE.SYSTEM)
 @Controller({ path: 'security-policy', version: '1' })
-@Roles(ROLES.SUPER_ADMIN)
+@Permission(ACTION_CODES.PLATFORM_CONFIG_MANAGE)
 export class SecurityPolicyController {
   constructor(private readonly securityPolicy: SecurityPolicyService) {}
 
   @Get()
+  @Permission(ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE)
   @ApiOperation({
     summary:
       'The password / lockout / sign-in-rate-limit / refresh-token-lifetime policy: the system default, any admin override, the ' +

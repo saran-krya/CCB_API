@@ -3,10 +3,12 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { PaginatedResult } from '../../common/interfaces/paginated-result.interface';
 import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../../common/utils/business-code.util';
 import { assertNotSelfReview } from '../../common/utils/versioning.util';
-import { BillingReadinessService, BillingReadinessStatus } from '../billing-readiness/billing-readiness.service';
+import { BillingReadinessItem, BillingReadinessService, BillingReadinessStatus } from '../billing-readiness/billing-readiness.service';
 import { BillingCycleService } from '../billing-cycle/billing-cycle.service';
 import { BillingManagementService } from '../billing-management/billing-management.service';
 import { BillingCycleMaster } from '../billing-cycle/entities/billing-cycle-master.entity';
@@ -18,7 +20,10 @@ import { WorkflowOrchestrationService } from '../workflow/workflow-orchestration
 import { BillRun, BillRunStatus } from './entities/bill-run.entity';
 import { BillRunBatch } from './entities/bill-run-batch.entity';
 import {
+  BILL_RUN_SEARCH_COLUMNS,
+  BILL_RUN_SORT_COLUMNS,
   BillRunQueryDto,
+  MyBillRunRequestQueryDto,
   PastBillingOverviewQueryDto,
   PastBillingOverviewStatus,
   RejectBillRunDto,
@@ -42,6 +47,22 @@ const BILL_RUN_AUDIT_MODULE = AUDIT_MODULE.BILL_RUN;
 // are exactly the two statuses a fresh correct-and-resubmit is supposed to replace.
 const ACTIVE_BILL_RUN_STATUSES = [BillRunStatus.PENDING_APPROVAL, BillRunStatus.APPROVED];
 
+// D8 — what a submitter is told when the property has nothing to bill. "Billable" is the readiness rule's own definition: a unit with an ACTIVE cooling-service agreement.
+export const BILL_RUN_NO_BILLABLE_UNITS_MESSAGE =
+  'No billable units are available for the selected property and billing cycle — a bill run needs at least one unit with an active cooling-service agreement';
+
+// D5 — one readable phrase per readiness reason, for the refusal an approver sees when readiness no longer holds. Counts come from the freshly evaluated item.
+const READINESS_REASON_TEXT: Record<string, (item: BillingReadinessItem) => string> = {
+  no_billing_cycle: () => 'no billing cycle is configured',
+  cycle_not_closed: () => 'the billing cycle has not closed',
+  missing_tariff: (i) => `${i.unitsMissingTariff} unit(s) have no active tariff`,
+  missing_meter_mapping: (i) => `${i.unitsMissingMeterMapping} unit(s) have no meter mapped`,
+  missing_reading: (i) => `${i.unitsMissingReading} unit(s) have no reading in the billing window`,
+  meter_change_readings_incomplete: (i) => `${i.unitsWithMeterChangeIssues ?? 0} unit(s) have a replaced or mixed meter that cannot be billed`,
+  critical_or_high_anomaly: (i) => `${i.criticalAnomalies + i.highAnomalies} critical/high anomaly reading(s) are unresolved or awaiting approval`,
+  medium_or_low_anomaly: (i) => `${i.mediumAnomalies + i.lowAnomalies} medium/low anomaly reading(s) are unresolved (the property is On Hold)`,
+};
+
 const RESPONSE_RELATIONS = ['property', 'property.community', 'cycleMaster', 'cycleVersion', 'submittedBy', 'reviewedBy', 'batch', 'resubmittedFrom'];
 
 // 1:1, exhaustive (Record<BillRunStatus, ...> forces a compile error if BillRunStatus ever gains a
@@ -62,6 +83,28 @@ export interface BillRunValidationCheck {
   passed: boolean;
   detail: string;
 }
+
+/**
+ * What a submitter sees of their own bill run request — deliberately NOT the register's row: no reviewer identity, no approval history, no readiness snapshot figures, no
+ * generated bills. `reviewNotes` is the reviewer's reason and is shown only when the request came back (returned / rejected): it is addressed to the submitter.
+ */
+export interface MyBillRunRequest {
+  id: number;
+  businessCode: string | null;
+  propertyId: number;
+  propertyName: string;
+  communityName: string | null;
+  cycleVersionId: number;
+  cyclePeriodStart: string;
+  cyclePeriodEnd: string;
+  billableUnits: number;
+  status: BillRunStatus;
+  submittedOn: Date;
+  reviewedOn: Date | null;
+  reviewNotes: string | null;
+}
+
+const SUBMITTER_SEES_REVIEW_NOTES: readonly BillRunStatus[] = [BillRunStatus.RETURNED_FOR_CORRECTION, BillRunStatus.REJECTED];
 
 @Injectable()
 export class BillRunService {
@@ -108,6 +151,9 @@ export class BillRunService {
     const billingReady = readiness.status === BillingReadinessStatus.READY;
     const noCriticalOrHigh = readiness.criticalAnomalies === 0 && readiness.highAnomalies === 0;
     const tariffAssigned = readiness.unitsMissingTariff === 0;
+    // Addendum item 13 of the readiness rules: units whose replaced meter (or readings of two meters) bill generation could not measure. The overall
+    // `billing_ready` check above already fails for them (the property is NOT READY); this line says WHY, so a submit blocked for it is never a mystery.
+    const meterChangeReady = (readiness.unitsWithMeterChangeIssues ?? 0) === 0;
     // Scoped by cycleVersionId — matching submitWithinTransaction's own real duplicate-prevention
     // lock exactly (see that method's pessimistic_write query). Without this scope, an approved bill
     // run from a PAST, different cycle version (e.g. one submitted while an earlier
@@ -122,6 +168,8 @@ export class BillRunService {
         })
       : null;
     const noDuplicate = !activeExisting;
+    // D8 — the same count submitWithinTransaction refuses on (readiness.billableUnits = units with an ACTIVE cooling-service agreement).
+    const hasBillableUnits = readiness.billableUnits > 0;
 
     // Read-only, messaging-only lookup — never consulted by the actual gate above or by
     // BillingManagementService's bill-amount calculation, which both remain scoped exclusively to
@@ -160,6 +208,12 @@ export class BillRunService {
             : `Billing cycle has not closed yet — closes ${readiness.cyclePeriodEnd}`,
       },
       {
+        id: 'billable_units',
+        label: 'Billable units',
+        passed: hasBillableUnits,
+        detail: hasBillableUnits ? `${readiness.billableUnits} billable unit(s) with an active cooling-service agreement` : BILL_RUN_NO_BILLABLE_UNITS_MESSAGE,
+      },
+      {
         id: 'billing_ready',
         label: 'Billing readiness',
         passed: billingReady,
@@ -189,6 +243,14 @@ export class BillRunService {
         detail: tariffAssigned
           ? 'Every billable unit has an active tariff'
           : `${readiness.unitsMissingTariff} unit(s) missing an active tariff`,
+      },
+      {
+        id: 'meter_change_readings',
+        label: 'Replaced meters can be billed',
+        passed: meterChangeReady,
+        detail: meterChangeReady
+          ? 'No replaced-meter or mixed-meter unit is held back'
+          : `${readiness.unitsWithMeterChangeIssues} unit(s) have a replaced meter, or readings from more than one meter, that bill generation could not measure — open Billing Readiness for the units and what to record or correct`,
       },
       {
         id: 'no_duplicate',
@@ -393,6 +455,14 @@ export class BillRunService {
       highAnomalies = readiness.highAnomalies;
     }
 
+    // D8 — nothing to bill, nothing to submit. Placed after both paths have produced their count and BEFORE the row lock and the insert: a refusal writes nothing, so no empty
+    // bill run exists and no property-cycle slot is occupied (the duplicate guard below would otherwise block the real submission once units become billable). Every entry
+    // point — submit, submitBatch (which reports the property as skipped with this reason) and resubmit — passes through here. The count is the one each path already
+    // uses: readiness.billableUnits (routine) / the eligibility's units (recovery), i.e. units with an ACTIVE cooling-service agreement.
+    if (billableUnits === 0) {
+      throw new BadRequestException(BILL_RUN_NO_BILLABLE_UNITS_MESSAGE);
+    }
+
     // Row lock inside the transaction — the real duplicate-prevention guard, same for both paths. A
     // plain pre-check without this would let two concurrent requests both see "no active run" and
     // both insert. (checkRecoveredReadingEligibility's own existingBillRun check above is a courtesy
@@ -473,22 +543,91 @@ export class BillRunService {
     if (query.communityId) qb.andWhere('community.id = :communityId', { communityId: query.communityId });
     if (query.batchId) qb.andWhere('br.batch_id = :batchId', { batchId: query.batchId });
     if (query.status) qb.andWhere('br.status = :status', { status: query.status });
-    if (query.search) qb.andWhere('(br.business_code LIKE :s OR property.property_name LIKE :s)', { s: `%${query.search}%` });
+    applySearch(qb, BILL_RUN_SEARCH_COLUMNS, query.search);
     if (query.periodFrom) qb.andWhere('br.cycle_period_start >= :periodFrom', { periodFrom: query.periodFrom });
     if (query.periodTo) qb.andWhere('br.cycle_period_start <= :periodTo', { periodTo: query.periodTo });
 
     // TypeORM's query builder .orderBy() needs the entity's own camelCase property path (e.g.
     // 'br.createdAt'), not the raw snake_case DB column name — using the raw column name here broke
     // alias resolution inside TypeORM's own createOrderByCombinedWithSelectExpression once combined
-    // with the joins + getManyAndCount() pagination (a real crash, not a stylistic nitpick).
-    const SORTABLE: Record<string, string> = {
-      createdAt: 'br.createdAt',
-      submittedOn: 'br.submittedOn',
-      status: 'br.status',
-    };
-    qb.orderBy(SORTABLE[query.sortBy ?? ''] ?? 'br.submittedOn', query.sortOrder === SORT_ORDER.ASC ? SORT_ORDER.ASC : SORT_ORDER.DESC);
+    // with the joins + getManyAndCount() pagination (a real crash, not a stylistic nitpick). The allowlist
+    // (BILL_RUN_SORT_COLUMNS) therefore holds property paths; an unknown field sorts newest first.
+    applySort(qb, BILL_RUN_SORT_COLUMNS, query, { key: 'submittedOn' });
 
     return paginate(qb, query);
+  }
+
+  /**
+   * The bill run requests the CALLER submitted, newest first — for a user who may start bill runs (BILL_RUN_SUBMIT) but holds no BILL_RUN_VIEW, so cannot open the register.
+   * The scope is enforced here, in the query (`submitted_by_id` = the authenticated user), never by a parameter the caller sends: nobody can ask for another user's requests,
+   * and a caller without an identity gets an empty page. Read-only; touches no approval state.
+   */
+  async findMine(actorId: number | undefined, query: MyBillRunRequestQueryDto): Promise<PaginatedResult<MyBillRunRequest>> {
+    if (!actorId) return { items: [], pagination: { page: query.page, limit: query.limit, total: 0, totalPages: 0 } };
+    const qb = this.billRuns
+      .createQueryBuilder('br')
+      .leftJoinAndSelect('br.property', 'property')
+      .leftJoinAndSelect('property.community', 'community')
+      .where('br.submitted_by_id = :actorId', { actorId });
+    if (query.status) qb.andWhere('br.status = :status', { status: query.status });
+    applySearch(qb, BILL_RUN_SEARCH_COLUMNS, query.search);
+    // the same sortable columns as the register (an unknown column falls back to newest first)
+    applySort(qb, BILL_RUN_SORT_COLUMNS, query, { key: 'submittedOn' });
+    qb.addOrderBy('br.id', SORT_ORDER.DESC);
+
+    const page = await paginate(qb, query);
+    return {
+      items: page.items.map((run) => ({
+        id: run.id,
+        businessCode: run.businessCode ?? null,
+        propertyId: run.propertyId,
+        propertyName: run.property?.name ?? '',
+        communityName: run.property?.community?.name ?? null,
+        cycleVersionId: run.cycleVersionId,
+        cyclePeriodStart: run.cyclePeriodStart,
+        cyclePeriodEnd: run.cyclePeriodEnd,
+        billableUnits: run.billableUnits,
+        status: run.status,
+        submittedOn: run.submittedOn,
+        reviewedOn: run.reviewedOn ?? null,
+        reviewNotes: SUBMITTER_SEES_REVIEW_NOTES.includes(run.status) ? (run.reviewNotes ?? null) : null,
+      })),
+      pagination: page.pagination,
+    };
+  }
+
+  /**
+   * ONE of the caller's OWN bill run requests, in the register's detail shape so the one shared detail view can show it — for a submitter (BILL_RUN_SUBMIT) who holds no
+   * BILL_RUN_VIEW and so cannot read `GET :id`. Scope is enforced in the query (`id` AND `submitted_by_id` = the authenticated user): somebody else's run, a missing run and a
+   * caller without an identity all answer the same 404, so existence is never confirmed. Same disclosure rule as findMine: no reviewer identity, the reviewer's note only when the
+   * request came back (returned / rejected), and none of the internal cycle configuration or batch rows the register detail carries. Read-only.
+   */
+  async findMineOne(id: number, actorId: number | undefined) {
+    const run = actorId
+      ? await this.billRuns.findOne({ where: { id, submittedById: actorId }, relations: ['property', 'property.community', 'submittedBy'] })
+      : null;
+    if (!run) throw new NotFoundException(ERROR_MESSAGES.BILL_RUN_NOT_FOUND);
+    const { submittedBy, resubmittedFromId } = run;
+    return {
+      ...run,
+      submittedBy: submittedBy ? { id: submittedBy.id, firstName: submittedBy.firstName, lastName: submittedBy.lastName, email: submittedBy.email } : null,
+      reviewedBy: null,
+      reviewedById: null,
+      resubmittedFrom: resubmittedFromId ? { id: resubmittedFromId } : null,
+      reviewNotes: SUBMITTER_SEES_REVIEW_NOTES.includes(run.status) ? (run.reviewNotes ?? null) : null,
+    };
+  }
+
+  /**
+   * Who may act on ONE bill run through a BILL_RUN_SUBMIT route (resubmit, generate missing bills). A submitter may act on the runs THEY submitted; someone who can also open the
+   * whole register (`canViewRegister` = BILL_RUN_VIEW, decided by the caller from the live roles) keeps acting on any run exactly as before. Anyone else is answered with the same
+   * "not found" a missing run gets, so a run that belongs to somebody else is not even confirmed to exist. This is the backend half of "Operations track and act on their OWN
+   * requests"; the screens already only show them their own.
+   */
+  async assertActorMayActOn(id: number, actorId: number | undefined, canViewRegister: boolean): Promise<void> {
+    if (canViewRegister) return;
+    const run = await this.billRuns.findOne({ where: { id }, select: { id: true, submittedById: true } });
+    if (!run || !actorId || run.submittedById !== actorId) throw new NotFoundException(ERROR_MESSAGES.BILL_RUN_NOT_FOUND);
   }
 
   async findOne(id: number): Promise<BillRun> {
@@ -762,6 +901,11 @@ export class BillRunService {
       }
       assertNotSelfReview(billRun.submittedById, actorId, 'approved');
 
+      // D5 — readiness is re-checked at EVERY approval level (Level 1 and Level 2, and the SLA auto-approve), under the bill run's row lock, before anything is recorded. The
+      // submit-time counts stored on the run are never trusted on their own: if the property is no longer Ready for the run's own billing window, or its billable-unit
+      // count moved, the approval is refused with the reason and the run stays pending (nothing is saved, no workflow step is recorded, nothing is generated).
+      await this.assertReadinessStillHolds(billRun);
+
       const oldValue = { ...billRun };
       billRun.reviewedById = actorId ?? null;
       billRun.reviewedOn = new Date();
@@ -802,6 +946,56 @@ export class BillRunService {
     }
 
     return this.findOne(id);
+  }
+
+  /** D5 — the approval-time readiness re-check. Evaluates the property for the bill run's OWN stored window and cycle version (never "the current cycle": the live
+   *  readiness view rolls to the next window once this one has passed, which would report a closed, already-submitted period as "cycle not closed"), with exactly the rules
+   *  submission used:
+   *   - routine run  -> BillingReadinessService.getReadinessForPeriod (the same evaluation getReadiness runs, pinned to the run's window); must be READY, as at submission;
+   *   - recovery run (tariffResolutionDate set) -> evaluateHistoricalCycle, the eligibility check its submission used, ignoring this run's own row (it would otherwise
+   *     report "a bill run already exists" for itself).
+   *  In both, the billable-unit count must equal the one stored at submission — a property that is still READY but billing a different set of units is not the run that
+   *  was reviewed. Throws a 400 whose message says what changed; the run is left exactly as it was. */
+  private async assertReadinessStillHolds(billRun: BillRun): Promise<void> {
+    const label = billRun.businessCode ?? `#${billRun.id}`;
+    const problems: string[] = [];
+    let unitsNow: number;
+
+    if (billRun.tariffResolutionDate) {
+      const eligibility = await this.billingReadiness.evaluateHistoricalCycle(
+        billRun.propertyId,
+        billRun.cycleVersionId,
+        { periodStart: billRun.cyclePeriodStart, periodEnd: billRun.cyclePeriodEnd, masterId: billRun.cycleMasterId },
+        { ignoreBillRunId: billRun.id },
+      );
+      unitsNow = eligibility.units.length;
+      problems.push(...eligibility.blockingReasons);
+    } else {
+      const current = await this.billingReadiness.getReadinessForPeriod(billRun.propertyId, {
+        masterId: billRun.cycleMasterId,
+        versionId: billRun.cycleVersionId,
+        periodStart: billRun.cyclePeriodStart,
+        periodEnd: billRun.cyclePeriodEnd,
+      });
+      if (!current) {
+        throw new BadRequestException(`Bill run ${label} cannot be approved: its property could not be found, so billing readiness cannot be confirmed`);
+      }
+      unitsNow = current.billableUnits;
+      if (current.status !== BillingReadinessStatus.READY) {
+        const reasons = current.reasons.map((r) => READINESS_REASON_TEXT[r]?.(current) ?? r.replace(/_/g, ' '));
+        problems.push(`the property is ${current.status === BillingReadinessStatus.ON_HOLD ? 'On Hold' : 'Not Ready'} — ${reasons.join('; ')}`);
+      }
+    }
+
+    if (unitsNow !== billRun.billableUnits) {
+      problems.push(`the number of billable units changed from ${billRun.billableUnits} when the run was submitted to ${unitsNow} now`);
+    }
+    if (problems.length === 0) return;
+
+    throw new BadRequestException(
+      `Bill run ${label} cannot be approved — the property is no longer ready for billing as it was when this run was submitted: ${problems.join('; ')}. ` +
+        'Resolve this in Billing Readiness and approve again, or return or reject the run so it can be resubmitted against the current data.',
+    );
   }
 
   async reject(id: number, dto: RejectBillRunDto, actorId?: number): Promise<BillRun> {

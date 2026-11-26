@@ -155,3 +155,45 @@ All 12 items are settled (10 CONFIRMED, 2 explicitly DEFERRED — items 9 and 10
 work may proceed strictly within these decisions. Nothing here should be reopened or reinterpreted
 during implementation — if an edge case arises that these rules don't clearly cover, it should be
 raised as a new question rather than resolved by guessing.
+
+---
+
+## Addendum — 13. Meter changes (replaced meters, and readings of two meters under one assignment)
+
+Items 1–12 above are unchanged and still judge every unit this addendum does not concern. This item was raised as a
+new question (an edge case items 1–12 do not cover) and settled by the project owner's explicit decision on
+**2026-11-19** ("Option B").
+
+**The gap it closes.** Item 5 asks for a mapped meter AND a reading inside the cycle window — counted per UNIT, whichever
+meter sent it. After a meter replacement that is not enough for bill generation: the consumption of a replaced unit is
+measured meter by meter (the old meter up to the final reading recorded when it came off, the new meter from the opening
+reading recorded when it took over), so a property could read READY and then have the unit refused by bill generation
+after approval, with nobody told. Readings of two meters under one assignment (no replacement recorded between them) are
+refused for the same reason: a bill would subtract one meter's register from another's.
+
+**Decision: CONFIRMED.**
+
+- A billable unit that has a mapped meter and has sent at least one reading in the closed cycle is **NOT READY** — and so
+  is its property, with the reason `meter_change_readings_incomplete` — when bill generation could not measure its meters.
+  That is any of: a replacement whose final or opening reading was never recorded; a recorded final/opening reading that
+  contradicts the meter's own readings; a replacement meter with no reading in its days of the cycle; conflicting readings
+  for a boundary day; negative consumption for a meter; meters with unmeasured days between them or with overlapping
+  assignments; readings from more than one meter with no replacement recorded between them.
+- **A property that is NOT READY for this reason cannot submit a Bill Run** (the existing `billing_ready` check fails, and
+  the validation lists the new check `meter_change_readings` so the reason is visible).
+- **The verdict is billing's own.** Readiness does not re-implement the test: it runs the same pure rules bill generation
+  runs (`billing-management/meter-replacement-consumption.util.ts`), so what readiness calls ready is what generation
+  bills, and what it blocks is what generation would block.
+- **Unaffected units are judged exactly as before:** a unit with one meter whose readings all come from it, with no
+  replacement in the cycle, is judged by items 1–12 and nothing here adds to or removes from that judgement.
+- **Not double-counted:** an unmapped unit, or a unit with no reading at all, is already NOT READY under item 5 and is not
+  also counted here. The check is made only once the cycle has closed (item 7).
+- **A replaced unit that generation CAN measure is READY** even with a single reading per meter: its other boundary is the
+  recorded final/opening reading, so the "two readings" advisory and the past-cycle "at least two readings" count no
+  longer apply to it (past cycles — Missed Reading Recovery and the past-billing overview — use the same verdict).
+- No tolerance: one affected unit makes the property NOT READY (as items 4 and 5 do for tariffs and mappings).
+
+**Where to fix it.** Missing readings are recorded by an administrator holding the dedicated permission (see the meter
+assignment screens); the unit's readiness page names the unit, the meter and the page that fixes it.
+
+**Status:** CONFIRMED (project owner, 2026-11-19).

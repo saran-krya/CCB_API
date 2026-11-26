@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -15,9 +16,8 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 
-import { ROLES } from '@app/common/constants/global';
-
-import { Roles } from '../../common/decorators/roles.decorator';
+import { Permission } from '../../common/decorators/permission.decorator';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 import { PModulesService } from './pmodules.service';
@@ -30,7 +30,9 @@ import {
 
 @ApiBearerAuth()
 @ApiTags('Permission Modules')
-@Roles(ROLES.SUPER_ADMIN)
+// The module catalogue (the menu structure): the PLATFORM's (docs/PLATFORM_RBAC.md) — reading needs PLATFORM_CONFIG_VIEW, every write PLATFORM_CONFIG_MANAGE; only a platform role can hold either.
+@Permission(ACTION_CODES.PLATFORM_CONFIG_MANAGE)
+@RouteScope(ROUTE_SCOPE.SYSTEM)
 @Controller({
   path: 'pmodules',
   version: '1',
@@ -49,6 +51,7 @@ export class PModulesController {
 
   // Declared before `:id` so "catalog" is never parsed as a module id.
   @Get('catalog')
+  @Permission(ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE)
   getCatalog(
     @Query() query: ModuleCatalogQueryDto,
   ) {
@@ -56,12 +59,14 @@ export class PModulesController {
   }
 
   @Get()
+  @Permission(ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE)
   findAll(
   ) {
     return this.pModulesService.findAll();
   }
 
   @Get(':id')
+  @Permission(ACTION_CODES.PLATFORM_CONFIG_VIEW, ACTION_CODES.PLATFORM_CONFIG_MANAGE)
   findOne(
     @Param('id', ParseIntPipe) id: number,
   ) {

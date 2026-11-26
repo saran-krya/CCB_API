@@ -16,6 +16,16 @@ const SAMPLE_VALUES = {
   signInLink: 'https://app.example.com/login',
   customerReference: 'CUST-000123',
   depositAmount: 'AED 1,000.00',
+  recoveryLink: 'https://app.example.com/reset-password?token=abc',
+  customerName: 'Sara Ahmed',
+  activationLink: 'https://app.example.com/activate?token=abc',
+  workflowTypeLabel: 'Tariff',
+  businessObjectId: '1024',
+  levelNumber: '2',
+  fromLevel: '1',
+  toLevel: '2',
+  slaDueTime: '12 Nov 2026, 10:00',
+  newSlaDueTime: '14 Nov 2026, 10:00',
 };
 
 describe('placeholders', () => {
@@ -180,13 +190,23 @@ describe('the built-in templates', () => {
     SYSTEM_TEMPLATE_KEY.INVITATION_RESENT,
   ];
 
-  it('exist for every system message in every language, seven messages in two languages', () => {
+  it('exist for every system message in every language, eleven messages in two languages', () => {
     for (const key of MESSAGE_KEYS) {
       for (const locale of EMAIL_LOCALES) expect(findDefaultTemplate(key, locale)).toBeDefined();
     }
-    expect(MESSAGE_KEYS).toHaveLength(7);
+    expect(MESSAGE_KEYS).toHaveLength(11);
     expect(DEFAULT_EMAIL_TEMPLATES).toHaveLength(MESSAGE_KEYS.length * EMAIL_LOCALES.length);
   });
+
+  // Messages with nothing to click: an expired invitation (its link is dead) and the two approval notices (there is no staff portal address to link to).
+  const NO_LINK_KEYS: string[] = [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED, SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH, SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION];
+  // The link placeholder of the messages that do not use {{invitationLink}}.
+  const LINK_PLACEHOLDER: Record<string, string> = {
+    [SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED]: 'signInLink',
+    [SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY]: 'recoveryLink',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_ACTIVATION]: 'activationLink',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT]: 'activationLink',
+  };
 
   it('use only supported placeholders', () => {
     for (const template of DEFAULT_EMAIL_TEMPLATES) {
@@ -208,16 +228,11 @@ describe('the built-in templates', () => {
   it('give every message a heading, and every message with a link a button coloured by the setting plus the link again as text', () => {
     for (const template of DEFAULT_EMAIL_TEMPLATES) {
       expect(template.bodyHtml).toContain('<h1 ');
-      const hasLink = template.key !== SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED;
+      const hasLink = !NO_LINK_KEYS.includes(template.key);
       expect(template.bodyHtml.includes('bgcolor="{{buttonColor}}"')).toBe(hasLink);
       if (hasLink) {
         // The button's link and the copyable link: two uses of the same placeholder.
-        const link =
-          template.key === SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED
-            ? '{{signInLink}}'
-            : template.key === SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY
-              ? '{{recoveryLink}}'
-              : '{{invitationLink}}';
+        const link = `{{${LINK_PLACEHOLDER[template.key] ?? 'invitationLink'}}}`;
         expect(template.bodyHtml.split(link).length - 1).toBeGreaterThanOrEqual(3);
       }
     }
@@ -232,6 +247,68 @@ describe('the built-in templates', () => {
     }
     const english = findDefaultTemplate(SYSTEM_TEMPLATE_KEY.CUSTOMER_DEPOSIT_INVITATION, 'en');
     expect(english?.bodyHtml).toContain('deposit payment is verified');
+  });
+
+  describe('the four messages that used to be built in code keep their words, and now follow the branding and the language', () => {
+    const render = (key: string, locale: 'en' | 'ar') => renderEmail(findDefaultTemplate(key, locale)!, SAMPLE_VALUES, { locale, branding: BRANDING });
+
+    it('customer activation: the same sentences, the customer reference, the activation link, the expiry — in the company\'s name and button colour', () => {
+      const rendered = render(SYSTEM_TEMPLATE_KEY.CUSTOMER_ACTIVATION, 'en');
+      expect(rendered.subject).toBe('Activate your Acme customer account');
+      expect(rendered.text).toContain('Hello Sara Ahmed,');
+      expect(rendered.text).toContain('Your customer account (CUST-000123) has been approved. To finish setting up your account, set your password using the secure link below.');
+      expect(rendered.text).toContain('Set your password: https://app.example.com/activate?token=abc');
+      expect(rendered.text).toContain('If you did not expect this email, you can safely ignore it.');
+      expect(rendered.html).toContain('href="https://app.example.com/activate?token=abc"');
+      expect(rendered.html).toContain('bgcolor="#185FA5"');
+      expect(rendered.html).not.toContain('Centrizen');
+    });
+
+    it('customer activation with a Security Deposit: reference, amount, what to do and what happens after the payment', () => {
+      const rendered = render(SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT, 'en');
+      expect(rendered.subject).toBe('Complete your Acme customer account setup');
+      expect(rendered.text).toContain('A Security Deposit of AED 1,000.00 is required before your account can be activated.');
+      expect(rendered.text).toContain('Use the secure link below to set your password and complete the deposit payment.');
+      expect(rendered.text).toContain('Set password & pay deposit: https://app.example.com/activate?token=abc');
+      expect(rendered.text).toContain('Your account will be activated once the deposit payment is verified.');
+    });
+
+    it('approval overdue: the level is counted from 1, the deadline is the recipient\'s own text, and there is no link or button', () => {
+      const rendered = render(SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH, 'en');
+      expect(rendered.subject).toBe('Approval overdue — Tariff #1024 (Level 2)');
+      expect(rendered.text).toContain('An approval assigned to your role is overdue.');
+      expect(rendered.text).toContain('Tariff #1024 has been waiting at Level 2 since its SLA deadline of 12 Nov 2026, 10:00, which has now passed.');
+      expect(rendered.text).toContain('Please review and action this item in the relevant approval screen.');
+      expect(rendered.html).not.toContain('href=');
+      // The layout itself carries bgcolor (outer table, brand tile); a button would carry the button colour.
+      expect(rendered.html).not.toContain('bgcolor="#185FA5"');
+    });
+
+    it('approval escalated: from-level, to-level and the new level\'s deadline, never claiming a deadline has passed', () => {
+      const rendered = render(SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION, 'en');
+      expect(rendered.subject).toBe('Approval escalated to you — Tariff #1024 (Level 2)');
+      expect(rendered.text).toContain('An approval has been escalated to your role.');
+      expect(rendered.text).toContain('Tariff #1024 was not actioned at Level 1 before its SLA deadline, so it has moved to Level 2, which is assigned to your role.');
+      expect(rendered.text).toContain('Please review and action it by 14 Nov 2026, 10:00, the SLA deadline for Level 2, in the relevant approval screen.');
+      expect(rendered.text).not.toMatch(/has now passed/);
+    });
+
+    it('all four exist in Arabic, laid out right to left, in Arabic words, with every value filled in', () => {
+      for (const key of [
+        SYSTEM_TEMPLATE_KEY.CUSTOMER_ACTIVATION,
+        SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT,
+        SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH,
+        SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION,
+      ]) {
+        const rendered = render(key, 'ar');
+        expect(rendered.html).toContain('dir="rtl"');
+        expect(rendered.subject).toMatch(/[؀-ۿ]/);
+        expect(`${rendered.subject}${rendered.html}${rendered.text}`).not.toContain('{{');
+      }
+      const deposit = render(SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT, 'ar');
+      expect(deposit.text).toContain('CUST-000123');
+      expect(deposit.text).toContain('AED 1,000.00');
+    });
   });
 
   it('render completely — no placeholder is left behind — and the Arabic ones are in Arabic', () => {

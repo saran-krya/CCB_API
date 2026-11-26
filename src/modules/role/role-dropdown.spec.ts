@@ -93,25 +93,25 @@ describe('RoleService.getRoleDropdown — assigned user counts', () => {
     });
   });
 
-  // The query is what keeps SUPER_ADMIN out of the list for everyone but a super administrator.
-  describe('SUPER_ADMIN is not offered at all to a viewer who is not a super administrator', () => {
-    const administratorFilters = () => qb.andWhere.mock.calls.filter(([sql]: [string]) => /BINARY role\.roleName <> :administratorRole0/.test(sql));
+  // The query is what keeps SUPER_ADMIN out of the list: it is the installation's ONE fixed administrator, not a role anybody is handed through a picker.
+  describe('SUPER_ADMIN is not offered at all — to nobody, a super administrator included', () => {
+    const administratorFilters = () => qb.andWhere.mock.calls.filter(([sql]: [string]) => /BINARY role\.roleName <> :ownerRole0/.test(sql));
 
     it('excludes it in the query, by EXACT name, for a delegated administrator and for no viewer at all', async () => {
       await service.getRoleDropdown(undefined, delegatedAdmin);
-      expect(administratorFilters()).toEqual([['BINARY role.roleName <> :administratorRole0', { administratorRole0: 'SUPER_ADMIN' }]]);
+      expect(administratorFilters()).toEqual([['BINARY role.roleName <> :ownerRole0', { ownerRole0: 'SUPER_ADMIN' }]]);
 
       qb.andWhere.mockClear();
       await service.getRoleDropdown();
       expect(administratorFilters()).toHaveLength(1);
     });
 
-    it('does not exclude it for a super administrator (also by a secondary role) or for the system', async () => {
-      await service.getRoleDropdown(undefined, superAdmin);
-      await service.getRoleDropdown(undefined, secondarySuperAdmin);
-      await service.getRoleDropdown(undefined, SYSTEM_ACTOR);
-
-      expect(administratorFilters()).toHaveLength(0);
+    it('excludes it for a super administrator (also by a secondary role) and for the system too — the owner is a fixed identity, never handed out through a dropdown', async () => {
+      for (const viewer of [superAdmin, secondarySuperAdmin, SYSTEM_ACTOR]) {
+        qb.andWhere.mockClear();
+        await service.getRoleDropdown(undefined, viewer);
+        expect(administratorFilters()).toHaveLength(1);
+      }
     });
 
     it('keeps the category filter next to it', async () => {
@@ -313,20 +313,17 @@ describe('RoleService.getRolePicker — paged picker with the same assignability
     ]);
   });
 
-  it('excludes SUPER_ADMIN in the query, by exact name, for a viewer who is not a super administrator — and for nobody else', async () => {
-    const excludes = () => qb.andWhere.mock.calls.filter(([sql]: [string]) => /BINARY role\.roleName <> :administratorRole0/.test(sql));
+  it('excludes SUPER_ADMIN in the query, by exact name, for EVERY viewer — a super administrator and the system included: the owner is a fixed identity, never handed out through a picker', async () => {
+    const excludes = () => qb.andWhere.mock.calls.filter(([sql]: [string]) => /BINARY role\.roleName <> :ownerRole0/.test(sql));
 
     await service.getRolePicker(query(), delegatedAdmin);
-    expect(excludes()).toEqual([['BINARY role.roleName <> :administratorRole0', { administratorRole0: 'SUPER_ADMIN' }]]);
+    expect(excludes()).toEqual([['BINARY role.roleName <> :ownerRole0', { ownerRole0: 'SUPER_ADMIN' }]]);
 
-    qb.andWhere.mockClear();
-    await service.getRolePicker(query());
-    expect(excludes()).toHaveLength(1);
-
-    qb.andWhere.mockClear();
-    await service.getRolePicker(query(), superAdmin);
-    await service.getRolePicker(query(), SYSTEM_ACTOR);
-    expect(excludes()).toHaveLength(0);
+    for (const viewer of [undefined, superAdmin, SYSTEM_ACTOR]) {
+      qb.andWhere.mockClear();
+      await service.getRolePicker(query(), viewer);
+      expect(excludes()).toHaveLength(1);
+    }
   });
 
   it('flags every role assignable for a SUPER_ADMIN viewer', async () => {

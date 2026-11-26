@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, Not, Repository } from 'typeorm';
 import { BillingCycleService } from '../billing-cycle/billing-cycle.service';
 import { TariffService } from '../tariff/tariff.service';
 import { CustomerService } from '../customer/customer.service';
@@ -8,9 +8,12 @@ import { Property } from '../property/entities/property.entity';
 import { Unit } from '../unit/entities/unit.entity';
 import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
 import { SubMeter } from '../meter/entities/sub-meter.entity';
-import { MeterReading, ReadingApprovalStatus, ReadingValidationStatus } from '../sftp/entities/meter-reading.entity';
+import { MeterReading } from '../sftp/entities/meter-reading.entity';
+import { UNRESOLVED_SEVERITY_SQL, unresolvedReadingSql } from './unresolved-reading.util';
+import { OpeningReadingService } from './opening-reading.service';
 import { AnomalySeverity } from '../sftp/validation.service';
 import { BillRun } from '../bill-run/entities/bill-run.entity';
+import { MeterChangeReadinessService, MeterChangeVerdict } from './meter-change-readiness.service';
 import { BillingReadinessQueryDto } from './dto/billing-readiness.dto';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
@@ -32,6 +35,8 @@ export enum BillingReadinessReason {
   MISSING_TARIFF = 'missing_tariff',
   MISSING_METER_MAPPING = 'missing_meter_mapping',
   MISSING_READING = 'missing_reading',
+  // Addendum (item 13): a replaced meter, or readings of two meters under one assignment, that bill generation could not measure.
+  METER_CHANGE_READINGS_INCOMPLETE = 'meter_change_readings_incomplete',
   CRITICAL_OR_HIGH_ANOMALY = 'critical_or_high_anomaly',
   MEDIUM_OR_LOW_ANOMALY = 'medium_or_low_anomaly',
 }
@@ -57,10 +62,21 @@ export interface BillingReadinessItem {
   unitsMissingTariff: number;
   unitsMissingMeterMapping: number;
   unitsMissingReading: number;
+  // Mapped units that already have a reading but whose meter data bill generation would refuse (a replacement with a missing / contradicting
+  // boundary reading, or readings of two meters with no replacement between them). Judged only once the cycle has closed.
+  unitsWithMeterChangeIssues: number;
   criticalAnomalies: number;
   highAnomalies: number;
   mediumAnomalies: number;
   lowAnomalies: number;
+}
+
+/** A billing window fixed in advance — a bill run's own stored cycle — instead of "the property's current cycle" (see BillingReadinessService.getReadinessForPeriod). */
+export interface ReadinessCycleOverride {
+  masterId: number;
+  versionId: number;
+  periodStart: string;
+  periodEnd: string;
 }
 
 @Injectable()
@@ -74,6 +90,8 @@ export class BillingReadinessService {
     private readonly billingCycleService: BillingCycleService,
     private readonly tariffService: TariffService,
     private readonly customerService: CustomerService,
+    private readonly meterChange: MeterChangeReadinessService,
+    private readonly openings: OpeningReadingService,
   ) {}
 
   async getReadiness(query: BillingReadinessQueryDto): Promise<BillingReadinessItem[]> {
@@ -89,12 +107,24 @@ export class BillingReadinessService {
     return Promise.all(properties.map((property) => this.evaluateProperty(property)));
   }
 
+  /** D5 — the SAME evaluation getReadiness runs, but for a billing window the caller already fixed (a bill run's own stored period and cycle version) instead of the
+   *  property's CURRENT window. getReadingPeriodForProperty is anchored to today and rolls to the next window once the current one has passed, so a bill run that
+   *  waits for approval would otherwise be re-checked against a window that is not its own (and reported "cycle not closed"). The window of a run that was submitted
+   *  is closed by construction (submission refuses an open one), so it is evaluated as closed. Every rule — billable units (active cooling-service agreement), tariff,
+   *  meter mapping, readings in THAT window, unresolved / pending readings in THAT window, replaced-meter checks — is exactly the one the readiness screen and the
+   *  submit gate use. Null when the property does not exist. Read-only. */
+  async getReadinessForPeriod(propertyId: number, cycle: ReadinessCycleOverride): Promise<BillingReadinessItem | null> {
+    const property = await this.properties.findOne({ where: { id: propertyId }, relations: ['community'] });
+    if (!property) return null;
+    return this.evaluateProperty(property, cycle);
+  }
+
   /** Strict precedence, per BILLING_READINESS_BUSINESS_RULES_CONFIRMATION.md item 1:
    *  NOT READY beats ON HOLD beats READY. A property is downgraded by the FIRST rule it fails,
    *  not by how many rules it fails — evaluation order below matches that document's own ordering
    *  (cycle -> tariff -> meter mapping -> reading -> critical/high anomaly -> medium/low anomaly).
    *  Computed live on every call — no persistence, no caching (item 11). */
-  private async evaluateProperty(property: Property): Promise<BillingReadinessItem> {
+  private async evaluateProperty(property: Property, cycleOverride?: ReadinessCycleOverride): Promise<BillingReadinessItem> {
     const reasons: BillingReadinessReason[] = [];
 
     const billableUnits = await whereHasActiveCoolingServiceAgreement(
@@ -103,7 +133,8 @@ export class BillingReadinessService {
     ).getMany();
     const unitIds = billableUnits.map((u) => u.id);
 
-    const cycleInfo = await this.billingCycleService.getReadingPeriodForProperty(property.id);
+    // `cycleOverride` (D5, approval-time re-check): the window is the bill run's own, already closed when it was submitted — never re-derived from today.
+    const cycleInfo = cycleOverride ? { ...cycleOverride, closed: true } : await this.billingCycleService.getReadingPeriodForProperty(property.id);
     if (!cycleInfo) {
       reasons.push(BillingReadinessReason.NO_BILLING_CYCLE);
     } else if (!cycleInfo.closed) {
@@ -114,7 +145,7 @@ export class BillingReadinessService {
       this.resolveTariffForUnits(unitIds),
       this.getMappedSubMetersByUnitId(unitIds),
       cycleInfo ? this.getReadingCountsByUnitId(unitIds, cycleInfo.periodStart, cycleInfo.periodEnd) : Promise.resolve(new Map<number, number>()),
-      cycleInfo ? this.getUnresolvedAnomalyCounts(property.id, cycleInfo.periodStart, cycleInfo.periodEnd) : Promise.resolve(null),
+      cycleInfo ? this.getUnresolvedAnomalyCounts(property.id, cycleInfo.periodStart, cycleInfo.periodEnd, unitIds) : Promise.resolve(null),
       this.customerService.findByUnitIds(unitIds),
     ]);
 
@@ -135,6 +166,18 @@ export class BillingReadinessService {
     const mappedUnitIds = unitIds.filter((id) => subMeterByUnitId.has(id));
     const unitsMissingReading = mappedUnitIds.filter((id) => (readingCountByUnitId.get(id) ?? 0) === 0).length;
     if (unitsMissingReading > 0) reasons.push(BillingReadinessReason.MISSING_READING);
+
+    // Addendum (item 13): a unit whose meter was replaced in the cycle — or whose readings come from two meters with no replacement recorded between
+    // them — must be measurable by the very rules bill generation applies (MeterChangeReadinessService runs the same pure functions), or generation
+    // would refuse it after approval. Only mapped units that already have a reading are judged here (an unmapped unit, or one with no reading at
+    // all, is NOT READY above and is never double-counted), and only once the cycle has closed (its window is still open otherwise). Every other
+    // unit — one meter, every reading from it — is judged by the confirmed rules above, exactly as before.
+    const meterChange =
+      cycleInfo?.closed && mappedUnitIds.length > 0
+        ? await this.meterChange.evaluate(mappedUnitIds, { start: cycleInfo.periodStart, end: cycleInfo.periodEnd })
+        : new Map<number, MeterChangeVerdict>();
+    const unitsWithMeterChangeIssues = mappedUnitIds.filter((id) => (readingCountByUnitId.get(id) ?? 0) > 0 && meterChange.get(id)?.kind === 'blocked').length;
+    if (unitsWithMeterChangeIssues > 0) reasons.push(BillingReadinessReason.METER_CHANGE_READINGS_INCOMPLETE);
 
     const critical = anomalyCounts?.critical ?? 0;
     const high = anomalyCounts?.high ?? 0;
@@ -162,6 +205,7 @@ export class BillingReadinessService {
       unitsMissingTariff,
       unitsMissingMeterMapping,
       unitsMissingReading,
+      unitsWithMeterChangeIssues,
       criticalAnomalies: critical,
       highAnomalies: high,
       mediumAnomalies: medium,
@@ -277,11 +321,15 @@ export class BillingReadinessService {
    *  month's occurrence of that version's day-rule, not the specific past month a recovered
    *  reading's own date actually falls in — passing the override is what prevents that exact
    *  regression. An explicit-id caller with no override keeps the prior re-derivation behavior
-   *  unchanged. */
+   *  unchanged.
+   *
+   *  `options.ignoreBillRunId` (D5, approval-time re-check of a recovery run): the bill run being approved is itself "a bill run that already exists for this property and
+   *  cycle version"; it is left out of that lookup so it does not block its own approval. Every OTHER run still blocks, exactly as for a submission. */
   async evaluateHistoricalCycle(
     propertyId: number,
     cycleVersionId: number,
     periodOverride?: { periodStart: string; periodEnd: string; masterId: number },
+    options?: { ignoreBillRunId?: number },
   ): Promise<{
     propertyId: number;
     propertyName: string;
@@ -386,7 +434,7 @@ export class BillingReadinessService {
     // submission flow — recovered readings are billed, if at all, through the existing routine Bill
     // Run process once operationally appropriate).
     const existingBillRun = await this.billRuns.findOne({
-      where: { propertyId: property.id, cycleVersionId },
+      where: { propertyId: property.id, cycleVersionId, ...(options?.ignoreBillRunId ? { id: Not(options.ignoreBillRunId) } : {}) },
       order: { id: SORT_ORDER.DESC },
     });
     if (existingBillRun) {
@@ -402,6 +450,15 @@ export class BillingReadinessService {
       this.customerService.findByUnitIds(unitIds),
     ]);
 
+    // Addendum (item 13): a unit with a replaced meter in this period (or readings of two meters under one assignment) is judged by the SAME rules bill
+    // generation applies (MeterChangeReadinessService), not by the two-readings count below: after a replacement the unit's boundary readings come from two
+    // meters plus the recorded final / opening readings, so "at least 2 readings of the unit" is neither necessary nor sufficient. Every other unit is
+    // judged exactly as before.
+    const meterChange = await this.meterChange.evaluate(
+      unitIds.filter((id) => subMeterByUnitId.has(id)),
+      { start: version.periodStart, end: version.periodEnd },
+    );
+
     // Minimum 2, not 1: BillingManagementService.calculateConsumption needs an OPENING and a
     // CLOSING reading inside the period to compute a diff — with exactly 1 reading in-window there
     // is nothing to diff against, and generation would throw "No qualifying meter reading found"
@@ -415,16 +472,40 @@ export class BillingReadinessService {
     // generation itself actually requires, never a looser, misleading definition of "ready."
     const MIN_QUALIFYING_READINGS_PER_UNIT = 2;
 
+    // D6 (BILLING_READINESS_BUSINESS_RULES_CONFIRMATION.md item 5): a unit with exactly ONE reading in the period also qualifies when generation can open it — from the
+    // previous valid reading of the same meter under a continuous assignment, or a verified commissioning baseline, and recent enough (opening-reading.rules.ts): the very
+    // verdict BillingManagementService reaches when it bills such a unit. Only mapped units without a meter change are asked (a unit with a meter change is judged by
+    // billing's own verdict above); a unit whose opening needs manual review does NOT qualify, and says why. With no opening at all the 2-reading rule is unchanged.
+    const singleReadingUnitIds = unitIds.filter(
+      (id) => subMeterByUnitId.has(id) && meterChange.get(id) === undefined && (readingCountByUnitId.get(id) ?? 0) === 1,
+    );
+    const openingVerdicts = await this.openings.resolveForUnits(singleReadingUnitIds, { start: version.periodStart, end: version.periodEnd });
+
     const missingReadingMeterIds: string[] = [];
+    const meterChangeBlocked: string[] = [];
     const units = billableUnits.map((unit) => {
       const subMeter = subMeterByUnitId.get(unit.id);
       const readingCount = readingCountByUnitId.get(unit.id) ?? 0;
-      const hasQualifyingReading = subMeter ? readingCount >= MIN_QUALIFYING_READINGS_PER_UNIT : false;
-      if (!hasQualifyingReading && subMeter) {
+      // A unit with a meter change in the period is qualified by billing's own verdict; every other unit by the count, exactly as before.
+      const change = subMeter ? meterChange.get(unit.id) : undefined;
+      const hasQualifyingReading = subMeter
+        ? change
+          ? change.kind === 'ok'
+          : readingCount >= MIN_QUALIFYING_READINGS_PER_UNIT || (readingCount === 1 && openingVerdicts.get(unit.id)?.kind === 'opening')
+        : false;
+      if (change?.kind === 'blocked') {
+        meterChangeBlocked.push(`unit ${unit.unitNumber}: ${change.reason}`);
+      } else if (!hasQualifyingReading && subMeter) {
         // Distinguishes "no reading at all" from "exactly one reading, no opening value to diff
         // against" — both block, but for a genuinely different reason a user should see explicitly
         // rather than a single undifferentiated "missing" label.
-        const suffix = readingCount === 1 ? ' (only 1 reading in this period — no opening reading to compute consumption)' : '';
+        const verdict = openingVerdicts.get(unit.id);
+        const suffix =
+          readingCount === 1
+            ? verdict?.kind === 'review'
+              ? ` (only 1 reading in this period — manual review needed: ${verdict.reason})`
+              : ' (only 1 reading in this period — no opening reading to compute consumption)'
+            : '';
         missingReadingMeterIds.push((subMeter.businessCode ?? `unit-${unit.id}`) + suffix);
       } else if (!subMeter) missingReadingMeterIds.push(`unit-${unit.id} (no meter mapped)`);
 
@@ -456,8 +537,14 @@ export class BillingReadinessService {
 
     if (missingReadingMeterIds.length > 0) {
       blockingReasons.push(
-        `${missingReadingMeterIds.length} of ${unitIds.length} required meter(s) do not have enough readings in this period to compute consumption (at least ${MIN_QUALIFYING_READINGS_PER_UNIT} needed — an opening and a closing reading) — never assumed to be zero consumption`,
+        `${missingReadingMeterIds.length} of ${unitIds.length} required meter(s) do not have enough readings in this period to compute consumption (at least ${MIN_QUALIFYING_READINGS_PER_UNIT} needed — an opening and a closing reading; a single reading counts when the same meter has an earlier valid reading to open from) — never assumed to be zero consumption`,
       );
+    }
+
+    if (meterChangeBlocked.length > 0) {
+      const shown = meterChangeBlocked.slice(0, 3).join(' | ');
+      const more = meterChangeBlocked.length > 3 ? ` | and ${meterChangeBlocked.length - 3} more` : '';
+      blockingReasons.push(`${meterChangeBlocked.length} unit(s) cannot be billed for this period because of a meter change or readings from more than one meter — ${shown}${more}`);
     }
 
     const unitsWithTariffIssue = units.filter((u) => u.tariffStatus !== 'resolved');
@@ -494,6 +581,7 @@ export class BillingReadinessService {
       BillingReadinessReason.MISSING_TARIFF,
       BillingReadinessReason.MISSING_METER_MAPPING,
       BillingReadinessReason.MISSING_READING,
+      BillingReadinessReason.METER_CHANGE_READINGS_INCOMPLETE,
       BillingReadinessReason.CRITICAL_OR_HIGH_ANOMALY,
     ]);
     if (reasons.some((r) => notReadyReasons.has(r))) return BillingReadinessStatus.NOT_READY;
@@ -545,21 +633,26 @@ export class BillingReadinessService {
   /** "Unresolved" per BILLING_READINESS_BUSINESS_RULES_CONFIRMATION.md item 3: an anomaly whose
    *  reading has not yet been approved. MeterReading has no separate "anomaly resolved" flag distinct
    *  from approvalStatus — approving the reading IS what resolves the anomaly for readiness purposes,
-   *  consistent with the confirmed rule ("resolved/approved issues do not block readiness"). */
+   *  consistent with the confirmed rule ("resolved/approved issues do not block readiness").
+   *
+   *  Items 1 and 2 add the other half: a property is READY only when ALL expected readings of its BILLABLE units are approved. A clean reading is approved by the
+   *  system when it arrives, so a clean reading is pending only when a reviewer sent an approved one back (revoke) or changed its value (correct): those readings of
+   *  `billableUnitIds` count too, as HIGH (they carry no severity), until they are approved again. The anomaly / rejected part stays property-wide, as documented. */
   private async getUnresolvedAnomalyCounts(
     propertyId: number,
     periodStart: string,
     periodEnd: string,
+    billableUnitIds: number[],
   ): Promise<{ critical: number; high: number; medium: number; low: number }> {
     const rows = await this.meterReadings
       .createQueryBuilder('r')
-      .select('r.anomaly_severity', 'severity')
+      .select(UNRESOLVED_SEVERITY_SQL, 'severity')
       .addSelect('COUNT(*)', 'count')
       .where('r.property_id = :propertyId', { propertyId })
       .andWhere('r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart, periodEnd })
-      .andWhere('r.validation_status = :validationStatus', { validationStatus: ReadingValidationStatus.ANOMALY })
-      .andWhere('r.approval_status = :approvalStatus', { approvalStatus: ReadingApprovalStatus.PENDING })
-      .groupBy('r.anomaly_severity')
+      // unresolved = an anomaly not yet approved, or ANY rejected reading, or a clean reading of a billable unit that is pending again (see unresolved-reading.util.ts)
+      .andWhere(unresolvedReadingSql(billableUnitIds), { billableUnitIds })
+      .groupBy(UNRESOLVED_SEVERITY_SQL)
       .getRawMany<{ severity: AnomalySeverity; count: string }>();
 
     const counts = { critical: 0, high: 0, medium: 0, low: 0 };

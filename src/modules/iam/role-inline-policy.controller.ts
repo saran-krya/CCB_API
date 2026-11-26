@@ -1,22 +1,24 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
-import { ADMINISTRATOR_ROLES } from '../../common/security/administrator-roles';
+import { ROLES } from '../../common/constants/global';
 import { CreatePolicyDto, UpdatePolicyDto } from './dto/policy.dto';
 import { RoleInlinePolicyService } from './role-inline-policy.service';
 
 /**
- * Inline policies are restricted to SUPER_ADMIN, exactly like PolicyController, RolePolicyController
- * and UserInlinePolicyController: a role's inline policy IS "what everyone holding that role can do",
- * so authoring one is as privilege-escalation-sensitive as authoring a shared Policy — and gets the
- * identical, unchanged boundary. The remaining rule (never on a role you currently hold yourself) and
- * statement validation against the real catalog live in RoleInlinePolicyService.
+ * Inline policies are the BUSINESS side's (BUSINESS_ADMIN — and the SUPER_ADMIN, the one cross-scope identity, in its Business Administration), not delegable and never a SYSTEM_ADMIN's
+ * (or any other platform-only role's): a role's inline policy IS "what everyone holding that role can do", so authoring one is as privilege-escalation-sensitive as authoring a shared
+ * Policy. The BUSINESS_ADMIN holds every business permission and no policy can list a platform permission, so it can hand out nothing beyond the business; the SUPER_ADMIN's own
+ * reach is wider, but a role's inline policy is a business policy all the same (statements are validated against the real catalog). The remaining rules (never on a role you
+ * currently hold yourself, never on a platform role) live in RoleInlinePolicyService.
  */
 @ApiBearerAuth()
 @ApiTags('IAM Role Inline Policies')
-@Roles(...ADMINISTRATOR_ROLES)
+@Roles(ROLES.BUSINESS_ADMIN, ROLES.SUPER_ADMIN)
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'roles/:roleId/inline-policies', version: '1' })
 export class RoleInlinePolicyController {
   constructor(private readonly inlinePolicies: RoleInlinePolicyService) {}

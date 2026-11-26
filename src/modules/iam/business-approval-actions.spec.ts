@@ -7,8 +7,9 @@ import {
   isBusinessApprovalActionCode,
 } from './business-approval-actions';
 
-// The classification behind "SUPER_ADMIN never approves a business transaction". It reads the REAL permission
-// catalogue, so adding an approve/reject code without deciding which side of the rule it falls on fails here.
+// The classification of the business APPROVALS — the approve/reject decisions of business transactions. SUPER_ADMIN never approves a business transaction (it holds
+// no business code at all — administration-permissions.ts —, and is never an eligible approver). It reads the REAL permission catalogue, so adding an
+// approve/reject code without deciding which side of the rule it falls on fails here.
 describe('business approval action classification', () => {
   const catalogueCodes = [...new Set(RESOURCES.flatMap((resource) => resource.actionCodes))];
   const readsLikeAnApproval = (code: string) => /APPROV|REJECT/.test(code);
@@ -54,7 +55,7 @@ describe('business approval action classification', () => {
     }
   });
 
-  it('leaves administration, viewing and the maker steps (submit/resubmit) grantable to SUPER_ADMIN', () => {
+  it('does not classify administration, viewing and the maker steps (submit/resubmit) as approvals — they are ordinary business codes (which SUPER_ADMIN does not hold either)', () => {
     const keptByRule = catalogueCodes.filter((code) => /VIEW|SUBMIT|RESUBMIT|MANAGE|CREATE|EDIT|DELETE/.test(code));
     expect(keptByRule.length).toBeGreaterThan(40);
     for (const code of keptByRule) expect(isBusinessApprovalActionCode(code)).toBe(false);

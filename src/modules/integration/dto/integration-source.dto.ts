@@ -76,6 +76,22 @@ export class CreateIntegrationSourceDto {
 
 export class UpdateIntegrationSourceDto extends PartialType(CreateIntegrationSourceDto) {}
 
+/** What the connection of a source has done lately — read from its latest sync run. Only the platform administrator is given it (it carries the technical error text). `failing` means the
+ *  latest run died before any record was read (the source could not be reached, refused the credentials, answered nonsense); a run whose RECORDS failed is the business's to read, not a connection problem. */
+export class IntegrationConnectionHealthDto {
+  @ApiProperty({ enum: ['never', 'running', 'ok', 'failing'] }) state!: 'never' | 'running' | 'ok' | 'failing';
+  @ApiPropertyOptional({ description: 'When the latest attempt started.' }) lastAttemptAt!: string | null;
+  @ApiPropertyOptional({ description: 'The technical error of a failing attempt — platform administrator only.' }) lastError!: string | null;
+}
+
+/** The connection of a source, as much of it as the caller may see. `configured` (is there a connection to use?) is visible to everyone who can see the source; its VALUES never are,
+ *  and `health` is the platform administrator's. */
+export class IntegrationConnectionDto {
+  @ApiProperty({ description: 'The base URL and credentials have been entered (always true for a source that needs no connection).' }) configured!: boolean;
+  @ApiProperty({ description: 'The caller may enter or change the connection (PLATFORM_INTEGRATION_MANAGE).' }) canManage!: boolean;
+  @ApiPropertyOptional({ type: IntegrationConnectionHealthDto, description: 'Platform administrator only.' }) health!: IntegrationConnectionHealthDto | null;
+}
+
 export class IntegrationSourceResponseDto {
   @ApiProperty() id!: number;
   @ApiProperty() name!: string;
@@ -90,10 +106,12 @@ export class IntegrationSourceResponseDto {
   @ApiPropertyOptional() syncFrequency!: string | null;
   @ApiPropertyOptional({ description: 'When SyncOrchestratorService last finished a run for this source.' }) lastSyncedAt!: string | null;
   @ApiPropertyOptional({ description: 'When SyncSchedulerService will next attempt this source.' }) nextScheduledSyncAt!: string | null;
-  @ApiProperty({ description: 'Whether a webhook secret is currently stored, never the secret itself.' })
-  webhookSecretConfigured!: boolean;
-  @ApiProperty({ description: 'Whether an authConfig secret is currently stored, never the secret itself.' })
-  authConfigured!: boolean;
+  @ApiProperty({ type: IntegrationConnectionDto })
+  connection!: IntegrationConnectionDto;
+  @ApiPropertyOptional({ description: 'Whether a webhook secret is currently stored, never the secret itself. Omitted for a caller without PLATFORM_INTEGRATION_MANAGE.' })
+  webhookSecretConfigured?: boolean;
+  @ApiPropertyOptional({ description: 'Whether an authConfig secret is currently stored, never the secret itself. Omitted for a caller without PLATFORM_INTEGRATION_MANAGE.' })
+  authConfigured?: boolean;
   @ApiProperty() isSystem!: boolean;
   @ApiPropertyOptional() updatedBy!: number | null;
   @ApiProperty() createdAt!: string;

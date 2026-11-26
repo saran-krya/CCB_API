@@ -14,6 +14,7 @@ import { createHash, randomBytes, randomInt, randomUUID } from 'crypto';
 import { IsNull, MoreThan, Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { Actor, actorUserId } from '../common/security/actor';
+import { isAdministratorRoleName } from '../common/security/administrator-roles';
 import { effectivePasswordLimits, isStrongPassword } from '../common/validators/strong-password.validator';
 import { getSecurityPolicyOverrides } from '../modules/security-policy/security-policy.cache';
 import { FailureOutcome, LoginAttemptsService, LockState } from './login-attempts.service';
@@ -1071,6 +1072,13 @@ export class AuthService {
     return {
       type: PRINCIPAL_TYPE.STAFF,
       profile: profileResult as Awaited<ReturnType<UserService['getProfile']>>,
+      // Whether the signed-in staff user holds a PLATFORM role (a platform administrator — SUPER_ADMIN or SYSTEM_ADMIN or another platform role, docs/PLATFORM_RBAC.md) — read live by JwtStrategy on this
+      // very request, never from the token. The client draws the System Administration navigation for such a user, the Business Administration navigation for everybody else — and BOTH sections for the
+      // SUPER_ADMIN, the one cross-scope identity (its role names are in the profile); the API enforces the scope itself on every route.
+      platformScope: principal.platformScope === true,
+      // Whether the session may work in the BUSINESS: everybody who is not a platform administrator, and the SUPER_ADMIN — the one cross-scope identity, authorised for both areas. A SYSTEM_ADMIN (or
+      // any other platform-only role) is false. Read live from the roles, like platformScope; UX guidance only — the API enforces the scope on every route.
+      businessScope: principal.platformScope !== true || (principal.roleNames ?? [principal.roleName]).some(isAdministratorRoleName),
       sessionConfig: { idleTimeoutMinutes: sessionTimeoutMinutes },
       languages: languagesMapped,
     };

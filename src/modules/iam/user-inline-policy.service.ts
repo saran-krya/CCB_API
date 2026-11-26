@@ -1,12 +1,15 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { User } from '../user/entities/user.entity';
+import { UserRole } from '../user-role/entities/user-role.entity';
+import { isAdministratorRoleName } from '../../common/security/administrator-roles';
 import { CreatePolicyDto, UpdatePolicyDto } from './dto/policy.dto';
 import { UserInlinePolicy } from './entities/user-inline-policy.entity';
 import { UserInlinePolicyStatement } from './entities/user-inline-policy-statement.entity';
 import { IamService } from './iam.service';
+import { RbacScopeService } from './rbac-scope.service';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE } from '../../audit/audit.constants';
 import { LOCK_MODE, MYSQL_ERROR_CODE } from '../../common/constants/database.constants';
@@ -24,8 +27,10 @@ const toAuditStatements = (statements: UserInlinePolicyStatement[] = []) =>
  * creating one grants access on the user's next request and deleting one revokes it on the next.
  *
  * Guardrails (server-side; the UI hiding a button is never the control):
- *  - The controller is @Roles(SUPER_ADMIN): the same boundary as Policy Management, since an inline
- *    policy IS "what a user can do" and is exactly as escalation-sensitive as editing a shared Policy.
+ *  - The controller is @Roles(BUSINESS_ADMIN, SUPER_ADMIN): inline policies are the BUSINESS side's — the BUSINESS administrator, who holds every
+ *    business permission and so can hand out nothing beyond the business, and the SUPER_ADMIN in its Business Administration; an inline policy IS
+ *    "what a user can do" and is exactly as escalation-sensitive as editing a shared Policy. A platform administrator's account (SUPER_ADMIN's,
+ *    SYSTEM_ADMIN's, ...) is not found here by anyone, and a SYSTEM_ADMIN gets 403.
  *  - Nobody may change their OWN inline policies (same reasoning as the own-roles rule: no
  *    self-granting with nobody else approving).
  *  - Statements are validated against the real Resource/Action catalog by the same code shared
@@ -41,6 +46,8 @@ export class UserInlinePolicyService {
     private readonly iam: IamService,
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md). Optional so a unit test can build the service without it — absent, only SUPER_ADMIN is a platform role (by its name).
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) {}
 
   async findAllForUser(userId: number): Promise<UserInlinePolicy[]> {
@@ -221,5 +228,10 @@ export class UserInlinePolicyService {
   private async assertUserExists(userId: number): Promise<void> {
     const user = await this.users.findOne({ where: { id: userId }, select: { id: true } });
     if (!user) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    // A platform administrator's account (one that holds any platform role) is not found here: inline policies are the business administrator's, and what a platform administrator may hold is
+    // fixed by its platform policies (docs/PLATFORM_RBAC.md).
+    const held = await this.users.manager.getRepository(UserRole).find({ where: { userId }, relations: { role: true } });
+    if (held.some((row) => isAdministratorRoleName(row.role?.roleName))) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
+    if (this.rbacScope && (await this.rbacScope.holdsSystemScopeRole(held.map((row) => row.roleId)))) throw new NotFoundException(ERROR_MESSAGES.USER_NOT_FOUND);
   }
 }

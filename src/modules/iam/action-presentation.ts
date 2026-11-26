@@ -70,6 +70,29 @@ export interface ActionPresentation {
   displayLabel: string;
 }
 
+/** What one statement grants on one resource, as data the client words in its own language: nothing, everything the resource offers, or some of it
+ *  (and in which access levels — "Read", "Write", … — in the catalogue's order). */
+export interface AccessSummary {
+  kind: 'none' | 'limited' | 'full';
+  levels: string[];
+}
+
+/** Summarises `grantedCodes` against the actions the resource offers. Presentation only — never decides what is actually granted (the codes do). A
+ *  granted code the catalogue no longer has contributes no level, and "full" needs every available action granted. */
+export function summarizeAccess(
+  grantedCodes: readonly string[],
+  available: ReadonlyArray<{ code: string; accessLevelLabel: string; accessLevelOrder: number }>,
+): AccessSummary {
+  if (grantedCodes.length === 0) return { kind: 'none', levels: [] };
+  const granted = new Set(grantedCodes);
+  if (available.length > 0 && available.every((action) => granted.has(action.code))) return { kind: 'full', levels: [] };
+  const levels = new Map<string, number>();
+  for (const action of available) {
+    if (granted.has(action.code)) levels.set(action.accessLevelLabel, action.accessLevelOrder);
+  }
+  return { kind: 'limited', levels: [...levels].sort((a, b) => a[1] - b[1]).map(([label]) => label) };
+}
+
 export function describeAction(code: string, name: string): ActionPresentation {
   const accessLevel = getAccessLevel(code);
   const { label, order } = ACCESS_LEVELS[accessLevel];

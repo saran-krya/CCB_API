@@ -35,7 +35,16 @@ export interface GlobalSearchResultItem {
 export interface SearchAuthContext {
   grantedActionCodes: Set<string>;
   isSuperAdmin: boolean;
+  /** Which administration area(s) the caller works in — `business` (Business Administration), `platform` (System Administration, a platform-only role) or `cross` (the SUPER_ADMIN, both). It decides which
+   *  roles, policies and accounts the IAM providers may show (providers/iam-search-scope.util.ts). Absent = `business`: the safe answer. */
+  iamScope?: SearchIamScope;
+  /** The ids of the roles / policies the scope registry records as PLATFORM ones (custom platform roles and policies; the predefined ones are matched by exact name). Absent = none known. */
+  systemRoleIds?: ReadonlySet<number>;
+  systemPolicyIds?: ReadonlySet<number>;
 }
+
+/** The administration area(s) a search caller works in. */
+export type SearchIamScope = 'business' | 'system' | 'cross';
 
 /** The plug-in contract a module's own search provider implements. Adding a newly-searchable entity
  *  means writing one class that implements this and registering it in global-search.module.ts's own
@@ -55,5 +64,5 @@ export interface GlobalSearchProvider {
    *  length cap — see normalizeSearchTerm). Must apply its own LIMIT in the query itself, never load a
    *  larger set and slice in memory. Rejects/throws only for a genuine failure; finding nothing is a
    *  normal empty array, not an error. */
-  search(term: string, limit: number): Promise<GlobalSearchResultItem[]>;
+  search(term: string, limit: number, context?: SearchAuthContext): Promise<GlobalSearchResultItem[]>;
 }

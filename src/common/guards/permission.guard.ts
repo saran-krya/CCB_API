@@ -4,6 +4,9 @@ import { PERMISSION_KEY } from '../decorators/permission.decorator';
 import { ROLES_KEY } from '../decorators/roles.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { AUTHENTICATED_KEY } from '../decorators/authenticated.decorator';
+import { BUSINESS_ONLY_KEY } from '../decorators/business-only.decorator';
+import { isAdministratorRoleName, isSystemProtectedRoleName } from '../security/administrator-roles';
+import { activeContextOf } from '../security/route-scope';
 import { ALLOW_PENDING_PASSWORD_CHANGE_KEY } from '../decorators/allow-pending-password-change.decorator';
 import { STAFF_PERMISSION_KEY } from '../decorators/staff-permission.decorator';
 import { AuthenticatedUser, AuthPrincipal } from '../../auth/interfaces/authenticated-user.interface';
@@ -37,13 +40,21 @@ export class PermissionGuard implements CanActivate {
       return true;
     }
 
-    const request = context.switchToHttp().getRequest<{ user?: AuthPrincipal }>();
+    const request = context.switchToHttp().getRequest<{ user?: AuthPrincipal; headers?: Record<string, unknown>; query?: Record<string, unknown> }>();
     const user = request.user;
 
     // JwtAuthGuard authenticates every non-public route, so a missing principal here is never expected
     // — and is never allowed.
     if (!user) {
       return false;
+    }
+
+    // The active context this request names (`X-CCB-Scope` header or `?scope=system|business`) is recorded on a STAFF principal so actorFrom() can hand it to the one identity allowed to choose — the
+    // SUPER_ADMIN, which works in both scopes. For anybody else actorFrom() drops it, and it grants nothing here: authorization below is by permission and role, exactly as before. (A missing or
+    // invalid context is recorded as none; RouteScopeGuard, which runs after this guard, is what refuses the SUPER_ADMIN's request for it.)
+    if (user.type !== PRINCIPAL_TYPE.CUSTOMER) {
+      const named = activeContextOf(request);
+      user.requestedScope = named.status === 'ok' ? named.scope : undefined;
     }
 
     const requiredActionCodes = this.reflector.getAllAndOverride<string[]>(PERMISSION_KEY, targets);
@@ -76,10 +87,21 @@ export class PermissionGuard implements CanActivate {
     }
 
     // No @Permission: the route's rule is @Roles (already enforced by RolesGuard) or @Authenticated().
-    if (
-      this.reflector.getAllAndOverride<string[]>(ROLES_KEY, targets)?.length ||
-      this.reflector.getAllAndOverride<boolean>(AUTHENTICATED_KEY, targets)
-    ) {
+    if (this.reflector.getAllAndOverride<string[]>(ROLES_KEY, targets)?.length) {
+      return true;
+    }
+    if (this.reflector.getAllAndOverride<boolean>(AUTHENTICATED_KEY, targets)) {
+      // An @Authenticated() route that returns BUSINESS data (@BusinessOnly) is closed to every PLATFORM-ONLY administrator: SYSTEM_ADMIN or any other platform role has no access to business
+      // data or business operations, by role or by permission. The ONE exception is the super administrator — the owner of the installation and the only cross-scope identity — matched on
+      // its exact, protected role name (never "any platform role"). Live role names, exactly as RolesGuard reads them, and the principal's `platformScope` (a holder of ANY platform role).
+      const heldRoleNames = user.roleNames ?? [user.roleName];
+      const platformOnly = !heldRoleNames.some(isAdministratorRoleName) && (user.platformScope === true || heldRoleNames.some(isSystemProtectedRoleName));
+      if (this.reflector.getAllAndOverride<boolean>(BUSINESS_ONLY_KEY, targets) && platformOnly) {
+        this.logger.warn(
+          `Denied ${context.getClass().name}.${context.getHandler().name}: the route returns business data and a platform-only administrator has no access to business data.`,
+        );
+        return false;
+      }
       return true;
     }
 

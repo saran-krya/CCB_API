@@ -10,8 +10,9 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, In, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
-import { isAdministratorRoleName } from '../../common/security/administrator-roles';
+import { isSystemProtectedRoleName } from '../../common/security/administrator-roles';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
 import { isDuplicateKeyError } from '../../common/utils/db-error.util';
 import { RedisService } from '../../redis/redis.service';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
@@ -45,6 +46,10 @@ const CYCLE_SENSITIVE_KEYS = new Set([
 
 const ATTRIBUTE_BOUNDS: Record<string, { min: number; max: number }> = {
   SESSION_TIMEOUT_MINUTES: { min: 30, max: 1440 }, // 30 minutes to 24 hours
+  // the automatic reading checks (sftp/reading-checks.ts reads the same bounds back, and falls back to its defaults outside them)
+  READING_STUCK_READINGS: { min: 2, max: 30 },
+  READING_SPIKE_MULTIPLIER: { min: 1.5, max: 20 },
+  READING_SPIKE_MIN_HISTORY_DAYS: { min: 3, max: 60 },
 };
 
 function assertValidLockableTariffFields(value: string): void {
@@ -123,6 +128,13 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
     groupDescription: 'Approval thresholds and general settings for Master Meter and Sub Meter bulk import/export',
   };
 
+  const readingChecksGroup = {
+    module: APP_MODULE_KEY.METER,
+    groupKey: 'reading_checks',
+    groupLabel: 'Reading Checks',
+    groupDescription: 'Limits of the automatic checks that flag a meter reading for review. A flagged reading is never deleted or changed; it waits for a reviewer',
+  };
+
   const registrationDepositGroup = {
     module: APP_MODULE_KEY.CUSTOMER,
     groupKey: 'registration_deposit',
@@ -190,6 +202,14 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
       scope: AttributeScope.SYSTEM, key: ATTRIBUTE_KEY.SUPER_ADMIN_FORCE_TARIFF_ACTIVATION,
       label: 'Super Admin Force Tariff Activation', valueType: AttributeValueType.BOOLEAN, value: 'true',
       trueLabel: 'Allowed with justification', falseLabel: 'Blocked', displayOrder: 5,
+    },
+    {
+      // The marker of the initial setup (modules/setup). Read-only here: SetupService is the only writer, so a delegated role holding EDIT_ATTRIBUTE
+      // cannot re-open or fake it.
+      scope: AttributeScope.SYSTEM, key: ATTRIBUTE_KEY.INITIAL_SETUP_COMPLETED,
+      label: 'Initial Setup Completed', description: 'Whether the platform administrator has completed the initial setup wizard',
+      valueType: AttributeValueType.BOOLEAN, value: 'false', trueLabel: 'Completed', falseLabel: 'Not completed',
+      editable: false, displayOrder: 99,
     },
     {
       scope: AttributeScope.SYSTEM, key: ATTRIBUTE_KEY.FINANCE_OVERRIDE_VALIDATION_AT_BILL_RUN,
@@ -393,6 +413,25 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
       description: 'Whether the Security Deposit is included in the demand raised for a Tenant registration',
       trueLabel: 'Yes', falseLabel: 'No', displayOrder: 2,
     },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_STUCK_READINGS,
+      label: 'Stuck Meter Threshold', valueType: AttributeValueType.NUMBER, value: '3',
+      description: 'How many identical readings in a row, from a meter that used to consume, mark it as stuck (2 to 30)',
+      unit: 'readings', displayOrder: 1,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_SPIKE_MULTIPLIER,
+      label: 'Consumption Spike Multiplier', valueType: AttributeValueType.NUMBER, value: '3',
+      description: 'A day\'s consumption above this many times the meter\'s recent daily average is flagged as an abnormal spike (1.5 to 20)',
+      unit: 'times', displayOrder: 2,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_SPIKE_MIN_HISTORY_DAYS,
+      label: 'Spike Check Minimum History', valueType: AttributeValueType.NUMBER, value: '7',
+      description: 'A meter needs at least this many days of accepted readings before a spike can be called (3 to 60)',
+      unit: 'days', displayOrder: 3,
+    },
+
     {
       ...registrationDepositGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.ACTIVATION_FEE_MANDATORY,
       label: 'Activation Fee Mandatory', valueType: AttributeValueType.BOOLEAN, value: 'false',
@@ -623,9 +662,7 @@ export class AttributeService {
     if (module) qb.andWhere('a.module = :module', { module });
     if (groupKey) qb.andWhere('a.group_key = :groupKey', { groupKey });
     if (key) qb.andWhere('a.key = :key', { key });
-    if (search) {
-      qb.andWhere('(a.label LIKE :s OR a.key LIKE :s OR a.description LIKE :s)', { s: `%${search}%` });
-    }
+    applySearch(qb, ['a.label', 'a.key', 'a.description'], search);
 
     if (scope === AttributeScope.MODULE) {
       const items = await qb.getMany();
@@ -719,8 +756,8 @@ export class AttributeService {
     const attribute = await this.attributes.findOne({ where: { id } });
     if (!attribute) throw new NotFoundException(ERROR_MESSAGES.ATTRIBUTE_NOT_FOUND);
 
-    // SYSTEM-scope attributes are the installation's own business parameters: only its super administrator (SUPER_ADMIN) may change them.
-    if (attribute.scope === AttributeScope.SYSTEM && !actorRoleNames?.some(isAdministratorRoleName)) {
+    // SYSTEM-scope attributes are the installation's own platform parameters (Global Settings): only its platform administrators — the super administrator (SUPER_ADMIN) and the SYSTEM_ADMIN — may change them.
+    if (attribute.scope === AttributeScope.SYSTEM && !actorRoleNames?.some(isSystemProtectedRoleName)) {
       throw new ForbiddenException('Only an administrator can edit General Attributes');
     }
 

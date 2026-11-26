@@ -68,9 +68,10 @@ describe('PolicyQueryService', () => {
     });
 
     it('searches the name or description, filters by type through the flag, and excludes given ids', async () => {
-      await service.list(q({ 'search.query': ' audit ', type: 'custom', excludeIds: [3, 4] }));
-      expect(andWhereCalls[0].sql).toContain('policy.name LIKE :term');
-      expect(andWhereCalls[0].params).toEqual({ term: '%audit%' });
+      await service.list(q({ search: ' audit ', type: 'custom', excludeIds: [3, 4] }));
+      expect(andWhereCalls[0].sql).toContain('policy.name LIKE :w0');
+      expect(andWhereCalls[0].sql).toContain('policy.description LIKE :w0');
+      expect(andWhereCalls[0].params).toEqual({ w0: '%audit%' });
       expect(andWhereCalls[1]).toEqual({ sql: 'policy.isSystem = :isSystem', params: { isSystem: false } });
       expect(andWhereCalls[2]).toEqual({ sql: 'policy.id NOT IN (:...excludeIds)', params: { excludeIds: [3, 4] } });
     });
@@ -117,7 +118,7 @@ describe('PolicyQueryService', () => {
       const { items: rows } = await service.list(q());
 
       expect(rows.map((r) => [r.typeLabel, r.usedAsLabel, r.actionCount])).toEqual([
-        ['System', '1 role', 0],
+        ['System-managed', '1 role', 0],
         ['Custom', '2 roles', 3],
         ['Custom', 'None', 0],
       ]);
@@ -171,8 +172,8 @@ describe('PolicyQueryService', () => {
     });
 
     it('searches by role name, filters by category and sorts by name or category', async () => {
-      await service.attachedRoles(1, q({ sortBy: 'userCategory', sortOrder: 'DESC', 'search.query': 'fin', userCategoryId: 2 }));
-      expect(andWhereCalls.map((c) => c.params)).toEqual([{ term: '%fin%' }, { userCategoryId: 2 }]);
+      await service.attachedRoles(1, q({ sortBy: 'userCategory', sortOrder: 'DESC', search: 'fin', userCategoryId: 2 }));
+      expect(andWhereCalls.map((c) => c.params)).toEqual([{ w0: '%fin%' }, { userCategoryId: 2 }]);
       expect(orderByCalls[0]).toEqual({ column: 'userCategory.label', order: 'DESC' });
       expect(addOrderByCalls[0]).toEqual({ column: 'role.roleName', order: 'ASC' });
 
@@ -216,9 +217,11 @@ describe('PolicyQueryService', () => {
     });
 
     it('applies the same search, category filter and sorting as the attached list, on top of the exclusion', async () => {
-      await service.availableRoles(1, q({ sortBy: 'userCategory', sortOrder: 'DESC', 'search.query': 'fin', userCategoryId: 2 }));
+      await service.availableRoles(1, q({ sortBy: 'userCategory', sortOrder: 'DESC', search: 'fin', userCategoryId: 2 }));
       // The last { policyId } is the category-options query, scoped to the same available roles as the page.
-      expect(andWhereCalls.map((c) => c.params)).toEqual([{ policyId: 1 }, { term: '%fin%' }, { userCategoryId: 2 }, { policyId: 1 }]);
+      // (the three predefined, system-managed roles — SUPER_ADMIN, SYSTEM_ADMIN, BUSINESS_ADMIN — are excluded from both queries: nothing but their own system policy is ever attached to them)
+      const noPredefined = { predefinedRoles: ['SUPER_ADMIN', 'SYSTEM_ADMIN', 'BUSINESS_ADMIN'] };
+      expect(andWhereCalls.map((c) => c.params)).toEqual([{ policyId: 1 }, noPredefined, { w0: '%fin%' }, { userCategoryId: 2 }, { policyId: 1 }, noPredefined]);
       expect(orderByCalls[0]).toEqual({ column: 'userCategory.label', order: 'DESC' });
       expect(addOrderByCalls[0]).toEqual({ column: 'role.roleName', order: 'ASC' });
     });

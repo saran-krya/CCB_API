@@ -8,6 +8,7 @@ import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, Update
  */
 @Entity('email_templates')
 @Index('UQ_email_templates_key_locale', ['key', 'locale'], { unique: true })
+@Index('IDX_email_templates_scope', ['scope'])
 export class EmailTemplate {
   @PrimaryGeneratedColumn()
   id!: number;
@@ -40,6 +41,15 @@ export class EmailTemplate {
   /** True for the templates the invitation system sends (their key and language are fixed). */
   @Column({ name: 'is_system', type: 'boolean', default: false })
   isSystem!: boolean;
+
+  /**
+   * The administration area the template belongs to — SYSTEM or BUSINESS; NULL while nobody can prove it. Added by the STAGED migration 1799400000000-AddEmailTemplateScope.
+   * It is mapped here ONLY so that TypeORM's schema comparison (`synchronize` on a development machine) knows the column and never drops it. It is deliberately excluded from every
+   * ordinary read, insert and update (`select/insert/update: false`), so the application works unchanged on a database the migration has not reached: the scope is read and written by
+   * EmailTemplateScopeService with SQL of its own, and only once the column exists.
+   */
+  @Column({ type: 'varchar', length: 10, nullable: true, select: false, insert: false, update: false })
+  scope?: string | null;
 
   @Column({ name: 'updated_by', type: 'int', nullable: true })
   updatedBy!: number | null;

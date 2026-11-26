@@ -1,17 +1,36 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsString, Matches, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, Matches, Max, Min } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SearchTerm } from '../../../common/dto/search-term.decorator';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import { SftpIngestionStatus } from '../entities/sftp-ingestion-status.enum';
 import { DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT } from '../../../common/constants/pagination.constants';
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
+/**
+ * The fields the SFTP Files list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400.
+ * `community` / `property` sort on the joined row's name.
+ */
+export const SFTP_FILE_SORT_COLUMNS = {
+  ...aliasColumns('log', ['createdAt', 'fileName', 'fileStatus', 'fileSizeBytes', 'processingCompletedAt', 'receivedMeterCount', 'validReadingCount', 'anomalyCount']),
+  community: 'community.name',
+  property: 'property.name',
+} as const;
+/** What the SFTP Files `search` looks in — every word must match one of these. */
+export const SFTP_FILE_SEARCH_COLUMNS = ['log.file_name', 'log.dtu'] as const;
+
 export class SftpFileQueryDto extends BasePaginationDto {
+  @SortableBy(SFTP_FILE_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional({ default: DEFAULT_LIMIT, minimum: MIN_LIMIT, maximum: MAX_LIMIT })
   @IsOptional()
   @IsInt()
   @Min(MIN_LIMIT)
+  @Max(MAX_LIMIT)
   @Type(() => Number)
   override limit = DEFAULT_LIMIT;
 
@@ -26,9 +45,7 @@ export class SftpFileQueryDto extends BasePaginationDto {
   @Type(() => Number)
   communityId?: number;
 
-  @ApiPropertyOptional({ description: 'Property name substring search' })
-  @IsOptional()
-  @IsString()
+  @SearchTerm('Property name filter — every word must appear in the property name.')
   property?: string;
 
   // Deliberately matches ONLY DATE(log.created_at) — the actual file upload/processing timestamp,

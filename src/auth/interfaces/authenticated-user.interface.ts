@@ -1,3 +1,5 @@
+import type { RbacScope } from '../../common/constants/rbac-scope.constants';
+
 /**
  * The JWT payload shape for BOTH session kinds this app issues — internal staff (User) and
  * customer-portal (Customer). `type` is the discriminant every guard/strategy branches on:
@@ -38,6 +40,13 @@ export interface AuthenticatedUser {
    *  mustChangePassword above (never signed into a token) — enforced by MfaEnforcementGuard when
    *  MFA_ENFORCE_FOR_SUPER_ADMIN is on. */
   mfaEnabled?: boolean;
+  /** Whether the user holds a PLATFORM role — a platform administrator (docs/PLATFORM_RBAC.md). Resolved live by JwtStrategy from the user's CURRENT roles on every request, like `roleIds` (never
+   *  signed into a token). True makes the principal a PLATFORM principal: its permissions are limited to the platform and common codes, and its lists and writes concern platform accounts,
+   *  roles and policies only. Absent/false: a business user. */
+  platformScope?: boolean;
+  /** The scope THIS request names (`?scope=system|business`), recorded by PermissionGuard from the query string — never from a token. actorFrom() carries it into the Actor for the SUPER_ADMIN only
+   *  (the one cross-scope identity chooses which scope a list or a create works in); for every other principal it is dropped, so a request can never widen anybody's reach. */
+  requestedScope?: RbacScope;
   /** The session this token belongs to — see AuthenticatedCustomer.sid (identical for both session kinds). */
   sid?: string;
   type?: 'staff';

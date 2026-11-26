@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
@@ -20,6 +21,7 @@ import {
  */
 @ApiBearerAuth()
 @ApiTags('Cooling Service Agreements')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'cooling-service-agreements', version: '1' })
 export class CoolingServiceController {
   constructor(private readonly coolingService: CoolingServiceService) {}

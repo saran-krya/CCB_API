@@ -34,6 +34,7 @@ const LINK = '#185FA5';
 const INVITATION_LINK = '{{invitationLink}}';
 const SIGN_IN_LINK = '{{signInLink}}';
 const RECOVERY_LINK = '{{recoveryLink}}';
+const ACTIVATION_LINK = '{{activationLink}}';
 
 const heading = (html: string): string =>
   `<h1 style="margin:0 0 20px;color:${HEADING};font-size:24px;font-weight:700;line-height:1.3;">${html}</h1>`;
@@ -103,6 +104,8 @@ interface Message {
   intro: string;
   /** A second paragraph, where a message has one. */
   intro2?: string;
+  /** A third paragraph, where a message has one. */
+  intro3?: string;
   /** The label of the call-to-action button; a message without one has no button and no link. */
   button?: string;
   /** The closing note (a message that carries a link adds "this link works once" before it). */
@@ -123,6 +126,12 @@ interface Copy {
   expired: Message;
   activated: Message;
   recovery: Message;
+  /** The customer greeting of the activation messages ({{customerName}} rather than {{firstName}}). */
+  greetingCustomer: string;
+  activation: Message;
+  activationDeposit: Message;
+  slaBreach: Message;
+  escalation: Message;
 }
 
 const EN: Copy = {
@@ -134,6 +143,10 @@ const EN: Copy = {
     [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED]: 'Invitation Expired',
     [SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED]: 'Account Activated',
     [SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY]: 'Password Recovery',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_ACTIVATION]: 'Customer Activation',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT]: 'Customer Activation (Security Deposit)',
+    [SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH]: 'Approval Overdue',
+    [SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION]: 'Approval Escalated',
   },
   greeting: 'Hello {{firstName}},',
   singleUse: 'This link can be used only once.',
@@ -197,17 +210,55 @@ const EN: Copy = {
     button: 'Reset password',
     footnote: "If you didn't request this, you can safely ignore this email — your password will not be changed.",
   },
+  greetingCustomer: 'Hello {{customerName}},',
+  // The four messages that used to be built in code (src/mail/templates, "Centrizen" branding, English only). The words are the same; the layout, the
+  // company name, the button colour and the footer now come from the e-mail settings, and every message exists in both languages.
+  activation: {
+    subject: 'Activate your {{companyName}} customer account',
+    heading: 'Your account has been approved',
+    intro: `Your customer account (${strong('{{customerReference}}')}) has been approved. To finish setting up your account, set your password using the secure link below.`,
+    button: 'Set your password',
+    footnote: 'If you did not expect this email, you can safely ignore it.',
+  },
+  activationDeposit: {
+    subject: 'Complete your {{companyName}} customer account setup',
+    heading: 'Your account has been approved',
+    intro: `Your customer account (${strong('{{customerReference}}')}) has been approved. A Security Deposit of ${strong('{{depositAmount}}')} is required before your account can be activated.`,
+    intro2: 'Use the secure link below to set your password and complete the deposit payment.',
+    button: 'Set password &amp; pay deposit',
+    footnote: 'Your account will be activated once the deposit payment is verified. If you did not expect this email, you can safely ignore it.',
+  },
+  slaBreach: {
+    subject: 'Approval overdue — {{workflowTypeLabel}} #{{businessObjectId}} (Level {{levelNumber}})',
+    heading: 'An approval is overdue',
+    intro: 'An approval assigned to your role is overdue.',
+    intro2: `${strong('{{workflowTypeLabel}} #{{businessObjectId}}')} has been waiting at ${strong('Level {{levelNumber}}')} since its SLA deadline of ${strong('{{slaDueTime}}')}, which has now passed.`,
+    intro3: 'Please review and action this item in the relevant approval screen.',
+    footnote: '',
+  },
+  escalation: {
+    subject: 'Approval escalated to you — {{workflowTypeLabel}} #{{businessObjectId}} (Level {{toLevel}})',
+    heading: 'An approval was escalated to you',
+    intro: 'An approval has been escalated to your role.',
+    intro2: `${strong('{{workflowTypeLabel}} #{{businessObjectId}}')} was not actioned at ${strong('Level {{fromLevel}}')} before its SLA deadline, so it has moved to ${strong('Level {{toLevel}}')}, which is assigned to your role.`,
+    intro3: 'Please review and action it by {{newSlaDueTime}}, the SLA deadline for Level {{toLevel}}, in the relevant approval screen.',
+    footnote: '',
+  },
 };
 
 const AR: Copy = {
   names: {
     [SYSTEM_TEMPLATE_KEY.STAFF_INVITATION]: 'دعوة موظف',
     [SYSTEM_TEMPLATE_KEY.CUSTOMER_INVITATION]: 'دعوة عميل',
-    [SYSTEM_TEMPLATE_KEY.CUSTOMER_DEPOSIT_INVITATION]: 'دعوة عميل (مبلغ التأمين)',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_DEPOSIT_INVITATION]: 'دعوة عميل (وديعة تأمين)',
     [SYSTEM_TEMPLATE_KEY.INVITATION_RESENT]: 'إعادة إرسال الدعوة',
     [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED]: 'انتهاء صلاحية الدعوة',
     [SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED]: 'تفعيل الحساب',
     [SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY]: 'استعادة كلمة المرور',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_ACTIVATION]: 'تفعيل حساب العميل',
+    [SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT]: 'تفعيل حساب العميل (وديعة تأمين)',
+    [SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH]: 'تأخر الموافقة',
+    [SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION]: 'تصعيد الموافقة',
   },
   greeting: 'مرحباً {{firstName}}،',
   singleUse: 'يمكن استخدام هذا الرابط مرة واحدة فقط.',
@@ -216,11 +267,11 @@ const AR: Copy = {
     account: 'الحساب',
     invitedBy: 'تمت الدعوة بواسطة',
     expires: 'ينتهي الرابط',
-    reference: 'رقم العميل',
-    deposit: 'مبلغ التأمين',
+    reference: 'الرقم المرجعي للعميل',
+    deposit: 'وديعة التأمين',
     status: 'حالة الحساب',
   },
-  depositStatus: 'يُفعَّل الحساب بعد التحقق من دفع مبلغ التأمين',
+  depositStatus: 'يُفعَّل الحساب بعد التحقق من دفع وديعة التأمين',
   staff: {
     subject: 'تمت دعوتك للانضمام إلى {{companyName}}',
     heading: 'أنت مدعو للانضمام إلى {{companyName}}',
@@ -236,12 +287,12 @@ const AR: Copy = {
     footnote: 'إذا لم تقم بالتسجيل لدينا، يمكنك تجاهل هذا البريد بأمان. لن يتم تفعيل أي شيء ما لم تقبل الدعوة.',
   },
   deposit: {
-    subject: 'أكمل إعداد حسابك لدى {{companyName}} — مطلوب مبلغ تأمين',
+    subject: 'أكمل إعداد حسابك لدى {{companyName}} — مطلوبة وديعة تأمين',
     heading: 'تمت الموافقة على حسابك',
-    intro: `تمت الموافقة على حسابك كعميل (${strong('{{customerReference}}')}) لدى {{companyName}}. يلزم دفع مبلغ تأمين قدره ${strong('{{depositAmount}}')} قبل تفعيل حسابك.`,
-    intro2: 'استخدم الرابط الآمن أدناه لتعيين كلمة المرور وإتمام دفع مبلغ التأمين.',
-    button: 'تعيين كلمة المرور ودفع التأمين',
-    footnote: 'سيتم تفعيل حسابك بعد التحقق من دفع مبلغ التأمين. إذا لم تكن تتوقع هذا البريد، يمكنك تجاهله بأمان.',
+    intro: `تمت الموافقة على حسابك كعميل (${strong('{{customerReference}}')}) لدى {{companyName}}. يلزم دفع وديعة تأمين قدرها ${strong('{{depositAmount}}')} قبل تفعيل حسابك.`,
+    intro2: 'استخدم الرابط الآمن أدناه لتعيين كلمة المرور وإتمام دفع وديعة التأمين.',
+    button: 'تعيين كلمة المرور ودفع الوديعة',
+    footnote: 'سيتم تفعيل حسابك بعد التحقق من دفع وديعة التأمين. إذا لم تكن تتوقع هذا البريد، يمكنك تجاهله بأمان.',
   },
   resent: {
     subject: 'أُعيد إرسال دعوتك إلى {{companyName}}',
@@ -271,18 +322,51 @@ const AR: Copy = {
     button: 'إعادة تعيين كلمة المرور',
     footnote: 'إذا لم تطلب ذلك، يمكنك تجاهل هذا البريد بأمان — لن يتم تغيير كلمة المرور الخاصة بك.',
   },
+  greetingCustomer: 'مرحباً {{customerName}}،',
+  // Arabic wording of the four migrated messages: written for this release, to be reviewed by a native speaker (the English words are the originals).
+  activation: {
+    subject: 'فعّل حسابك كعميل لدى {{companyName}}',
+    heading: 'تمت الموافقة على حسابك',
+    intro: `تمت الموافقة على حسابك كعميل (${strong('{{customerReference}}')}). لإكمال إعداد حسابك، اختر كلمة المرور الخاصة بك عبر الرابط الآمن أدناه.`,
+    button: 'تعيين كلمة المرور',
+    footnote: 'إذا لم تكن تتوقع هذا البريد، يمكنك تجاهله بأمان.',
+  },
+  activationDeposit: {
+    subject: 'أكمل إعداد حسابك كعميل لدى {{companyName}}',
+    heading: 'تمت الموافقة على حسابك',
+    intro: `تمت الموافقة على حسابك كعميل (${strong('{{customerReference}}')}). يلزم دفع وديعة تأمين قدرها ${strong('{{depositAmount}}')} قبل تفعيل حسابك.`,
+    intro2: 'استخدم الرابط الآمن أدناه لتعيين كلمة المرور وإتمام دفع وديعة التأمين.',
+    button: 'تعيين كلمة المرور ودفع الوديعة',
+    footnote: 'سيتم تفعيل حسابك بعد التحقق من دفع وديعة التأمين. إذا لم تكن تتوقع هذا البريد، يمكنك تجاهله بأمان.',
+  },
+  slaBreach: {
+    subject: 'اعتماد متأخر — {{workflowTypeLabel}} #{{businessObjectId}} (المستوى {{levelNumber}})',
+    heading: 'يوجد اعتماد متأخر',
+    intro: 'يوجد اعتماد مُسند إلى دورك تجاوز موعده.',
+    intro2: `${strong('{{workflowTypeLabel}} #{{businessObjectId}}')} بانتظار الإجراء عند ${strong('المستوى {{levelNumber}}')} منذ الموعد النهائي لاتفاقية مستوى الخدمة (${strong('{{slaDueTime}}')})، وقد انقضى هذا الموعد.`,
+    intro3: 'يرجى مراجعة هذا الطلب واتخاذ الإجراء اللازم في شاشة الاعتماد المعنية.',
+    footnote: '',
+  },
+  escalation: {
+    subject: 'تم تصعيد اعتماد إليك — {{workflowTypeLabel}} #{{businessObjectId}} (المستوى {{toLevel}})',
+    heading: 'تم تصعيد اعتماد إليك',
+    intro: 'تم تصعيد اعتماد إلى دورك.',
+    intro2: `${strong('{{workflowTypeLabel}} #{{businessObjectId}}')} لم يُتخذ بشأنه إجراء عند ${strong('المستوى {{fromLevel}}')} قبل الموعد النهائي لاتفاقية مستوى الخدمة، لذلك انتقل إلى ${strong('المستوى {{toLevel}}')} المُسند إلى دورك.`,
+    intro3: 'يرجى مراجعته واتخاذ الإجراء اللازم قبل {{newSlaDueTime}}، وهو الموعد النهائي لاتفاقية مستوى الخدمة للمستوى {{toLevel}}، في شاشة الاعتماد المعنية.',
+    footnote: '',
+  },
 };
 
-/** The six messages of one language, in the order the Email Templates screen lists them. */
+/** The messages of one language, in the order the Email Templates screen lists them. */
 function compose(locale: EmailLocale, copy: Copy): DefaultEmailTemplate[] {
   const rtl = locale === 'ar';
   const { labels } = copy;
 
   /** A message that carries the single-use link: heading, greeting, text, the button, how long the link works, the details, the link as text, a note. */
-  const withLink = (message: Message, rows: ReadonlyArray<readonly [string, string]>, href: string): string =>
+  const withLink = (message: Message, rows: ReadonlyArray<readonly [string, string]>, href: string, greeting: string = copy.greeting): string =>
     [
       heading(message.heading),
-      p(copy.greeting),
+      p(greeting),
       p(message.intro),
       ...(message.intro2 ? [p(message.intro2)] : []),
       button(rtl, href, message.button ?? ''),
@@ -291,6 +375,16 @@ function compose(locale: EmailLocale, copy: Copy): DefaultEmailTemplate[] {
       linkNote(rtl, copy.copyLink, href),
       divider(),
       footnote(rtl, message.footnote),
+    ].join('\n');
+
+  /** A notice with no link and no greeting (the approval notices): a heading, up to three paragraphs and, when there is one, a closing note. */
+  const notice = (message: Message): string =>
+    [
+      heading(message.heading),
+      p(message.intro),
+      ...(message.intro2 ? [p(message.intro2)] : []),
+      ...(message.intro3 ? [p(message.intro3)] : []),
+      ...(message.footnote ? [divider(), footnote(rtl, message.footnote)] : []),
     ].join('\n');
 
   const account = [labels.account, '{{email}}'] as const;
@@ -337,6 +431,18 @@ function compose(locale: EmailLocale, copy: Copy): DefaultEmailTemplate[] {
       ].join('\n'),
     ),
     template(SYSTEM_TEMPLATE_KEY.PASSWORD_RECOVERY, copy.recovery, withLink(copy.recovery, [account], RECOVERY_LINK)),
+    template(
+      SYSTEM_TEMPLATE_KEY.CUSTOMER_ACTIVATION,
+      copy.activation,
+      withLink(copy.activation, [], ACTIVATION_LINK, copy.greetingCustomer),
+    ),
+    template(
+      SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT,
+      copy.activationDeposit,
+      withLink(copy.activationDeposit, [], ACTIVATION_LINK, copy.greetingCustomer),
+    ),
+    template(SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH, copy.slaBreach, notice(copy.slaBreach)),
+    template(SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION, copy.escalation, notice(copy.escalation)),
   ];
 }
 

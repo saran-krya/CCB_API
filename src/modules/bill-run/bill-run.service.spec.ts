@@ -64,6 +64,7 @@ describe('BillRunService.submit', () => {
     unitsMissingTariff: 0,
     unitsMissingMeterMapping: 0,
     unitsMissingReading: 0,
+    unitsWithMeterChangeIssues: 0,
     criticalAnomalies: 0,
     highAnomalies: 0,
     mediumAnomalies: 0,
@@ -203,6 +204,32 @@ describe('BillRunService.submit', () => {
     it('still blocks when the cycle has not closed (existing behavior untouched)', async () => {
       billingCycleService.getReadingPeriodForProperty.mockResolvedValue({ ...ROUTINE_CYCLE_INFO, closed: false });
       await expect(service.submit({ propertyId: 41 }, 7)).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('meter change — addendum item 13 of the readiness rules', () => {
+    it('a property held back by a replaced meter (or mixed-meter readings) that bill generation could not measure cannot be submitted, and the validation says why', async () => {
+      billingReadiness.getReadiness.mockResolvedValue([
+        { ...ROUTINE_READY, status: BillingReadinessStatus.NOT_READY, reasons: ['meter_change_readings_incomplete'], unitsWithMeterChangeIssues: 2 },
+      ]);
+
+      await expect(service.submit({ propertyId: 41 }, 7)).rejects.toThrow(BadRequestException);
+      expect(manager.save).not.toHaveBeenCalled(); // no bill run row is written
+
+      const { checks, allPassed } = await service.getValidationChecks(41);
+      expect(checks.find((c) => c.id === 'billing_ready')?.passed).toBe(false);
+      const check = checks.find((c) => c.id === 'meter_change_readings');
+      expect(check).toMatchObject({ passed: false });
+      expect(check?.detail).toMatch(/2 unit\(s\) have a replaced meter, or readings from more than one meter, that bill generation could not measure/);
+      expect(allPassed).toBe(false);
+    });
+
+    it('REGRESSION — a property with no such unit passes every check, the new one included, and submits as before', async () => {
+      const { checks, allPassed } = await service.getValidationChecks(41);
+      expect(checks.find((c) => c.id === 'meter_change_readings')).toMatchObject({ passed: true });
+      expect(allPassed).toBe(true);
+      await service.submit({ propertyId: 41, notes: 'routine' }, 7);
+      expect(manager.create).toHaveBeenCalledWith(BillRun, expect.objectContaining({ cycleVersionId: 22 }));
     });
   });
 
@@ -371,6 +398,205 @@ describe('BillRunService.submit', () => {
       const result = await service.findAll({ page: 1, limit: 20 } as any);
 
       expect(result.items.map((i) => i.id).sort()).toEqual([1, 2]);
+    });
+  });
+
+  // GET /bill-runs/mine — a submitter without BILL_RUN_VIEW tracks their OWN requests; the scope is applied in the query and the row is the slim shape.
+  describe('findMine — the caller\'s own bill run requests only, in a slim shape', () => {
+    const run = (over: Partial<BillRun>): BillRun =>
+      ({
+        id: 1,
+        businessCode: 'BR-1',
+        propertyId: 5,
+        property: { name: 'Tower A', community: { name: 'Marina' } },
+        cycleVersionId: 9,
+        cyclePeriodStart: '2026-09-27',
+        cyclePeriodEnd: '2026-10-26',
+        billableUnits: 12,
+        status: BillRunStatus.APPROVED,
+        submittedOn: new Date('2026-10-27T08:00:00Z'),
+        reviewedOn: new Date('2026-10-28T08:00:00Z'),
+        reviewNotes: 'Looks fine',
+        // everything below is register / Finance data that must never reach the submitter's view
+        submittedBy: { id: 7, firstName: 'Ops' },
+        reviewedBy: { id: 3, firstName: 'Fin' },
+        unitsMissingTariff: 1,
+        unitsMissingMeterMapping: 2,
+        unitsMissingReading: 3,
+        criticalAnomalies: 4,
+        highAnomalies: 5,
+        notes: 'internal submission note',
+        billIssueDate: '2026-10-30',
+        billDueDate: '2026-11-30',
+        ...over,
+      }) as unknown as BillRun;
+
+    function mineQbStub(rows: BillRun[]) {
+      const wheres: Array<{ sql: string; params: Record<string, unknown> }> = [];
+      const qb: any = {
+        leftJoinAndSelect: () => qb,
+        where: (sql: string, params: Record<string, unknown>) => {
+          wheres.push({ sql, params });
+          return qb;
+        },
+        andWhere: (sql: string, params: Record<string, unknown>) => {
+          wheres.push({ sql, params });
+          return qb;
+        },
+        orderBy: () => qb,
+        addOrderBy: () => qb,
+        skip: () => qb,
+        take: () => qb,
+        getManyAndCount: async () => [rows, rows.length],
+      };
+      return { qb, wheres };
+    }
+
+    it('filters on the authenticated user (submitted_by_id), never on anything the caller sends', async () => {
+      const { qb, wheres } = mineQbStub([run({})]);
+      billRunsRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      await service.findMine(7, { page: 1, limit: 20 } as any);
+
+      expect(wheres[0]).toEqual({ sql: 'br.submitted_by_id = :actorId', params: { actorId: 7 } });
+    });
+
+    it('returns only the submitter\'s fields — no reviewer, history, readiness snapshot, notes or bill dates', async () => {
+      const { qb } = mineQbStub([run({})]);
+      billRunsRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      const result = await service.findMine(7, { page: 1, limit: 20 } as any);
+
+      expect(Object.keys(result.items[0]).sort()).toEqual(
+        ['billableUnits', 'businessCode', 'communityName', 'cyclePeriodEnd', 'cyclePeriodStart', 'cycleVersionId', 'id', 'propertyId', 'propertyName', 'reviewNotes', 'reviewedOn', 'status', 'submittedOn'].sort(),
+      );
+      expect(result.items[0]).toMatchObject({ propertyName: 'Tower A', communityName: 'Marina', status: BillRunStatus.APPROVED });
+    });
+
+    it('shows the reviewer\'s note only when the request came back (returned / rejected), never on approved or pending ones', async () => {
+      const { qb } = mineQbStub([
+        run({ id: 1, status: BillRunStatus.RETURNED_FOR_CORRECTION, reviewNotes: 'Fix unit 4' }),
+        run({ id: 2, status: BillRunStatus.REJECTED, reviewNotes: 'Wrong period' }),
+        run({ id: 3, status: BillRunStatus.APPROVED, reviewNotes: 'Approved by finance' }),
+        run({ id: 4, status: BillRunStatus.PENDING_APPROVAL, reviewNotes: null }),
+      ]);
+      billRunsRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      const result = await service.findMine(7, { page: 1, limit: 20 } as any);
+
+      expect(result.items.map((i) => i.reviewNotes)).toEqual(['Fix unit 4', 'Wrong period', null, null]);
+    });
+
+    it('applies the optional status filter on top of the scope', async () => {
+      const { qb, wheres } = mineQbStub([]);
+      billRunsRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      await service.findMine(7, { page: 1, limit: 20, status: BillRunStatus.PENDING_APPROVAL } as any);
+
+      expect(wheres.map((w) => w.sql)).toEqual(['br.submitted_by_id = :actorId', 'br.status = :status']);
+    });
+
+    it('a caller with no identity gets an empty page and no query is built', async () => {
+      billRunsRepo.createQueryBuilder = jest.fn();
+
+      const result = await service.findMine(undefined, { page: 1, limit: 20 } as any);
+
+      expect(result).toEqual({ items: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 0 } });
+      expect(billRunsRepo.createQueryBuilder).not.toHaveBeenCalled();
+    });
+
+    it('search narrows within the caller\'s own requests (reference or property name), never beyond the scope', async () => {
+      const { qb, wheres } = mineQbStub([]);
+      billRunsRepo.createQueryBuilder = jest.fn().mockReturnValue(qb);
+
+      await service.findMine(7, { page: 1, limit: 20, search: 'Tower' } as any);
+
+      expect(wheres.map((w) => w.sql)).toEqual(['br.submitted_by_id = :actorId', '(br.business_code LIKE :w0 OR property.property_name LIKE :w0)']);
+      expect(wheres[1].params).toEqual({ w0: '%Tower%' });
+    });
+  });
+
+  describe('findMineOne — one of the caller\'s own requests, no reviewer identity', () => {
+    const stored = (over: Partial<BillRun> = {}) =>
+      ({
+        id: 5,
+        status: BillRunStatus.RETURNED_FOR_CORRECTION,
+        submittedById: 7,
+        submittedBy: { id: 7, firstName: 'Ops', lastName: 'One', email: 'ops@x.test', passwordHash: 'secret' },
+        reviewedBy: { id: 3, firstName: 'Fin' },
+        reviewedById: 3,
+        reviewNotes: 'Recheck unit 4',
+        property: { name: 'Tower A', community: { name: 'Marina' } },
+        resubmittedFromId: 2,
+        ...over,
+      }) as unknown as BillRun;
+
+    it('looks the run up by id AND the caller as submitter — never by id alone', async () => {
+      billRunsRepo.findOne.mockResolvedValue(stored());
+
+      await service.findMineOne(5, 7);
+
+      expect(billRunsRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 5, submittedById: 7 } }));
+    });
+
+    it('returns the detail shape without the reviewer, the submitter\'s secrets or the previous run\'s content', async () => {
+      billRunsRepo.findOne.mockResolvedValue(stored());
+
+      const result: any = await service.findMineOne(5, 7);
+
+      expect(result.reviewedBy).toBeNull();
+      expect(result.reviewedById).toBeNull();
+      expect(result.submittedBy).toEqual({ id: 7, firstName: 'Ops', lastName: 'One', email: 'ops@x.test' });
+      expect(result.resubmittedFrom).toEqual({ id: 2 });
+      expect(result.property.name).toBe('Tower A');
+    });
+
+    it('shows the reviewer\'s note only when the request came back, like the list row', async () => {
+      billRunsRepo.findOne.mockResolvedValue(stored());
+      expect(((await service.findMineOne(5, 7)) as any).reviewNotes).toBe('Recheck unit 4');
+
+      billRunsRepo.findOne.mockResolvedValue(stored({ status: BillRunStatus.APPROVED }));
+      expect(((await service.findMineOne(5, 7)) as any).reviewNotes).toBeNull();
+    });
+
+    it('answers a run that is not the caller\'s, a missing run and a caller with no identity with the same "not found"', async () => {
+      billRunsRepo.findOne.mockResolvedValue(null);
+      await expect(service.findMineOne(5, 7)).rejects.toBeInstanceOf(NotFoundException);
+
+      billRunsRepo.findOne.mockClear();
+      await expect(service.findMineOne(5, undefined)).rejects.toBeInstanceOf(NotFoundException);
+      expect(billRunsRepo.findOne).not.toHaveBeenCalled();
+    });
+  });
+
+  // A BILL_RUN_SUBMIT action on ONE run (resubmit, generate missing bills): the submitter's own run, or any run for someone who can open the register.
+  describe('assertActorMayActOn — a submitter acts only on the runs they submitted', () => {
+    it('allows the submitter of the run', async () => {
+      billRunsRepo.findOne.mockResolvedValue({ id: 5, submittedById: 7 });
+
+      await expect(service.assertActorMayActOn(5, 7, false)).resolves.toBeUndefined();
+    });
+
+    it('answers a run another user submitted with the same "not found" a missing run gets', async () => {
+      billRunsRepo.findOne.mockResolvedValue({ id: 5, submittedById: 3 });
+      await expect(service.assertActorMayActOn(5, 7, false)).rejects.toBeInstanceOf(NotFoundException);
+
+      billRunsRepo.findOne.mockResolvedValue(null);
+      await expect(service.assertActorMayActOn(5, 7, false)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('refuses a caller with no identity, and a run with no recorded submitter', async () => {
+      billRunsRepo.findOne.mockResolvedValue({ id: 5, submittedById: null });
+      await expect(service.assertActorMayActOn(5, 7, false)).rejects.toBeInstanceOf(NotFoundException);
+      await expect(service.assertActorMayActOn(5, undefined, false)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('a caller who can open the register keeps acting on any run (existing behaviour) — and the run is not even read', async () => {
+      billRunsRepo.findOne.mockClear();
+
+      await expect(service.assertActorMayActOn(5, 3, true)).resolves.toBeUndefined();
+
+      expect(billRunsRepo.findOne).not.toHaveBeenCalled();
     });
   });
 
@@ -841,7 +1067,17 @@ describe('BillRunService.approve', () => {
     status: BillRunStatus.PENDING_APPROVAL,
     submittedById: 7, // different from actorId (11) below — assertNotSelfReview must not fire
     billableUnits: 24,
+    cycleMasterId: 3,
+    cyclePeriodStart: '2026-11-01',
+    cyclePeriodEnd: '2026-11-15',
   } as BillRun;
+
+  // D5: approval re-checks readiness for the run's own window; these existing workflow tests approve a property that is still READY with the same 24 billable units
+  // (the readiness behaviour itself is covered in bill-run-approve-readiness.spec.ts), so the re-check passes and what they pin — the level logic — is unchanged.
+  const STILL_READY = {
+    status: BillingReadinessStatus.READY, reasons: [], billableUnits: 24, unitsMissingTariff: 0, unitsMissingMeterMapping: 0, unitsMissingReading: 0,
+    unitsWithMeterChangeIssues: 0, criticalAnomalies: 0, highAnomalies: 0, mediumAnomalies: 0, lowAnomalies: 0,
+  };
 
   function qbStubFor(result: BillRun | null) {
     return {
@@ -876,7 +1112,10 @@ describe('BillRunService.approve', () => {
         { provide: getRepositoryToken(MeterReading), useValue: { createQueryBuilder: jest.fn() } },
         { provide: getRepositoryToken(User), useValue: { find: jest.fn() } },
         { provide: getRepositoryToken(BillingCycleMaster), useValue: { createQueryBuilder: jest.fn() } },
-        { provide: BillingReadinessService, useValue: { getReadiness: jest.fn(), evaluateHistoricalCycle: jest.fn(), checkRecoveredReadingEligibility: jest.fn() } },
+        {
+          provide: BillingReadinessService,
+          useValue: { getReadiness: jest.fn(), getReadinessForPeriod: jest.fn().mockResolvedValue(STILL_READY), evaluateHistoricalCycle: jest.fn(), checkRecoveredReadingEligibility: jest.fn() },
+        },
         { provide: BillingCycleService, useValue: { getReadingPeriodForProperty: jest.fn(), getHistoricalVersionsForProperty: jest.fn() } },
         { provide: BillingManagementService, useValue: billingManagement },
         { provide: AuditService, useValue: auditService },

@@ -1,26 +1,30 @@
+import { ROUTE_SCOPE, RouteScope } from '../common/decorators/route-scope.decorator';
 import { Controller, Get, Param, ParseIntPipe, Query, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiProduces, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
-import { ROLES } from '../common/constants/global';
-import { Roles } from '../common/decorators/roles.decorator';
+import { ACTION_CODES } from '../common/constants/action-codes.constants';
+import { Permission } from '../common/decorators/permission.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../auth/interfaces/authenticated-user.interface';
 import { SECURITY_EVENT } from './audit.constants';
 import { SecurityEventService } from './security-event.service';
 import { toCsv } from './audit-log.util';
 import { AuditLogQueryService, MAX_AUDIT_EXPORT_ROWS } from './audit-log-query.service';
+import { AUDIT_SCOPE } from './audit-scope';
 import { AuditLogQueryDto } from './dto/audit-log-query.dto';
 import { AuditLogDetail, AuditLogExportRow, AuditLogListResponse } from './dto/audit-log-response.dto';
 
 /**
- * The platform audit trail (SUPER_ADMIN only — `@Roles(SUPER_ADMIN)` rather than a delegable permission code, the same gate as
- * the System Settings routes: the trail spans every module and every user, so only the platform administrator reads it).
+ * The PLATFORM audit trail (PLATFORM_AUDIT_VIEW / PLATFORM_AUDIT_EXPORT — platform permissions that only a platform role can hold, docs/PLATFORM_RBAC.md): security events, the first-launch setup, the global security policy, the mail server, branding, the
+ * module catalog, integration sources, the permission catalogue and the platform administrators' own accounts (audit-scope.ts). It holds
+ * NO business row — a SYSTEM_ADMIN has no access to business data, and the SUPER_ADMIN reads the business's activity in the other trail — and the business's own trail is the separate Business
+ * Activity Audit (`business-audit-logs`, BusinessAuditLogController), which holds no platform row. The SUPER_ADMIN (both permissions) reads both; a SYSTEM_ADMIN this one only.
  * Read-only by design: there is no route that creates, edits or deletes an entry. Customer sessions are refused by default
  * (no @CustomerAccessible).
  */
 @ApiBearerAuth()
 @ApiTags('Audit Logs')
-@Roles(ROLES.SUPER_ADMIN)
+@RouteScope(ROUTE_SCOPE.SYSTEM)
 @Controller({ path: 'audit-logs', version: '1' })
 export class AuditLogController {
   constructor(
@@ -29,25 +33,27 @@ export class AuditLogController {
   ) {}
 
   @Get()
+  @Permission(ACTION_CODES.PLATFORM_AUDIT_VIEW)
   @ApiOperation({
-    summary: 'List audit-trail entries, newest first, with filters (module, action, user, record, date range, search) and pagination (SUPER_ADMIN only)',
+    summary: 'List platform audit-trail entries, newest first, with filters (module, action, user, record, date range, search) and pagination (platform administrators only — SYSTEM_ADMIN, SUPER_ADMIN; never a business row)',
   })
   findAll(@Query() query: AuditLogQueryDto): Promise<AuditLogListResponse> {
-    return this.auditLogs.list(query);
+    return this.auditLogs.list(query, AUDIT_SCOPE.PLATFORM);
   }
 
   // Registered BEFORE ':id' — Nest/Express match routes in declaration order, and 'export' would otherwise be
   // swallowed by the ':id' route (and fail ParseIntPipe) if it came after it. Same ordering already used by
   // MeterController's own '<resource>/export' routes (meter.controller.ts).
   @Get('export')
+  @Permission(ACTION_CODES.PLATFORM_AUDIT_EXPORT)
   @ApiProduces('text/csv')
   @ApiOperation({
     summary:
       `Export matching audit-trail entries as CSV — same filters as GET /audit-logs, capped at ${MAX_AUDIT_EXPORT_ROWS} rows ` +
-      '(narrow the filters if truncated; see the X-Audit-Export-Truncated response header) (SUPER_ADMIN only)',
+      '(narrow the filters if truncated; see the X-Audit-Export-Truncated response header) (platform administrators only)',
   })
   async exportCsv(@Query() query: AuditLogQueryDto, @CurrentUser() user: AuthenticatedUser | undefined, @Res() res: Response): Promise<void> {
-    const { rows, truncated } = await this.auditLogs.exportRows(query);
+    const { rows, truncated } = await this.auditLogs.exportRows(query, AUDIT_SCOPE.PLATFORM);
     const csv = toCsv<AuditLogExportRow>(
       [
         { header: 'id', value: (row) => row.id },
@@ -93,8 +99,9 @@ export class AuditLogController {
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'One audit-trail entry with its old and new values (secret-looking values masked) (SUPER_ADMIN only)' })
+  @Permission(ACTION_CODES.PLATFORM_AUDIT_VIEW)
+  @ApiOperation({ summary: 'One platform audit-trail entry with its old and new values (secret-looking values masked) (SUPER_ADMIN only; a business entry is a 404)' })
   findOne(@Param('id', ParseIntPipe) id: number): Promise<AuditLogDetail> {
-    return this.auditLogs.findOne(id);
+    return this.auditLogs.findOne(id, AUDIT_SCOPE.PLATFORM);
   }
 }

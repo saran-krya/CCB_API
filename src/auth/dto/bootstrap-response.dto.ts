@@ -118,6 +118,22 @@ export class BootstrapResponseDto {
   customerProfile?: BootstrapCustomerProfileDto;
 
   @ApiPropertyOptional({
+    description:
+      'Populated only when type is "staff". True when the user holds a PLATFORM role (a platform administrator — SUPER_ADMIN, SYSTEM_ADMIN, another platform role): the client draws the System ' +
+      'Administration navigation for them and the Business Administration navigation for everybody else — both for the SUPER_ADMIN (the one cross-scope identity; see the profile\'s role names). ' +
+      'UX guidance only — the API enforces the platform / business scope on every route.',
+  })
+  platformScope?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Populated only when type is "staff". True when the user may work in the BUSINESS (Business Administration): every user that is not a platform administrator, and the SUPER_ADMIN (cross-scope). ' +
+      'False for a SYSTEM_ADMIN or any other platform-only role. With platformScope this tells the client which sidebar sections to draw: System Administration (platformScope), Business ' +
+      'Administration (businessScope), both for the SUPER_ADMIN. UX guidance only — the API enforces the scope on every route.',
+  })
+  businessScope?: boolean;
+
+  @ApiPropertyOptional({
     enum: ['restricted', 'full'],
     description:
       'Populated only when type is "customer". "restricted" means the registration/deposit ' +

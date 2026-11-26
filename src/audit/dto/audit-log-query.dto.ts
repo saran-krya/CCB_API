@@ -1,7 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Matches, MaxLength, Min } from 'class-validator';
 import { BasePaginationDto } from '../../common/dto/base-pagination.dto';
+import { SortableBy } from '../../common/dto/sortable-by.decorator';
 
 export const AUDIT_LOG_SORT_COLUMNS = ['createdAt', 'moduleName', 'action'] as const;
 export type AuditLogSortColumn = (typeof AUDIT_LOG_SORT_COLUMNS)[number];
@@ -11,9 +12,7 @@ const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 /** Filters of GET /audit-logs. Every filter is optional and they combine with AND; `search` matches every word against the
  *  action, the module and the actor's name or email. */
 export class AuditLogQueryDto extends BasePaginationDto {
-  @ApiPropertyOptional({ enum: AUDIT_LOG_SORT_COLUMNS, default: 'createdAt' })
-  @IsOptional()
-  @IsIn(AUDIT_LOG_SORT_COLUMNS)
+  @SortableBy(AUDIT_LOG_SORT_COLUMNS, { default: 'createdAt' })
   sortBy?: AuditLogSortColumn;
 
   @ApiPropertyOptional({ description: 'Exact stored module name, as listed in meta.modules' })

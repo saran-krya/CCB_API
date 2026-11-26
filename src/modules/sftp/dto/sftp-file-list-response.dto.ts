@@ -17,6 +17,10 @@ export interface SftpFileListItemDto {
   processing_duration_ms: number | null;
   moved_to_folder: string | null;
   error_message: string | null;
+  /** When the log row was recorded — the date every filter and the default sort of this list work on (`sftpDate`). */
+  created_at: string | null;
+  /** The meter-reading date parsed from the file name (what `readingDate` filters on). */
+  reading_date: string | null;
 }
 
 export interface SftpFileListResponseDto {
@@ -55,6 +59,8 @@ export function toSftpFileListItemDto(
     processing_duration_ms: log.processingDurationMs ?? null,
     moved_to_folder: log.movedToFolder ?? null,
     error_message: log.errorMessage ?? null,
+    created_at: log.createdAt instanceof Date ? log.createdAt.toISOString() : null,
+    reading_date: log.readingDate ?? null,
   };
 }
 

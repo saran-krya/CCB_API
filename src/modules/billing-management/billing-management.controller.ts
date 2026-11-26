@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/decorators/permission.decorator';
@@ -19,6 +20,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 // as real, RBAC-gated backend capabilities for a future customer/invoice-facing screen to reuse.
 @ApiBearerAuth()
 @ApiTags('Billing Management')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'billing/bills', version: '1' })
 export class BillingManagementController {
   constructor(private readonly billingManagement: BillingManagementService) {}

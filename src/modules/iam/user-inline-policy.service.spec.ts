@@ -23,7 +23,9 @@ describe('UserInlinePolicyService', () => {
   let service: UserInlinePolicyService;
   let policiesRepo: { find: jest.Mock; findOne: jest.Mock; findOneOrFail: jest.Mock; save: jest.Mock; create: jest.Mock; update: jest.Mock; delete: jest.Mock };
   let statementsRepo: { save: jest.Mock; create: jest.Mock; delete: jest.Mock };
-  let usersRepo: { findOne: jest.Mock };
+  let usersRepo: { findOne: jest.Mock; manager: { getRepository: jest.Mock } };
+  // The roles the target account holds (the service reads them through the user repository's manager to refuse a platform administrator's account).
+  let userRolesRepo: { find: jest.Mock };
   let iam: { validateStatements: jest.Mock; assertNoBusinessApprovalForSuperAdmin: jest.Mock };
   let audit: { record: jest.Mock };
   let dataSource: { transaction: jest.Mock };
@@ -44,7 +46,8 @@ describe('UserInlinePolicyService', () => {
       create: jest.fn((data) => data),
       delete: jest.fn().mockResolvedValue({ affected: 1 }),
     };
-    usersRepo = { findOne: jest.fn().mockResolvedValue({ id: TARGET }) };
+    userRolesRepo = { find: jest.fn().mockResolvedValue([{ roleId: 3, role: { roleName: 'FINANCE' } }]) };
+    usersRepo = { findOne: jest.fn().mockResolvedValue({ id: TARGET }), manager: { getRepository: jest.fn().mockReturnValue(userRolesRepo) } };
     iam = {
       validateStatements: jest.fn().mockResolvedValue([{ resourceId: 10, actions: ['TARIFF_VIEW'] }]),
       assertNoBusinessApprovalForSuperAdmin: jest.fn().mockResolvedValue(undefined),
@@ -74,6 +77,14 @@ describe('UserInlinePolicyService', () => {
   });
 
   describe('create', () => {
+    it("is a 404 for a platform administrator's account (it holds SUPER_ADMIN) — inline policies are the business administrator's — and saves nothing", async () => {
+      userRolesRepo.find.mockResolvedValue([{ roleId: 1, role: { roleName: 'SUPER_ADMIN' } }]);
+
+      await expect(service.create(TARGET, DTO, ACTOR)).rejects.toBeInstanceOf(NotFoundException);
+
+      expect(policiesRepo.save).not.toHaveBeenCalled();
+    });
+
     it('refuses to change your OWN inline policies — checked before anything else is touched', async () => {
       await expect(service.create(ACTOR, DTO, ACTOR)).rejects.toThrow(new ForbiddenException('You cannot change your own permissions.'));
 

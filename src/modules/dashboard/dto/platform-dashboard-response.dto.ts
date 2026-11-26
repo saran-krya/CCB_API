@@ -1,7 +1,8 @@
 import { AuditLogListItem } from '../../../audit/dto/audit-log-response.dto';
 import { SystemHealthSummary } from '../../system-health/dto/system-health-response.dto';
 
-/** Internal (staff) accounts — the `users` table; customers sign in through the portal and are not counted here. */
+/** The PLATFORM ADMINISTRATORS — the accounts of the `users` table that hold SUPER_ADMIN, the only accounts a platform administrator administers. The business's own users
+ *  (the customer organisation's employees) and the customers who sign in through the portal are the business's and are not counted here. */
 export interface PlatformUserStats {
   total: number;
   active: number;
@@ -17,9 +18,8 @@ export interface PlatformUserStats {
   neverSignedIn: number;
 }
 
+/** The business's roles and policies are the BUSINESS_ADMIN's and are not counted for the platform administrator. */
 export interface PlatformAccessStats {
-  roles: number;
-  policies: number;
   /** Distinct live staff sessions (a refresh-token family with an unrevoked, unexpired token). */
   activeStaffSessions: number;
 }

@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
@@ -20,7 +21,7 @@ import { PModule } from '../pmodules/entities/pmodule.entity';
 import { Screen } from '../screens/entities/screen.entity';
 import { SaveRoleWithPermissionsDto } from './dto/save-role-with-permissions.dto';
 import { AuditService } from '../../audit/audit.service';
-import { ADMINISTRATOR_ROLES, AdministratorRole, isAdministratorRoleName, isReservedRoleName } from '../../common/security/administrator-roles';
+import { ADMINISTRATOR_ROLES, AdministratorRole, isAdministratorRoleName, isReservedRoleName, isSystemManagedRoleName } from '../../common/security/administrator-roles';
 import { IamService } from '../iam/iam.service';
 import { BUSINESS_APPROVAL_ACTION_CODES } from '../iam/business-approval-actions';
 import {
@@ -28,10 +29,12 @@ import {
   ADMINISTRATION_SUB_MODULE_CODES,
   administrationGrantMessage,
   isAdministrationActionCode,
+  isSuperAdminPermittedActionCode,
 } from '../iam/administration-permissions';
 import { Policy } from '../iam/entities/policy.entity';
 import { PolicyStatement } from '../iam/entities/policy-statement.entity';
 import { RolePolicy } from '../iam/entities/role-policy.entity';
+import { RbacScopeService } from '../iam/rbac-scope.service';
 import { ACTION_TO_RESOURCE_CODE } from '../iam/resource-catalog';
 import { POLICY_EFFECT } from '../iam/iam.constants';
 import { MYSQL_ERROR_CODE } from '../../common/constants/database.constants';
@@ -92,13 +95,15 @@ export class RolePermissionsService {
 
     private readonly iamService: IamService,
 
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md). Optional so a unit test can build the service without it — absent, only SUPER_ADMIN is a platform role (by its name).
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) { }
 
   /**
-   * Refuses (400) a permission-tree write that would give the administration console to any role but SUPER_ADMIN: the Users, Roles and
-   * Policy / Resource permissions, and the System Admin sidebar pages that stand for them (administration-permissions.ts). `rows` are the
-   * tree rows about to be saved for `role`. The tree is a SUPER_ADMIN-only route, so this is not about who is asking — it keeps the
-   * console's own permissions out of every ordinary role however the request was put together. SUPER_ADMIN passes.
+   * Refuses (400) a permission-tree write that would give a PLATFORM-ONLY permission to any role but SUPER_ADMIN: the permission catalogue, the reading sources' connection and the platform e-mail, and
+   * the System Admin sidebar pages that stand for them (administration-permissions.ts; Users, Roles and Policies are business permissions, not among them). `rows` are the
+   * tree rows about to be saved for `role`. The tree is a BUSINESS_ADMIN-only route, so this is not about who is asking — it keeps the
+   * platform-only permissions out of every ordinary role however the request was put together. SUPER_ADMIN passes.
    */
   private async assertNoAdministrationGrants(role: Pick<Role, 'roleName'>, rows: ReadonlyArray<Pick<RolePermission, 'subModuleId' | 'screenId' | 'actionId'>>): Promise<void> {
     if (isAdministratorRoleName(role.roleName) || rows.length === 0) return;
@@ -162,7 +167,8 @@ export class RolePermissionsService {
     // SUPER_ADMIN (the only administrator role) is granted everything it may hold through its own boot-time system
     // Policy — this editor's tree is shown to it purely for visibility/consistency and must never create a second,
     // competing Policy for it (nor could it: USER/ROLE are refused by validateStatements for every other policy).
-    if (isAdministratorRoleName(role.roleName)) return;
+    // ...and the same for the other system-managed role: BUSINESS_ADMIN's system policy (BusinessAdminProvisioningService) is its only policy.
+    if (isAdministratorRoleName(role.roleName) || isSystemManagedRoleName(role.roleName)) return;
 
     const policyRepo = manager.getRepository(Policy);
     const statementRepo = manager.getRepository(PolicyStatement);
@@ -253,6 +259,14 @@ export class RolePermissionsService {
     }
   }
 
+  /** The legacy permission-tree editor (RolePermissionsController) is the BUSINESS administrator's — it edits the business's roles. The platform role (SUPER_ADMIN) is not found through
+   *  it: nobody edits it here (404, like every other lookup of it that a viewer may not make). Takes nothing for a missing role (callers already 404 on that). */
+  private async assertNotPlatformRole(role: Pick<Role, 'id' | 'roleName'> | null | undefined): Promise<void> {
+    if (!role) return;
+    // ...any platform role: SUPER_ADMIN by its exact name, every other one by the scope registry (docs/PLATFORM_RBAC.md).
+    if (isAdministratorRoleName(role.roleName) || (this.rbacScope && (await this.rbacScope.isSystemScopeRoleId(role.id)))) throw new NotFoundException(ERROR_MESSAGES.ROLE_NOT_FOUND);
+  }
+
   async create(dto: CreateRolePermissionDto) {
     const role = await this.roleRepository.findOne({
       where: { id: dto.roleId },
@@ -263,6 +277,7 @@ export class RolePermissionsService {
         ERROR_MESSAGES.ROLE_NOT_FOUND,
       );
     }
+    await this.assertNotPlatformRole(role);
 
     const subModule =
       await this.subModuleRepository.findOne({
@@ -647,10 +662,10 @@ export class RolePermissionsService {
     return this.iamService.holdsAdministratorRole(roleIds);
   }
 
-  /** Keeps SUPER_ADMIN — the ONLY predefined role — granted every active action in the legacy permission tree, on every
+  /** Keeps SUPER_ADMIN — the owner, the one cross-scope administrator — granted the active actions of its PERMITTED set in the legacy permission tree, on every
    *  boot (fresh install and every restart). Nothing else is touched: every other role is created and managed
-   *  dynamically by SUPER_ADMIN, so no other role name is looked up, assumed or auto-granted here. SUPER_ADMIN never
-   *  receives a business-approval code (the same rule the Policy model applies in IamService.ensureAdminPolicyGrants).
+   *  dynamically, so no other role name is looked up, assumed or auto-granted here. SUPER_ADMIN never
+   *  receives a business-approval action (the same rule the Policy model applies in IamService.ensureAdminPolicyGrants).
    *  The tree decides no authorization any more (only Policies do); it still feeds the navigation tree. Idempotent: an
    *  existing grant row is never touched or duplicated. */
   async ensureAdminGrants(): Promise<void> {
@@ -673,8 +688,9 @@ export class RolePermissionsService {
 
     for (const action of actions) {
       try {
-        // SUPER_ADMIN administers the system; it never decides a business transaction.
-        if (BUSINESS_APPROVAL_ACTION_CODES.has(action.code)) continue;
+        // SUPER_ADMIN administers both areas: it is granted the actions of its permitted set (administration-permissions.ts — every action but the business approvals), exactly as the Policy model
+        // does in IamService.ensureAdminPolicyGrants.
+        if (BUSINESS_APPROVAL_ACTION_CODES.has(action.code) || !isSuperAdminPermittedActionCode(action.code)) continue;
 
         const screen = action.screen;
         if (!screen) continue;
@@ -777,6 +793,8 @@ export class RolePermissionsService {
     const role = roleId
       ? await this.roleRepository.findOne({ where: { id: roleId } })
       : null;
+    // The EDITOR's read of a role is the business administrator's: the platform role (SUPER_ADMIN) is not found through it.
+    if (options.forEditing) await this.assertNotPlatformRole(role);
 
     // isActive: false is how a module/sub-module/screen/action is retired from the Roles &
     // Permissions UI without breaking any already-granted role or any backend @Permission(...)
@@ -837,7 +855,7 @@ export class RolePermissionsService {
       canBeReportingManager: role?.canBeReportingManager ?? false,
       canBeFieldInspector: role?.canBeFieldInspector ?? false,
       // The system-managed role can't be renamed (see updateRolePermissions) — the edit form locks the field from this.
-      isSystem: isAdministratorRoleName(role?.roleName),
+      isSystem: isAdministratorRoleName(role?.roleName) || isSystemManagedRoleName(role?.roleName),
       userId: 0,
 
       screenPermissionList: modules.map((module) => ({
@@ -894,9 +912,15 @@ export class RolePermissionsService {
         ERROR_MESSAGES.ROLE_NOT_FOUND,
       );
     }
+    // The tree editor is the business administrator's: a platform role is not edited through it by anyone.
+    await this.assertNotPlatformRole(role);
+    // The predefined, system-managed roles (BUSINESS_ADMIN here; SYSTEM_ADMIN is a platform role and was refused above) are provisioned from the catalogue on every start: their name, description and
+    // permissions are not edited through the tree — RoleService.update refuses the same rename, and a renamed BUSINESS_ADMIN would stop matching every exact-name rule (and be provisioned a second time).
+    if (isSystemManagedRoleName(role.roleName)) {
+      throw new ConflictException(`${role.roleName} is a system-managed role: its name and permissions are maintained by the system and cannot be changed here.`);
+    }
 
-    // RolesGuard's SUPER_ADMIN bypass and ensureAdminPolicyGrants/ensureAdminGrants's reconciliation
-    // both key off this literal string (see common/guards/roles.guard.ts and iam.service.ts) — an
+    // The SUPER_ADMIN role is matched by name by the system-policy reconciliation (ensureAdminPolicyGrants/ensureAdminGrants, iam.service.ts) — an
     // edit that renamed it away would silently strand the system with no role either mechanism
     // recognizes as root, on this role's very next grant-reconciliation pass or guard check.
     if (isAdministratorRoleName(role.roleName) && dto.roleName !== role.roleName) {

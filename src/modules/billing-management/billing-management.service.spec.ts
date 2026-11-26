@@ -7,6 +7,8 @@ import { BillLineItem } from './entities/bill-line-item.entity';
 import { BillRun, BillRunStatus } from '../bill-run/entities/bill-run.entity';
 import { Unit, UnitStatus } from '../unit/entities/unit.entity';
 import { MeterReading } from '../sftp/entities/meter-reading.entity';
+import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
+import { OpeningReadingService } from '../billing-readiness/opening-reading.service';
 import { TariffTier } from '../tariff/entities/tariff-tier.entity';
 import { TariffRateType } from '../tariff/entities/tariff-version.entity';
 import { TariffService } from '../tariff/tariff.service';
@@ -20,12 +22,28 @@ import { AuditService } from '../../audit/audit.service';
 // re-test tariff-rate calculation itself, which is unrelated to this feature and already has no
 // changed logic.
 
+/** `calculateConsumption` now first asks which meters measured the unit (meter_assignments). These tests are about units with a single meter,
+ *  so the unit has no hand-over in the period and the original single-meter query below still decides the result. */
+function assignmentsQbStub(rows: unknown[] = []) {
+  const qb: Record<string, jest.Mock> = {};
+  for (const m of ['leftJoin', 'select', 'addSelect', 'where', 'andWhere', 'orderBy', 'addOrderBy']) qb[m] = jest.fn().mockReturnThis();
+  qb.getRawMany = jest.fn().mockResolvedValue(rows);
+  return qb;
+}
+
 function qbStub(readingRows: { readingValue: string }[]) {
   return {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
     getMany: jest.fn().mockResolvedValue(readingRows),
+    // the mixed-meter guard first asks which meters stand behind the readings (a grouped, raw query): these tests have one meter, so none is returned
+    leftJoin: jest.fn().mockReturnThis(),
+    select: jest.fn().mockReturnThis(),
+    addSelect: jest.fn().mockReturnThis(),
+    groupBy: jest.fn().mockReturnThis(),
+    addGroupBy: jest.fn().mockReturnThis(),
+    getRawMany: jest.fn().mockResolvedValue([]),
   };
 }
 
@@ -57,6 +75,7 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
   let billRunsRepo: { findOne: jest.Mock };
   let unitsRepo: { createQueryBuilder: jest.Mock };
   let meterReadingsRepo: { createQueryBuilder: jest.Mock };
+  let meterAssignmentsRepo: { createQueryBuilder: jest.Mock };
   let tariffService: { resolveForUnits: jest.Mock; resolveForUnitsAsOf: jest.Mock };
   let customerService: { findByUnitId: jest.Mock; resolveCurrentCustomer: jest.Mock };
   let manager: { createQueryBuilder: jest.Mock; create: jest.Mock; save: jest.Mock };
@@ -90,6 +109,7 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
     // Two readings in-window so calculateConsumption resolves a real diff (opening 22331.2, closing
     // 22410.5 — the real SMT-AZG-003 values) rather than returning null.
     meterReadingsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qbStub([{ readingValue: '22410.5' }, { readingValue: '22331.2' }])) };
+    meterAssignmentsRepo = { createQueryBuilder: jest.fn().mockReturnValue(assignmentsQbStub([])) };
     tariffService = {
       resolveForUnits: jest.fn().mockResolvedValue(new Map([[2050, FLAT_TARIFF]])),
       resolveForUnitsAsOf: jest.fn().mockResolvedValue(new Map([[2050, FLAT_TARIFF]])),
@@ -113,6 +133,8 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
         { provide: getRepositoryToken(BillRun), useValue: billRunsRepo },
         { provide: getRepositoryToken(Unit), useValue: unitsRepo },
         { provide: getRepositoryToken(MeterReading), useValue: meterReadingsRepo },
+        { provide: getRepositoryToken(MeterAssignment), useValue: meterAssignmentsRepo },
+        { provide: OpeningReadingService, useValue: { resolveForUnits: jest.fn().mockResolvedValue(new Map()) } },
         { provide: getRepositoryToken(TariffTier), useValue: { find: jest.fn().mockResolvedValue([]) } },
         { provide: TariffService, useValue: tariffService },
         { provide: CustomerService, useValue: customerService },

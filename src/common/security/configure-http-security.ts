@@ -7,11 +7,12 @@ import {
   resolveTrustProxy,
 } from '../../config/runtime-config';
 import { APP_ENVIRONMENT } from '../constants/env.constants';
+import { ACTIVE_CONTEXT_HEADER_NAME } from './route-scope';
 
 /** Request headers a browser client may send cross-origin. `X-CCB-Client` is the marker the cookie-based
  *  auth routes require (see auth/refresh-cookie.ts): being a custom header it forces a CORS preflight,
  *  which only an allow-listed origin can pass. */
-export const ALLOWED_REQUEST_HEADERS = ['Authorization', 'Content-Type', 'Accept', 'X-Device-Id', 'X-CCB-Client'];
+export const ALLOWED_REQUEST_HEADERS = ['Authorization', 'Content-Type', 'Accept', 'X-Device-Id', 'X-CCB-Client', ACTIVE_CONTEXT_HEADER_NAME];
 
 /**
  * HTTP-level hardening applied once at startup (main.ts):

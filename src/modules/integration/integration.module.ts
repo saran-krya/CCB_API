@@ -1,9 +1,8 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CommunityModule } from '../community/community.module';
-import { DevelopmentModule } from '../development/development.module';
-import { PhaseModule } from '../phase/phase.module';
 import { PropertyModule } from '../property/property.module';
+import { RolePermissionsModule } from '../role-permissions/role-permissions.module';
 import { UnitModule } from '../unit/unit.module';
 import { GenericRestAdapter } from './adapters/generic-rest.adapter';
 import { MockAdapter } from './adapters/mock.adapter';
@@ -13,6 +12,7 @@ import { SyncExecution } from './entities/sync-execution.entity';
 import { SyncRecordResult } from './entities/sync-record-result.entity';
 import { SyncSourceLock } from './entities/sync-source-lock.entity';
 import { WebhookEvent } from './entities/webhook-event.entity';
+import { IntegrationAccessService } from './integration-access.service';
 import { IntegrationSourceController } from './integration-source.controller';
 import { IntegrationSourceService } from './integration-source.service';
 import { SyncController } from './sync/sync.controller';
@@ -33,14 +33,15 @@ import { SyncWebhookController } from './sync/sync-webhook.controller';
   imports: [
     TypeOrmModule.forFeature([IntegrationSource, EntitySourceMapping, SyncExecution, SyncRecordResult, SyncSourceLock, WebhookEvent]),
     CommunityModule,
-    DevelopmentModule,
-    PhaseModule,
     PropertyModule,
     UnitModule,
+    // IntegrationAccessService reads the caller's live permission set (what the caller may do to a source's connection and to its business settings).
+    RolePermissionsModule,
   ],
   controllers: [IntegrationSourceController, SyncController, SyncWebhookController],
   providers: [
     IntegrationSourceService,
+    IntegrationAccessService,
     GenericRestAdapter,
     MockAdapter,
     SyncOrchestratorService,

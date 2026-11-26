@@ -4,6 +4,8 @@ import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { AttributeService } from '../attribute/attribute.service';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../../common/utils/business-code.util';
 import {
   assertNotSelfReview,
@@ -17,6 +19,8 @@ import { WorkflowOrchestrationService } from '../workflow/workflow-orchestration
 import {
   CreateTariffDto,
   RejectTariffDto,
+  TARIFF_SEARCH_COLUMNS,
+  TARIFF_SORT_COLUMNS,
   TariffConflictQueryDto,
   TariffQueryDto,
   TariffTierDto,
@@ -38,11 +42,9 @@ import {
   EDITABLE_TARIFF_STATUSES,
   LOCKABLE_TARIFF_FIELD_LABELS,
   LOCKABLE_TARIFF_FIELDS,
-  SORTABLE_TARIFF_FIELDS,
   SUBMITTABLE_TARIFF_STATUSES,
   TARIFF_AUDIT_MODULE_NAME,
   TARIFF_REJECTION_REASON_LOV_CATEGORY,
-  TARIFF_SORT_COLUMN_MAP,
   TARIFF_UNIT_TYPE_COMMERCIAL,
   TARIFF_UNIT_TYPE_LOV_CATEGORY,
   TARIFF_UNIT_TYPE_RESIDENTIAL,
@@ -275,11 +277,7 @@ export class TariffService {
       .leftJoinAndSelect('version.approvedBy', 'approvedBy')
       .leftJoinAndSelect('version.properties', 'properties');
 
-    if (query.search) {
-      qb.andWhere('(version.name LIKE :search OR master.business_code LIKE :search)', {
-        search: `%${query.search}%`,
-      });
-    }
+    applySearch(qb, TARIFF_SEARCH_COLUMNS, query.search);
     if (query.status) qb.andWhere('version.status = :status', { status: query.status });
     if (query.propertyType) {
       qb.andWhere('version.property_type = :propertyType', { propertyType: query.propertyType });
@@ -289,8 +287,8 @@ export class TariffService {
       qb.andWhere('version.applicability = :applicability', { applicability: query.applicability });
     }
 
-    const sortBy = query.sortBy && SORTABLE_TARIFF_FIELDS.has(query.sortBy) ? query.sortBy : 'createdAt';
-    qb.orderBy(TARIFF_SORT_COLUMN_MAP[sortBy], query.sortOrder ?? SORT_ORDER.DESC);
+    // ORDER BY only ever from the allowlist (TARIFF_SORT_COLUMNS); `version.id` keeps pages stable when many rows share the sort value.
+    applySort(qb, TARIFF_SORT_COLUMNS, query, { key: 'createdAt' }, 'version.id');
 
     const result = await paginate(qb, query);
 

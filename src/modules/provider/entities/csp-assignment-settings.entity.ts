@@ -1,5 +1,10 @@
 import { Column, Entity, PrimaryColumn, UpdateDateColumn } from 'typeorm';
 
+// RETIRED 2026-11-16 — Provider Management (including its CSP assignment policy) was removed from CCB. This entity (table
+// `csp_assignment_settings`, one row) is kept only as the historical record; nothing reads or writes it and no CSP setting
+// influences meter-reading ingestion or billing. The comments below describe the retired workflow and name services that no
+// longer exist. See provider-archive.module.ts and docs/PROVIDER_MANAGEMENT_RETIREMENT.md.
+
 /** The one row this table is ever written at — same singleton-settings convention already used by
  *  `AppBrandingSettings`/`SecurityPolicySettings` elsewhere in this codebase. */
 export const CSP_ASSIGNMENT_SETTINGS_ROW_ID = 1;

@@ -1,0 +1,30 @@
+import { Injectable } from '@nestjs/common';
+import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
+import { RolePermissionsService } from '../role-permissions/role-permissions.service';
+import { IntegrationAccess } from './integration-source-access';
+
+/**
+ * Works out what a caller may do to an integration source, once per request, from the LIVE roles and inline policies of the principal (a role revoked a moment ago stops counting on the next
+ * request; nothing is cached). `connection` is the platform administrator's PLATFORM_INTEGRATION_MANAGE, `business` is INTEGRATION_SOURCE_MANAGE, and `businessRead` is any of the three
+ * business codes — see IntegrationAccess (integration-source-access.ts) for what each one allows.
+ */
+@Injectable()
+export class IntegrationAccessService {
+  constructor(private readonly rolePermissions: RolePermissionsService) {}
+
+  async of(user?: AuthenticatedUser): Promise<IntegrationAccess> {
+    const roleIds = user ? (user.roleIds ?? [user.roleId]) : [];
+    if (roleIds.length === 0) return { connection: false, business: false, businessRead: false };
+    const [connection, business, businessRead] = await Promise.all([
+      this.rolePermissions.rolesHaveAction(roleIds, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE, user?.sub),
+      this.rolePermissions.rolesHaveAction(roleIds, ACTION_CODES.INTEGRATION_SOURCE_MANAGE, user?.sub),
+      this.rolePermissions.rolesHaveAnyAction(
+        roleIds,
+        [ACTION_CODES.INTEGRATION_SOURCE_VIEW, ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.INTEGRATION_SOURCE_SYNC],
+        user?.sub,
+      ),
+    ]);
+    return { connection, business, businessRead };
+  }
+}

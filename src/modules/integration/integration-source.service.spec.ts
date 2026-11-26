@@ -1,8 +1,9 @@
-import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { IntegrationSourceService, INTERNAL_MANUAL_SOURCE_CODE } from './integration-source.service';
 import { IntegrationSourceType, ProviderKey } from './entities/integration-source.entity';
+import { BUSINESS_ACCESS, PLATFORM_ACCESS } from './integration-source-access';
 import * as connectionTestUtil from '../../common/utils/connection-test.util';
-import { decryptSecret } from '../../common/utils/encryption.util';
+import { decryptSecret, encryptSecret } from '../../common/utils/encryption.util';
 
 /**
  * Phase 1 of the source/status architecture (see docs/SOURCE_REGISTRY_FOUNDATION.md). `ENCRYPTION_KEY` is
@@ -290,6 +291,160 @@ describe('IntegrationSourceService (Phase 1)', () => {
 
       const savedArg = sources.save.mock.calls[0][0];
       expect(savedArg.nextScheduledSyncAt).toBe(existingNextSync);
+    });
+  });
+
+  /** docs/INTEGRATION_RESPONSIBILITIES.md — the CONNECTION (authConfig, webhook secret, connection test) is the platform administrator's; everything else is the business's. */
+  describe('responsibility split — the connection is the platform administrator\'s, every other setting the business\'s', () => {
+    // A factory, not a shared object: the service assigns onto the entity it loads, so a shared fixture would carry one test's change into the next.
+    const stored = (overrides: Record<string, unknown> = {}) => ({ id: 5, code: 'ACME', name: 'Acme', sourceType: IntegrationSourceType.EPMS, isSystem: false, enabled: false, supportedEntities: ['communities'], fieldMapping: null, ownershipRules: null, syncDirection: null, syncFrequency: null, ...overrides });
+    const connection = { baseUrl: 'https://api.example.com/feed', authType: 'api_key', apiKey: 'super-secret' };
+
+    describe('create (registration is the business\'s)', () => {
+      it('refuses a platform-only caller: it registers nothing', async () => {
+        await expect(service.create({ name: 'Acme', code: 'ACME', sourceType: IntegrationSourceType.EPMS }, 7, PLATFORM_ACCESS)).rejects.toThrow(ForbiddenException);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+
+      it('refuses a connection from a business caller (403), saving nothing', async () => {
+        await expect(service.create({ name: 'Acme', code: 'ACME', sourceType: IntegrationSourceType.EPMS, authConfig: connection }, 7, BUSINESS_ACCESS)).rejects.toThrow(/authConfig/);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+
+      it('registers a business source switched OFF while its connection is missing, and says only that the connection is not entered', async () => {
+        sources.findOne.mockResolvedValue(null);
+
+        const result = await service.create({ name: 'Acme', code: 'ACME', sourceType: IntegrationSourceType.EPMS }, 7, BUSINESS_ACCESS);
+
+        expect(sources.save.mock.calls[0][0].enabled).toBe(false);
+        expect(result.connection).toEqual({ configured: false, canManage: false, health: null });
+        expect(result.authConfigured).toBeUndefined();
+        expect(result.webhookSecretConfigured).toBeUndefined();
+      });
+
+      it('refuses to register a source already switched on while its connection is missing', async () => {
+        sources.findOne.mockResolvedValue(null);
+
+        await expect(service.create({ name: 'Acme', code: 'ACME', sourceType: IntegrationSourceType.EPMS, enabled: true }, 7, BUSINESS_ACCESS)).rejects.toThrow(BadRequestException);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+
+      it('refuses the test source (it feeds invented records into the master data) to a business caller', async () => {
+        await expect(service.create({ name: 'Mock', code: 'MOCK', sourceType: IntegrationSourceType.TEST_MOCK }, 7, BUSINESS_ACCESS)).rejects.toThrow(ForbiddenException);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('update', () => {
+      it('refuses a connection from a business caller (403), saving nothing', async () => {
+        sources.findOne.mockResolvedValue(stored());
+
+        await expect(service.update(5, { authConfig: connection }, 7, BUSINESS_ACCESS)).rejects.toThrow(/authConfig/);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+
+      it('refuses a platform-only caller any business setting, naming it, saving nothing', async () => {
+        sources.findOne.mockResolvedValue(stored());
+
+        await expect(service.update(5, { name: 'Renamed', syncFrequency: 'hourly' }, 7, PLATFORM_ACCESS)).rejects.toThrow(/name, syncFrequency/);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+
+      it('does not mistake resending a business setting unchanged for a change', async () => {
+        sources.findOne.mockResolvedValue(stored());
+
+        await expect(service.update(5, { name: 'Acme', supportedEntities: ['communities'], authConfig: connection }, 7, PLATFORM_ACCESS)).resolves.toBeDefined();
+      });
+
+      it('lets the platform administrator complete the connection — stored encrypted, audited as "connectionUpdated" and never with a value', async () => {
+        sources.findOne.mockResolvedValue(stored());
+
+        await service.update(5, { authConfig: connection }, 7, PLATFORM_ACCESS);
+
+        const savedArg = sources.save.mock.calls[0][0];
+        expect(savedArg.authConfigEncrypted).toEqual(expect.any(String));
+        expect(savedArg.authConfigEncrypted).not.toContain('super-secret');
+        const entry = audit.record.mock.calls[0][0];
+        expect(entry.newValue.connectionUpdated).toBe(true);
+        expect(JSON.stringify(entry)).not.toContain('super-secret');
+        expect(JSON.stringify(entry)).not.toContain('api.example.com');
+      });
+
+      it('lets the platform administrator switch a source OFF (the security stop) but never ON', async () => {
+        sources.findOne.mockResolvedValue(stored({ enabled: true }));
+        await expect(service.update(5, { enabled: false }, 7, PLATFORM_ACCESS)).resolves.toBeDefined();
+
+        sources.findOne.mockResolvedValue(stored({ enabled: false }));
+        await expect(service.update(5, { enabled: true }, 7, PLATFORM_ACCESS)).rejects.toThrow(ForbiddenException);
+      });
+
+      it('refuses to switch a source ON while its connection is not entered, and allows it once it is', async () => {
+        sources.findOne.mockResolvedValue(stored());
+        await expect(service.update(5, { enabled: true }, 7, BUSINESS_ACCESS)).rejects.toThrow(BadRequestException);
+
+        const encrypted = encryptSecret(JSON.stringify(connection));
+        sources.findOne.mockReset();
+        sources.findOne.mockResolvedValueOnce(stored()).mockResolvedValueOnce({ id: 5, authConfigEncrypted: encrypted });
+        const result = await service.update(5, { enabled: true }, 7, BUSINESS_ACCESS);
+
+        expect(result.enabled).toBe(true);
+      });
+
+      it('refuses to turn a business source into the test source', async () => {
+        sources.findOne.mockResolvedValue(stored());
+
+        await expect(service.update(5, { sourceType: IntegrationSourceType.TEST_MOCK }, 7, BUSINESS_ACCESS)).rejects.toThrow(ForbiddenException);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('what each side is shown', () => {
+      // Built inside the tests (never at describe time): encryptSecret needs the ENCRYPTION_KEY that beforeAll sets.
+      const withSecrets = () => ({ id: 5, authConfigEncrypted: encryptSecret(JSON.stringify(connection)), webhookSecretEncrypted: encryptSecret('whsec') });
+      const full = () => stored({ enabled: true, fieldMapping: { a: 'name' }, syncFrequency: 'hourly', createdAt: new Date(), updatedAt: new Date() });
+
+      it('the business sees its settings and whether a connection is entered — never a credential flag, an address or a secret', async () => {
+        sources.findOne.mockResolvedValueOnce(full()).mockResolvedValueOnce(withSecrets());
+
+        const result = await service.findOne(5, BUSINESS_ACCESS);
+
+        expect(result.fieldMapping).toEqual({ a: 'name' });
+        expect(result.syncFrequency).toBe('hourly');
+        expect(result.connection).toEqual({ configured: true, canManage: false, health: null });
+        expect(result.authConfigured).toBeUndefined();
+        expect(result.webhookSecretConfigured).toBeUndefined();
+        expect(JSON.stringify(result)).not.toContain('super-secret');
+        expect(JSON.stringify(result)).not.toContain('api.example.com');
+      });
+
+      it('the platform administrator sees the registered list only: the business settings are withheld, the connection state is shown', async () => {
+        sources.findOne.mockResolvedValueOnce(full()).mockResolvedValueOnce(withSecrets());
+
+        const result = await service.findOne(5, PLATFORM_ACCESS);
+
+        expect(result.fieldMapping).toBeNull();
+        expect(result.supportedEntities).toBeNull();
+        expect(result.syncFrequency).toBeNull();
+        expect(result.connection.canManage).toBe(true);
+        expect(result.authConfigured).toBe(true);
+        expect(result.webhookSecretConfigured).toBe(true);
+        expect(JSON.stringify(result)).not.toContain('super-secret');
+      });
+    });
+
+    describe('the connection routes are refused below the route too', () => {
+      it('a business caller cannot run a connection test', async () => {
+        const spy = jest.spyOn(connectionTestUtil, 'testHttpConnection');
+
+        await expect(service.testConnection({ baseUrl: 'https://api.example.com/health' }, BUSINESS_ACCESS)).rejects.toThrow(ForbiddenException);
+        expect(spy).not.toHaveBeenCalled();
+        spy.mockRestore();
+      });
+
+      it('a business caller cannot generate the webhook secret', async () => {
+        await expect(service.regenerateWebhookSecret(5, 7, BUSINESS_ACCESS)).rejects.toThrow(ForbiddenException);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
     });
   });
 });

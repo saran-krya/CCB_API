@@ -61,11 +61,11 @@ export const PMODULES: SeedPModule[] = [
     code: 'DASHBOARD',
     type: 'PAGE',
     icon: 'LayoutDashboard',
-    url: '/',
+    url: '/business/dashboard',
     displayOrder: 1,
   },
   {
-    // No url of its own any more — Community, Development, Phase, Property and Unit are five
+    // No url of its own any more — Community, Property and Unit are
     // independent, peer business-configuration modules (confirmed requirement), not a single page
     // with nested drill-down. This now groups them the same way SYSTEM_ADMIN/METER_MANAGEMENT group
     // their own independent children: each child SubModule below carries its own url, including
@@ -75,16 +75,6 @@ export const PMODULES: SeedPModule[] = [
     type: 'MENU',
     icon: 'Building2',
     displayOrder: 2,
-  },
-  {
-    moduleName: 'Provider Management',
-    code: 'PROVIDER_MANAGEMENT',
-    type: 'PAGE',
-    icon: 'Handshake',
-    url: '/providers',
-    // A distinctly high, collision-free value — sorts after every existing module without needing
-    // to renumber the rest of this already-large, order-sensitive array for a cosmetic nav position.
-    displayOrder: 100,
   },
   {
     moduleName: 'Customer Management',
@@ -131,8 +121,8 @@ export const PMODULES: SeedPModule[] = [
   // Personal Settings and Security host the Settings pages every user can reach from the header (/settings/...). They are in
   // the catalogue ONLY so each page's VIEW/UPDATE grant can be managed like any other permission (Policy editor, Role
   // permissions); the web app never lists them in the sidebar — Settings has its own navigation, which always shows these
-  // links (a page without its VIEW grant answers with an access-denied panel). System Settings is not here: it stays
-  // SUPER_ADMIN-only (@Roles(SUPER_ADMIN)) and is not delegable.
+  // links (a page without its VIEW grant answers with an access-denied panel). System Settings is not here: it is the
+  // platform's (PLATFORM_CONFIG_VIEW / _MANAGE) and no business role can hold it.
   {
     moduleName: 'Personal Settings',
     code: 'PERSONAL_SETTINGS',
@@ -156,7 +146,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Customer List',
     code: 'CUSTOMER_LIST',
     icon: 'Users',
-    url: '/customers',
+    url: '/business/customers',
     displayOrder: 1,
   },
   {
@@ -164,7 +154,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Registration Requests',
     code: 'REGISTRATION_REQUESTS',
     icon: 'UserPlus',
-    url: '/customers/registration-requests',
+    url: '/business/customers/registration-requests',
     displayOrder: 2,
   },
   {
@@ -172,7 +162,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Service Requests & Tickets',
     code: 'SERVICE_REQUESTS_TICKETS',
     icon: 'Ticket',
-    url: '/customers/tickets',
+    url: '/business/customers/tickets',
     displayOrder: 3,
   },
   {
@@ -180,7 +170,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Registration Approval',
     code: 'REGISTRATION_APPROVAL',
     icon: 'ShieldCheck',
-    url: '/customers/registration-approval',
+    url: '/business/customers/registration-approvals',
     displayOrder: 4,
   },
 
@@ -189,7 +179,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Meter Information',
     code: 'METER_LIST',
     icon: 'Activity',
-    url: '/meters',
+    url: '/business/meters',
     displayOrder: 1,
   },
   {
@@ -197,15 +187,15 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Import Center',
     code: 'IMPORT_CENTER',
     icon: 'Upload',
-    url: '/meters/import-center',
+    url: '/business/meters/import-center',
     displayOrder: 2,
   },
   {
     pModuleCode: 'METER_MANAGEMENT',
-    name: 'SFTP File Monitor',
+    name: 'Meter Reading Operations',
     code: 'SFTP_MONITOR',
     icon: 'FolderSync',
-    url: '/meters/sftp-monitor',
+    url: '/business/meter-readings',
     displayOrder: 3,
   },
   {
@@ -213,7 +203,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Daily Meter Readings',
     code: 'DAILY_METER_READINGS',
     icon: 'BarChart2',
-    url: '/meters/daily-meter-readings',
+    url: '/business/meter-readings/daily',
     displayOrder: 4,
   },
   {
@@ -221,7 +211,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Billing Readiness',
     code: 'BILLING_READINESS',
     icon: 'BadgeCheck',
-    url: '/meters/billing-readiness',
+    url: '/business/meter-readings/billing-readiness',
     displayOrder: 5,
   },
   {
@@ -229,7 +219,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Meter Inventory',
     code: 'METER_INVENTORY',
     icon: 'Gauge',
-    url: '/meters/inventory',
+    url: '/business/meters/inventory',
     displayOrder: 6,
   },
 
@@ -238,7 +228,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Billing Dashboard',
     code: 'BILLING_DASHBOARD',
     icon: 'TrendingUp',
-    url: '/billing',
+    url: '/business/billing',
     displayOrder: 1,
   },
   {
@@ -246,7 +236,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Generate Bills',
     code: 'GENERATE_BILLS',
     icon: 'FileText',
-    url: '/billing/generate',
+    url: '/business/billing/generate',
     displayOrder: 2,
   },
   {
@@ -254,7 +244,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Bill Register',
     code: 'BILL_REGISTER',
     icon: 'CheckCircle2',
-    url: '/billing/register',
+    url: '/business/billing/register',
     displayOrder: 3,
   },
   {
@@ -262,7 +252,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Manage Invoices',
     code: 'MANAGE_INVOICES',
     icon: 'Paperclip',
-    url: '/billing/invoices',
+    url: '/business/billing/invoices',
     displayOrder: 4,
   },
   {
@@ -270,7 +260,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Payments',
     code: 'PAYMENTS',
     icon: 'DollarSign',
-    url: '/billing/payments',
+    url: '/business/billing/payments',
     displayOrder: 5,
   },
   // Added when Finance review of Bill Run Requests was relocated here from Meter Management →
@@ -284,13 +274,13 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Bill Run Register',
     code: 'BILL_RUN_REGISTER',
     icon: 'ClipboardCheck',
-    url: '/billing/bill-run-register',
+    url: '/business/billing/bill-runs',
     displayOrder: 6,
   },
 
   {
     pModuleCode: 'SYSTEM_ADMIN',
-    name: 'User Mangement',
+    name: 'User Management',
     code: 'USER_MANAGEMENT',
     icon: 'UserCog',
     displayOrder: 1,
@@ -300,21 +290,21 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Role Management',
     code: 'ROLE_MANAGEMENT',
     icon: 'KeyRound',
-    url: '/system-admin/roles',
+    url: '/system/roles',
     displayOrder: 2,
   },
   // Policy Management and Resource Catalog — IAM administration, siblings of Role Management under
   // the existing System Admin module rather than new top-level sidebar modules (per the explicit
   // navigation-architecture instruction: reuse PModule->SubModule->Screen->Action, don't bypass it).
-  // Both are SUPER_ADMIN-only at the backend (@Roles(SUPER_ADMIN) on PolicyController/
-  // ResourceController/RolePolicyController, unchanged by this addition) — these SubModule/Screen/
+  // Both are permission-guarded at the backend (@Permission on PolicyController/
+  // ResourceController/RolePolicyController: the ONE set of common POLICY / ROLE codes, for both administration areas) — these SubModule/Screen/
   // Action rows control sidebar VISIBILITY only, never the real authorization boundary.
   {
     pModuleCode: 'SYSTEM_ADMIN',
     name: 'Policy Management',
     code: 'POLICY_MANAGEMENT',
     icon: 'ShieldCheck',
-    url: '/system-admin/policies',
+    url: '/system/policies',
     displayOrder: 3,
   },
   {
@@ -322,14 +312,64 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Resource Catalog',
     code: 'RESOURCE_CATALOG',
     icon: 'Boxes',
-    url: '/system-admin/resources',
+    url: '/system/resources',
     displayOrder: 4,
+  },
+  // E-mail templates and the events that send them — the BUSINESS side (customer, billing, workflow and operations mail), administered by the BUSINESS_ADMIN. The platform's own
+  // (system / authentication) templates stay in the SUPER_ADMIN console (/platform/settings/email-templates). Sidebar visibility only: the boundary is @Permission on the routes.
+  {
+    pModuleCode: 'SYSTEM_ADMIN',
+    name: 'E-mail Templates',
+    code: 'EMAIL_TEMPLATES',
+    icon: 'Mail',
+    url: '/business/email-templates',
+    displayOrder: 10,
+  },
+  // Business Activity Audit — the BUSINESS audit trail (src/audit/business-audit-log.controller.ts), the BUSINESS_ADMIN's and delegable. The platform's own audit trail is the SUPER_ADMIN
+  // console's (/platform/audit/logs). Sidebar VISIBILITY only: the boundary is @Permission(BUSINESS_AUDIT_VIEW) on the routes.
+  {
+    pModuleCode: 'SYSTEM_ADMIN',
+    name: 'Business Activity Audit',
+    code: 'BUSINESS_AUDIT',
+    icon: 'ClipboardCheck',
+    url: '/business/audit-log',
+    displayOrder: 11,
+  },
+  // ── PLATFORM RBAC (docs/PLATFORM_RBAC.md) ─────────────────────────────────────────────────────────────────────────────────────────────
+  // The sub-modules / screens that host the PLATFORM permissions (administration-permissions.ts ADMINISTRATION_SUB_MODULE_CODES / _SCREEN_CODES): they exist so the permission codes have a
+  // place in the catalogue (an Action needs a Screen) and are hidden from the business permission tree editor. Sidebar VISIBILITY only; the boundary is @Permission on the routes. A platform
+  // administrator's navigation is the platform console's (CCB_Web admin-console-nav.ts), not these rows.
+  { pModuleCode: 'SYSTEM_ADMIN', name: 'Platform Administrators', code: 'PLATFORM_ADMINISTRATORS', icon: 'UserCog', url: '/system/users', displayOrder: 12 },
+  { pModuleCode: 'SYSTEM_ADMIN', name: 'Platform Audit', code: 'PLATFORM_AUDIT', icon: 'ScrollText', url: '/system/audit-log', displayOrder: 15 },
+  { pModuleCode: 'SYSTEM_ADMIN', name: 'Platform Configuration', code: 'PLATFORM_CONFIGURATION', icon: 'Settings', url: '/system/settings/smtp', displayOrder: 16 },
+  { pModuleCode: 'SYSTEM_ADMIN', name: 'Platform Operations', code: 'PLATFORM_OPERATIONS', icon: 'Activity', url: '/system/operations/health', displayOrder: 17 },
+  // Meter Reading Sources — split by responsibility (see modules/iam/administration-permissions.ts): the business side (register, settings, mapping, run, monitor) is delegable; the
+  // platform side (connection and tests) is filtered action by action. Sidebar VISIBILITY only; the boundary is @Permission on the routes.
+  {
+    pModuleCode: 'SYSTEM_ADMIN',
+    name: 'Meter Reading Sources',
+    code: 'READING_SOURCES',
+    icon: 'Plug',
+    url: '/business/integrations/meter-reading-sources',
+    displayOrder: 9,
+  },
+  // Integrations (EPMS / PMS / ERP / CRM master-data feeds) — split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md): the business side (register, mapping, schedule, run, monitor) is delegable;
+  // the connection (base URL, credentials, webhook secret) is the platform permission PLATFORM_INTEGRATION_MANAGE and lives in the platform console. The stored address is the console's list (as
+  // for the reading sources); the business menu maps this entry to its own page (web route-map.ts). Sidebar VISIBILITY only; the boundary is @Permission on the routes.
+  {
+    pModuleCode: 'SYSTEM_ADMIN',
+    name: 'Integrations',
+    code: 'INTEGRATION_SOURCES',
+    icon: 'Cable',
+    url: '/business/integrations/sources',
+    displayOrder: 8,
   },
   {
     pModuleCode: 'SYSTEM_ADMIN',
     name: 'Attributes',
     code: 'ATTRIBUTES',
     icon: 'SlidersHorizontal',
+    url: '/system/business-parameters',
     displayOrder: 5,
   },
   {
@@ -337,6 +377,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Lookup Field Master',
     code: 'LFM',
     icon: 'ListChecks',
+    url: '/system/lookup-values',
     displayOrder: 6,
   },
   {
@@ -352,6 +393,7 @@ export const SUB_MODULES: SeedSubModule[] = [
     name: 'Tariff Configuration',
     code: 'TARIFF_CONFIG',
     icon: 'Tag',
+    url: '/business/billing-configuration/tariffs',
     displayOrder: 1,
   },
   {
@@ -460,49 +502,82 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'USER_MANAGEMENT',
     name: 'Userslist',
     code: 'USER_LIST',
-    url: '/system-admin/users',
+    url: '/system/users',
     displayOrder: 1,
   },
   {
     subModuleCode: 'ROLE_MANAGEMENT',
     name: 'Roles',
     code: 'ROLE',
-    url: '/system-admin/roles',
+    url: '/system/roles',
     displayOrder: 1,
   },
   {
     subModuleCode: 'POLICY_MANAGEMENT',
     name: 'Policies',
     code: 'POLICY',
-    url: '/system-admin/policies',
+    url: '/system/policies',
     displayOrder: 1,
   },
   {
     subModuleCode: 'RESOURCE_CATALOG',
     name: 'Resources',
     code: 'RESOURCE',
-    url: '/system-admin/resources',
+    url: '/system/resources',
     displayOrder: 1,
   },
+  {
+    subModuleCode: 'READING_SOURCES',
+    name: 'Meter Reading Sources',
+    code: 'READING_SOURCES',
+    url: '/business/integrations/meter-reading-sources',
+    displayOrder: 1,
+  },
+  {
+    subModuleCode: 'INTEGRATION_SOURCES',
+    name: 'Integrations',
+    code: 'INTEGRATION_SOURCES',
+    url: '/business/integrations/sources',
+    displayOrder: 1,
+  },
+  {
+    subModuleCode: 'EMAIL_TEMPLATES',
+    name: 'E-mail Templates',
+    code: 'EMAIL_TEMPLATES',
+    url: '/business/email-templates',
+    displayOrder: 1,
+  },
+  {
+    subModuleCode: 'BUSINESS_AUDIT',
+    name: 'Business Activity Audit',
+    code: 'BUSINESS_AUDIT',
+    url: '/business/audit-log',
+    displayOrder: 1,
+  },
+  // Platform RBAC screens — one per platform sub-module (see the SUB_MODULES note above).
+  { subModuleCode: 'PLATFORM_ADMINISTRATORS', name: 'Platform Administrators', code: 'PLATFORM_ADMINISTRATORS', url: '/system/users', displayOrder: 1 },
+  { subModuleCode: 'PLATFORM_AUDIT', name: 'Platform Audit', code: 'PLATFORM_AUDIT', url: '/system/audit-log', displayOrder: 1 },
+  { subModuleCode: 'PLATFORM_CONFIGURATION', name: 'Platform Configuration', code: 'PLATFORM_CONFIGURATION', url: '/system/settings/smtp', displayOrder: 1 },
+  { subModuleCode: 'PLATFORM_OPERATIONS', name: 'Platform Operations', code: 'PLATFORM_OPERATIONS', url: '/system/operations/health', displayOrder: 1 },
   {
     subModuleCode: 'ATTRIBUTES',
     name: 'Attributes',
     code: 'ATTRIBUTES',
-    url: '/system-admin/attributes',
+    url: '/system/business-parameters',
     displayOrder: 1,
   },
   {
     subModuleCode: 'LFM',
     name: 'Lookup Field Master',
     code: 'LFM',
-    url: '/system-admin/lov-master',
+    url: '/system/lookup-values',
     displayOrder: 1,
   },
   {
     subModuleCode: 'DOCUMENT_SET_DEFINITION',
     name: 'Document Set Definition',
     code: 'DOCUMENT_SET_DEFINITION',
-    url: '/system-admin/document-set-definition',
+    url: '/system/document-set-definition',
     displayOrder: 1,
   },
 
@@ -510,35 +585,35 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'TARIFF_CONFIG',
     name: 'Tariff Configuration',
     code: 'TARIFF_CONFIG',
-    url: '/admin/business/tariff-config',
+    url: '/business/billing-configuration/tariffs',
     displayOrder: 1,
   },
   {
     subModuleCode: 'WORKFLOW',
     name: 'Workflow',
     code: 'WORKFLOW',
-    url: '/admin/business/workflow',
+    url: '/business/billing-configuration/workflows',
     displayOrder: 1,
   },
   {
     subModuleCode: 'TARIFF_APPROVAL',
     name: 'Tariff Approval',
     code: 'TARIFF_APPROVAL',
-    url: '/finance/tariff-approval',
+    url: '/business/finance/tariff-approvals',
     displayOrder: 1,
   },
   {
     subModuleCode: 'BILLING_CYCLE_APPROVAL',
     name: 'Billing Cycle Approval',
     code: 'BILLING_CYCLE_APPROVAL',
-    url: '/finance/billing-cycle-approval',
+    url: '/business/finance/billing-cycle-approvals',
     displayOrder: 1,
   },
   {
     subModuleCode: 'BILLING_CYCLE_CONFIG',
     name: 'Billing Cycle Configuration',
     code: 'BILLING_CYCLE',
-    url: '/admin/business/billing-cycle',
+    url: '/business/billing-configuration/cycles',
     displayOrder: 1,
   },
 
@@ -546,82 +621,53 @@ export const SCREENS: SeedScreen[] = [
     pModuleCode: 'COMMUNITY_MANAGEMENT',
     name: 'Community',
     code: 'COMMUNITY',
-    url: '/communities',
+    url: '/business/communities',
     displayOrder: 1,
   },
   {
     // Independent top-level sidebar entry (own url), same as Community's row above — these five
     // sub-modules are peer business-configuration modules, not a drill-down tree rooted at Community
     // (confirmed business requirement: each must be independently reachable from the sidebar, with
-    // Community/Development/Phase relationships preserved via contextual links instead of nested URLs).
+    // Community/Property relationships preserved via contextual links instead of nested URLs).
     pModuleCode: 'COMMUNITY_MANAGEMENT',
     name: 'Property',
     code: 'PROPERTY',
-    url: '/properties',
+    url: '/business/properties',
     displayOrder: 2,
   },
   {
     pModuleCode: 'COMMUNITY_MANAGEMENT',
     name: 'Unit',
     code: 'UNIT',
-    url: '/units',
+    url: '/business/units',
     displayOrder: 3,
   },
-  {
-    pModuleCode: 'COMMUNITY_MANAGEMENT',
-    name: 'Development',
-    code: 'DEVELOPMENT',
-    url: '/developments',
-    displayOrder: 4,
-  },
-  {
-    pModuleCode: 'COMMUNITY_MANAGEMENT',
-    name: 'Phase',
-    code: 'PHASE',
-    url: '/phases',
-    displayOrder: 5,
-  },
-  {
-    pModuleCode: 'PROVIDER_MANAGEMENT',
-    name: 'Provider',
-    code: 'PROVIDER',
-    url: '/providers',
-    displayOrder: 1,
-  },
-  {
-    pModuleCode: 'PROVIDER_MANAGEMENT',
-    name: 'Provider Assignment',
-    code: 'PROVIDER_ASSIGNMENT',
-    url: '/providers/assignments',
-    displayOrder: 2,
-  },
-
   {
     subModuleCode: 'CUSTOMER_LIST',
     name: 'Customer',
     code: 'CUSTOMER',
-    url: '/customers',
+    url: '/business/customers',
     displayOrder: 1,
   },
   {
     subModuleCode: 'REGISTRATION_REQUESTS',
     name: 'Registration Requests',
     code: 'REGISTRATION_REQUESTS',
-    url: '/customers/registration-requests',
+    url: '/business/customers/registration-requests',
     displayOrder: 1,
   },
   {
     subModuleCode: 'SERVICE_REQUESTS_TICKETS',
     name: 'Service Requests & Tickets',
     code: 'SERVICE_REQUESTS_TICKETS',
-    url: '/customers/tickets',
+    url: '/business/customers/tickets',
     displayOrder: 1,
   },
   {
     subModuleCode: 'REGISTRATION_APPROVAL',
     name: 'Registration Approval',
     code: 'REGISTRATION_APPROVAL',
-    url: '/customers/registration-approval',
+    url: '/business/customers/registration-approvals',
     displayOrder: 1,
   },
 
@@ -629,7 +675,7 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'METER_LIST',
     name: 'Meter Information',
     code: 'METER_LIST',
-    url: '/meters',
+    url: '/business/meters',
     displayOrder: 1,
   },
   // Added because METER_READING_APPROVE's own seed entry below references this exact screenCode
@@ -644,21 +690,21 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'DAILY_METER_READINGS',
     name: 'Daily Meter Readings',
     code: 'DAILY_METER_READINGS',
-    url: '/meters/daily-meter-readings',
+    url: '/business/meter-readings/daily',
     displayOrder: 1,
   },
   {
     subModuleCode: 'IMPORT_CENTER',
     name: 'Import Center',
     code: 'IMPORT_CENTER',
-    url: '/meters/import-center',
+    url: '/business/meters/import-center',
     displayOrder: 1,
   },
   {
     subModuleCode: 'SFTP_MONITOR',
-    name: 'SFTP File Monitor',
+    name: 'Meter Reading Operations',
     code: 'SFTP_MONITOR',
-    url: '/meters/sftp-monitor',
+    url: '/business/meter-readings',
     displayOrder: 1,
   },
   // Billing Readiness's 4 product TABS (Dashboard, Property Billing Readiness, Anomaly Review,
@@ -675,7 +721,7 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'BILLING_READINESS',
     name: 'Billing Readiness',
     code: 'BILLING_READINESS',
-    url: '/meters/billing-readiness',
+    url: '/business/meter-readings/billing-readiness',
     displayOrder: 1,
   },
   // Finance's actual review/approve/reject/return workflow for this screen now lives at
@@ -692,14 +738,14 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'BILL_RUN_REGISTER',
     name: 'Bill Run Register',
     code: 'BILLING_READINESS_BILL_RUN',
-    url: '/billing/bill-run-register',
+    url: '/business/billing/bill-runs',
     displayOrder: 1,
   },
   {
     subModuleCode: 'METER_INVENTORY',
     name: 'Meter Inventory',
     code: 'METER_INVENTORY',
-    url: '/meters/inventory',
+    url: '/business/meters/inventory',
     displayOrder: 1,
   },
   // BILL_REGISTER is one of 5 sub-modules already reserved under the BILLING_MANAGEMENT module
@@ -714,7 +760,7 @@ export const SCREENS: SeedScreen[] = [
     subModuleCode: 'BILL_REGISTER',
     name: 'Bill Register',
     code: 'BILL_REGISTER_SCREEN',
-    url: '/billing/register',
+    url: '/business/billing/register',
     displayOrder: 1,
   },
 
@@ -846,11 +892,11 @@ export const ACTIONS: SeedAction[] = [
     description: 'Delete a role',
   },
 
-  // Nav-visibility actions only, same as every other screen's Action set — the real Policy/Resource
-  // authorization boundary is the backend's unchanged @Roles(SUPER_ADMIN) check on PolicyController/
-  // ResourceController, completely independent of whether a role holds these codes. Granting one of
-  // these makes the sidebar link and page reachable; it does not itself grant any Policy/Resource
-  // management capability.
+  // The POLICY codes (VIEW/CREATE/EDIT/DELETE_POLICY) are the real permissions of the Policy routes (PolicyController is @Permission-guarded), held by
+  // the BUSINESS_ADMIN through its system policy and by any role the BUSINESS_ADMIN lets manage policies — always within what the author holds itself
+  // (PolicyAccessService) — and, being COMMON codes (administration-permissions.ts), by the SYSTEM_ADMIN and any system role it lets manage policies: the actor's own scope decides whether a
+  // request reaches System or Business roles and policies. VIEW_RESOURCE is the one exception: the system permission catalogue is System Administration's (IamService.findAllResources) and
+  // this code only makes its sidebar link reachable (nav-only, no policy can list it).
   {
     screenCode: 'POLICY',
     name: 'View Policies',
@@ -881,6 +927,42 @@ export const ACTIONS: SeedAction[] = [
     code: ACTION_CODES.VIEW_RESOURCE,
     description: 'View the read-only resource and action catalog',
   },
+
+  // Business Activity Audit: the business audit trail, read-only. A business permission (the BUSINESS_ADMIN's, delegable); never the platform administrator's.
+  { screenCode: 'BUSINESS_AUDIT', name: 'View Business Activity Audit', code: ACTION_CODES.BUSINESS_AUDIT_VIEW, description: 'Read the audit trail of the business — who changed customers, meters, tariffs, billing, business users, roles and policies, business e-mail and reading sources, and when. Never the platform audit trail (sign-ins, security policy, SMTP, setup, platform administrators)', displayOrder: 1 },
+
+  // ── PLATFORM RBAC (docs/PLATFORM_RBAC.md): the permissions of the platform scope. Held by platform roles only — a business role or policy can list none of them, and a platform role none of the business
+  // codes (modules/iam/administration-permissions.ts). SUPER_ADMIN holds every one through its system policy; any other platform role holds what its platform policies list.
+  { screenCode: 'PLATFORM_ADMINISTRATORS', name: 'View Platform Administrators', code: ACTION_CODES.PLATFORM_ADMIN_VIEW, description: 'See the accounts of the platform administrators and the platform roles each holds. Never a business user', displayOrder: 1 },
+  { screenCode: 'PLATFORM_ADMINISTRATORS', name: 'Create Platform Administrators', code: ACTION_CODES.PLATFORM_ADMIN_CREATE, description: 'Create a platform administrator account and assign it platform roles (SUPER_ADMIN is assignable by a super administrator only)', displayOrder: 2 },
+  { screenCode: 'PLATFORM_ADMINISTRATORS', name: 'Edit Platform Administrators', code: ACTION_CODES.PLATFORM_ADMIN_EDIT, description: 'Edit a platform administrator account, activate / deactivate it and change its platform roles', displayOrder: 3 },
+  { screenCode: 'PLATFORM_ADMINISTRATORS', name: 'Delete Platform Administrators', code: ACTION_CODES.PLATFORM_ADMIN_DELETE, description: 'Delete a platform administrator account (never the last or the initial SUPER_ADMIN)', displayOrder: 4 },
+  { screenCode: 'PLATFORM_ADMINISTRATORS', name: 'Reset Platform Administrator Sign-in', code: ACTION_CODES.PLATFORM_ADMIN_RESET_PASSWORD, description: 'Reset a platform administrator\'s password, send a sign-in link, disable sign-in access and end sessions (never the initial SUPER_ADMIN)', displayOrder: 5 },
+  { screenCode: 'PLATFORM_AUDIT', name: 'View Platform Audit', code: ACTION_CODES.PLATFORM_AUDIT_VIEW, description: 'Read the platform audit trail — sign-ins, security events, setup, mail server, branding, platform administrators. Never a business entry', displayOrder: 1 },
+  { screenCode: 'PLATFORM_AUDIT', name: 'Export Platform Audit', code: ACTION_CODES.PLATFORM_AUDIT_EXPORT, description: 'Export the platform audit trail as CSV (it carries client addresses)', displayOrder: 2 },
+  { screenCode: 'PLATFORM_CONFIGURATION', name: 'View Platform Configuration', code: ACTION_CODES.PLATFORM_CONFIG_VIEW, description: 'See the mail server (masked), branding, authentication and security policy, the module catalogue and the system settings', displayOrder: 1 },
+  { screenCode: 'PLATFORM_CONFIGURATION', name: 'Manage Platform Configuration', code: ACTION_CODES.PLATFORM_CONFIG_MANAGE, description: 'Change the mail server, branding, authentication and security policy, the module catalogue and the system settings', displayOrder: 2 },
+  { screenCode: 'PLATFORM_OPERATIONS', name: 'View Platform Operations', code: ACTION_CODES.PLATFORM_OPERATIONS_VIEW, description: 'See live API / database / Redis health, the background-job history, the application information and the platform dashboard', displayOrder: 1 },
+  { screenCode: 'PLATFORM_OPERATIONS', name: 'Manage Integration Sources', code: ACTION_CODES.PLATFORM_INTEGRATION_MANAGE, description: 'Platform permission: set or change an integration source\'s connection (base URL and credentials), generate its webhook secret, test the connection, see its connection health and the technical error text, and switch a source off. Never registration, mapping, schedule or sync runs — those are the business\'s Integration permissions', displayOrder: 2 },
+
+  // Integration sources (EPMS / PMS / ERP / CRM). All three are the BUSINESS side and delegable; the connection is PLATFORM_INTEGRATION_MANAGE (above, on the platform operations screen).
+  { screenCode: 'INTEGRATION_SOURCES', name: 'View Integrations', code: ACTION_CODES.INTEGRATION_SOURCE_VIEW, description: 'See the registered integrations, their supported entities, mapping and schedule, the sync history and the per-record results (never their credentials or technical connection errors)', displayOrder: 1 },
+  { screenCode: 'INTEGRATION_SOURCES', name: 'Manage Integrations', code: ACTION_CODES.INTEGRATION_SOURCE_MANAGE, description: 'Register integrations and manage how they are used: name, type, supported entities, field mapping, ownership rules, direction and schedule; enable / disable and delete. Never the connection (base URL, credentials, webhook secret) — that is a platform permission', displayOrder: 2 },
+  { screenCode: 'INTEGRATION_SOURCES', name: 'Run Integration Syncs', code: ACTION_CODES.INTEGRATION_SOURCE_SYNC, description: 'Sync now / full / incremental / selected entities, retry failed records and resolve a field-ownership conflict — a sync writes real master data', displayOrder: 3 },
+  // Meter Reading Sources (Integration Management). The business side is delegable; the connection and its tests are platform permissions (modules/iam/administration-permissions.ts).
+  { screenCode: 'READING_SOURCES', name: 'View Meter Reading Sources', code: ACTION_CODES.READING_SOURCE_VIEW, description: 'See the registered meter reading sources, their health, runs, batches and expected deliveries (never their credentials)', displayOrder: 1 },
+  { screenCode: 'READING_SOURCES', name: 'Manage Meter Reading Sources', code: ACTION_CODES.READING_SOURCE_MANAGE, description: 'Register meter reading sources and manage their business settings: type, name, mapping, schedule, expected deliveries, retention, meter identifiers; enable / disable / pause / resume and delete. Never the connection (address, credentials, network allow-list) — that is Manage Source Connections', displayOrder: 2 },
+  { screenCode: 'READING_SOURCES', name: 'Test Meter Reading Sources', code: ACTION_CODES.READING_SOURCE_TEST, description: 'Test a source connection and preview a mapping — reads only, nothing is ingested', displayOrder: 3 },
+  { screenCode: 'READING_SOURCES', name: 'Run Meter Reading Sources', code: ACTION_CODES.READING_SOURCE_TRIGGER, description: 'Run a source now, pause and resume it — a run writes real readings', displayOrder: 4 },
+  { screenCode: 'READING_SOURCES', name: 'View Raw Reading Payloads', code: ACTION_CODES.READING_SOURCE_RAW_VIEW, description: 'Download the raw bytes a source delivered (customer and meter data)', displayOrder: 5 },
+  { screenCode: 'EMAIL_TEMPLATES', name: 'View E-mail Templates', code: ACTION_CODES.EMAIL_TEMPLATE_VIEW, description: 'See the business e-mail templates (customer, billing, workflow and operations mail), their versions and a preview', displayOrder: 1 },
+  { screenCode: 'EMAIL_TEMPLATES', name: 'Manage E-mail Templates', code: ACTION_CODES.EMAIL_TEMPLATE_MANAGE, description: 'Create, edit, switch on / off, reset and restore the business e-mail templates, and send yourself a test. Required placeholders of a mandatory event are protected', displayOrder: 2 },
+  { screenCode: 'EMAIL_TEMPLATES', name: 'View E-mail Events', code: ACTION_CODES.EMAIL_EVENT_VIEW, description: 'See the business e-mail events (when each is sent, what it supplies, which template it uses, last day\'s sent / failed counts)', displayOrder: 3 },
+  { screenCode: 'EMAIL_TEMPLATES', name: 'Assign E-mail Event Templates', code: ACTION_CODES.EMAIL_EVENT_ASSIGN, description: 'Choose the template a business e-mail event sends and switch an optional event on or off', displayOrder: 4 },
+  { screenCode: 'EMAIL_TEMPLATES', name: 'Manage Platform E-mail', code: ACTION_CODES.EMAIL_PLATFORM_MANAGE, description: 'Platform permission: the system, authentication, account and security e-mail templates and events, the e-mail branding and the global delivery defaults. Held by the platform administrator only', displayOrder: 5 },
+  { screenCode: 'READING_SOURCES', name: 'Manage Source Connections', code: ACTION_CODES.READING_SOURCE_CONNECTION_MANAGE, description: 'Set or change a source\'s connection: server address / URL, credentials, certificates, network allow-list and webhook secret. Platform permission — held by the platform administrator only', displayOrder: 8 },
+  { screenCode: 'READING_SOURCES', name: 'Import External Meter Master Data', code: ACTION_CODES.READING_SOURCE_METER_IMPORT, description: 'Import a provider\'s meter master file or records and let the engine map the provider\'s meter identifiers to CCB meters on verified evidence (never installs or moves a meter)', displayOrder: 6 },
+  { screenCode: 'READING_SOURCES', name: 'Resolve Meter Mapping Exceptions', code: ACTION_CODES.READING_SOURCE_METER_RESOLVE, description: 'Decide by hand, with a reason, a provider meter the engine could not map; re-run matching', displayOrder: 7 },
 
   {
     screenCode: 'ATTRIBUTES',
@@ -1104,157 +1186,9 @@ export const ACTIONS: SeedAction[] = [
   },
   {
     screenCode: 'COMMUNITY',
-    name: 'Edit Community',
-    code: ACTION_CODES.EDIT_COMMUNITY,
-    description: 'Access the edit-community form',
-  },
-  {
-    screenCode: 'COMMUNITY',
-    name: 'Delete Community',
-    code: ACTION_CODES.DELETE_COMMUNITY,
-    description: 'Delete a community',
-  },
-  {
-    screenCode: 'COMMUNITY',
-    name: 'Change Community Status',
-    code: ACTION_CODES.COMMUNITY_STATUS,
-    description: 'Activate or deactivate a community',
-  },
-  {
-    screenCode: 'COMMUNITY',
     name: 'Bulk Import Communities',
     code: ACTION_CODES.IMPORT_COMMUNITY,
     description: 'Bulk-create communities from an uploaded Excel file',
-  },
-
-  {
-    screenCode: 'DEVELOPMENT',
-    name: 'View Development',
-    code: ACTION_CODES.VIEW_DEVELOPMENT,
-    description: 'View development list and detail pages',
-  },
-  {
-    screenCode: 'DEVELOPMENT',
-    name: 'Create Development',
-    code: ACTION_CODES.CREATE_DEVELOPMENT,
-    description: 'Access the create-development form',
-  },
-  {
-    screenCode: 'DEVELOPMENT',
-    name: 'Edit Development',
-    code: ACTION_CODES.EDIT_DEVELOPMENT,
-    description: 'Access the edit-development form',
-  },
-  {
-    screenCode: 'DEVELOPMENT',
-    name: 'Delete Development',
-    code: ACTION_CODES.DELETE_DEVELOPMENT,
-    description: 'Delete a development',
-  },
-  {
-    screenCode: 'DEVELOPMENT',
-    name: 'Change Development Status',
-    code: ACTION_CODES.DEVELOPMENT_STATUS,
-    description: 'Activate or deactivate a development',
-  },
-  {
-    screenCode: 'DEVELOPMENT',
-    name: 'Bulk Import Developments',
-    code: ACTION_CODES.IMPORT_DEVELOPMENT,
-    description: 'Bulk-create developments from an uploaded Excel file',
-  },
-
-  {
-    screenCode: 'PHASE',
-    name: 'View Phase',
-    code: ACTION_CODES.VIEW_PHASE,
-    description: 'View phase list and detail pages',
-  },
-  {
-    screenCode: 'PHASE',
-    name: 'Create Phase',
-    code: ACTION_CODES.CREATE_PHASE,
-    description: 'Access the create-phase form',
-  },
-  {
-    screenCode: 'PHASE',
-    name: 'Edit Phase',
-    code: ACTION_CODES.EDIT_PHASE,
-    description: 'Access the edit-phase form',
-  },
-  {
-    screenCode: 'PHASE',
-    name: 'Delete Phase',
-    code: ACTION_CODES.DELETE_PHASE,
-    description: 'Delete a phase',
-  },
-  {
-    screenCode: 'PHASE',
-    name: 'Change Phase Status',
-    code: ACTION_CODES.PHASE_STATUS,
-    description: 'Activate or deactivate a phase',
-  },
-  {
-    screenCode: 'PHASE',
-    name: 'Bulk Import Phases',
-    code: ACTION_CODES.IMPORT_PHASE,
-    description: 'Bulk-create phases from an uploaded Excel file',
-  },
-
-  {
-    screenCode: 'PROVIDER',
-    name: 'View Provider',
-    code: ACTION_CODES.VIEW_PROVIDER,
-    description: 'View the CSP/BSP provider master list and detail pages',
-  },
-  {
-    screenCode: 'PROVIDER',
-    name: 'Create Provider',
-    code: ACTION_CODES.CREATE_PROVIDER,
-    description: 'Access the create-provider form',
-  },
-  {
-    screenCode: 'PROVIDER',
-    name: 'Edit Provider',
-    code: ACTION_CODES.EDIT_PROVIDER,
-    description: 'Access the edit-provider form',
-  },
-  {
-    screenCode: 'PROVIDER',
-    name: 'Delete Provider',
-    code: ACTION_CODES.DELETE_PROVIDER,
-    description: 'Delete a provider',
-  },
-  {
-    screenCode: 'PROVIDER',
-    name: 'Change Provider Status',
-    code: ACTION_CODES.PROVIDER_STATUS,
-    description: 'Activate or deactivate a provider',
-  },
-  {
-    screenCode: 'PROVIDER',
-    name: 'Manage CSP Assignment Policy',
-    code: ACTION_CODES.MANAGE_CSP_ASSIGNMENT_POLICY,
-    description: 'Change the SINGLE/MULTIPLE CSP assignment policy at runtime',
-  },
-
-  {
-    screenCode: 'PROVIDER_ASSIGNMENT',
-    name: 'View Provider Assignment',
-    code: ACTION_CODES.VIEW_PROVIDER_ASSIGNMENT,
-    description: 'View CSP/BSP assignments for communities and properties',
-  },
-  {
-    screenCode: 'PROVIDER_ASSIGNMENT',
-    name: 'Create Provider Assignment',
-    code: ACTION_CODES.CREATE_PROVIDER_ASSIGNMENT,
-    description: 'Assign a CSP or BSP to a community or property',
-  },
-  {
-    screenCode: 'PROVIDER_ASSIGNMENT',
-    name: 'Edit Provider Assignment',
-    code: ACTION_CODES.EDIT_PROVIDER_ASSIGNMENT,
-    description: 'Update or close a provider assignment',
   },
 
   {
@@ -1268,24 +1202,6 @@ export const ACTIONS: SeedAction[] = [
     name: 'Create Property',
     code: ACTION_CODES.CREATE_PROPERTY,
     description: 'Access the create-property form',
-  },
-  {
-    screenCode: 'PROPERTY',
-    name: 'Edit Property',
-    code: ACTION_CODES.EDIT_PROPERTY,
-    description: 'Access the edit-property form',
-  },
-  {
-    screenCode: 'PROPERTY',
-    name: 'Delete Property',
-    code: ACTION_CODES.DELETE_PROPERTY,
-    description: 'Delete a property',
-  },
-  {
-    screenCode: 'PROPERTY',
-    name: 'Change Property Status',
-    code: ACTION_CODES.PROPERTY_STATUS,
-    description: 'Activate or deactivate a property',
   },
   {
     screenCode: 'PROPERTY',
@@ -1305,24 +1221,6 @@ export const ACTIONS: SeedAction[] = [
     name: 'Create Unit',
     code: ACTION_CODES.CREATE_UNIT,
     description: 'Access the create-unit form',
-  },
-  {
-    screenCode: 'UNIT',
-    name: 'Edit Unit',
-    code: ACTION_CODES.EDIT_UNIT,
-    description: 'Access the edit-unit form',
-  },
-  {
-    screenCode: 'UNIT',
-    name: 'Delete Unit',
-    code: ACTION_CODES.DELETE_UNIT,
-    description: 'Delete a unit',
-  },
-  {
-    screenCode: 'UNIT',
-    name: 'Change Unit Occupancy',
-    code: ACTION_CODES.UNIT_OCCUPANCY,
-    description: 'Change a unit\'s occupancy status',
   },
   {
     screenCode: 'UNIT',
@@ -1556,6 +1454,17 @@ export const ACTIONS: SeedAction[] = [
     displayOrder: 4,
   },
 
+  // Deliberately its own code, not METER_MAPPING / METER_INVENTORY_EDIT: the figure it fills in (the final reading of a replaced meter, the opening reading of its
+  // successor) is what a replaced unit is BILLED by, so being allowed to map or edit a meter must never be enough to supply it. Only SUPER_ADMIN holds it until a
+  // policy grants it. It only FILLS A BLANK — it can never overwrite a reading that was recorded — and every use is audited with its reason.
+  {
+    screenCode: 'METER_INVENTORY',
+    name: 'Record Missing Assignment Reading',
+    code: ACTION_CODES.METER_ASSIGNMENT_RECORD_READING,
+    description: 'Record the final reading of a meter that came off a unit, or the opening reading of a meter that took a unit over, when it was not recorded at the time — a reason is required, an existing reading is never overwritten, and every use is audited',
+    displayOrder: 5,
+  },
+
   {
     screenCode: 'IMPORT_CENTER',
     name: 'View Import Center',
@@ -1566,7 +1475,7 @@ export const ACTIONS: SeedAction[] = [
 
   {
     screenCode: 'SFTP_MONITOR',
-    name: 'View SFTP File Monitor',
+    name: 'View Meter Reading Operations',
     code: ACTION_CODES.SFTP_MONITOR_VIEW,
     description: 'View SFTP ingestion status, estate summary, file lists, and download/parse/validate SFTP files — read-only; does not permit triggering real ingestion (see SFTP_MONITOR_TRIGGER)',
     displayOrder: 1,

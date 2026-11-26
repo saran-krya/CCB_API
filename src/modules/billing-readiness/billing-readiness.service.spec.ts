@@ -10,6 +10,8 @@ import { BillRun } from '../bill-run/entities/bill-run.entity';
 import { BillingCycleService } from '../billing-cycle/billing-cycle.service';
 import { TariffService } from '../tariff/tariff.service';
 import { CustomerService } from '../customer/customer.service';
+import { MeterChangeReadinessService } from './meter-change-readiness.service';
+import { OpeningReadingService } from './opening-reading.service';
 
 // Isolated unit tests for evaluateHistoricalCycle — every dependency mocked, no real database
 // connection. Grand Tower A's real shape (24 units, SMT-AZG-003 the only unit with a reading) is
@@ -130,6 +132,9 @@ describe('BillingReadinessService.evaluateHistoricalCycle', () => {
         { provide: BillingCycleService, useValue: billingCycleService },
         { provide: TariffService, useValue: tariffService },
         { provide: CustomerService, useValue: customerService },
+        // these tests are about units with ONE meter: no unit is affected by the meter-change rules (the dedicated spec covers the rest)
+        { provide: MeterChangeReadinessService, useValue: { evaluate: jest.fn().mockResolvedValue(new Map()) } },
+        { provide: OpeningReadingService, useValue: { resolveForUnits: jest.fn().mockResolvedValue(new Map()) } },
       ],
     }).compile();
 
@@ -362,6 +367,9 @@ describe('BillingReadinessService.checkRecoveredReadingEligibility', () => {
         { provide: BillingCycleService, useValue: billingCycleService },
         { provide: TariffService, useValue: tariffService },
         { provide: CustomerService, useValue: customerService },
+        // these tests are about units with ONE meter: no unit is affected by the meter-change rules (the dedicated spec covers the rest)
+        { provide: MeterChangeReadinessService, useValue: { evaluate: jest.fn().mockResolvedValue(new Map()) } },
+        { provide: OpeningReadingService, useValue: { resolveForUnits: jest.fn().mockResolvedValue(new Map()) } },
       ],
     }).compile();
 

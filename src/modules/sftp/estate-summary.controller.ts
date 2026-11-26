@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { BadRequestException, Controller, Get, NotFoundException, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/decorators/permission.decorator';
@@ -29,6 +30,7 @@ function assertValidDate(label: string, value: string | undefined): string {
 
 @ApiBearerAuth()
 @ApiTags('SFTP Estate Summary')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'sftp', version: '1' })
 export class EstateSummaryController {
   constructor(private readonly estateSummary: EstateSummaryService) {}

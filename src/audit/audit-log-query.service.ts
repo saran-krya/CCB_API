@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, SelectQueryBuilder } from 'typeorm';
 import { ERROR_MESSAGES } from '../common/constants/error-messages.constants';
 import { SORT_ORDER } from '../common/constants/sort.constants';
 import { applyMultiWordSearch, normalizeSearchTerm } from '../common/utils/search-text.util';
+import { RbacScopeService } from '../modules/iam/rbac-scope.service';
 import { User } from '../modules/user/entities/user.entity';
 import { humanizeAuditToken, parseAuditValue } from './audit-log.util';
 import { AuditLogExportRow } from './dto/audit-log-response.dto';
@@ -16,6 +17,7 @@ import {
 } from './dto/audit-log-response.dto';
 import { AuditLogQueryDto, AuditLogSortColumn } from './dto/audit-log-query.dto';
 import { AuditLog } from './entities/audit-log.entity';
+import { AuditScope, auditScopeCondition } from './audit-scope';
 
 /** How long the module/action filter options are reused: they only change when a new kind of event is first written. */
 export const AUDIT_FILTER_OPTIONS_TTL_MS = 60_000;
@@ -36,6 +38,12 @@ const SORT_EXPRESSIONS: Record<AuditLogSortColumn, string> = {
   moduleName: 'audit.moduleName',
   action: 'audit.action',
 };
+
+/** The columns the module/action filter dropdowns list the distinct values of. */
+const DISTINCT_OPTION_COLUMNS = {
+  moduleName: { select: 'DISTINCT audit.moduleName', order: 'audit.moduleName' },
+  action: { select: 'DISTINCT audit.action', order: 'audit.action' },
+} as const;
 
 const SEARCH_COLUMNS = ['audit.action', 'audit.moduleName', 'actor.firstName', 'actor.lastName', 'actor.email'] as const;
 
@@ -76,24 +84,43 @@ function parseDay(value: string): Date | null {
 }
 
 /**
- * Read side of the audit trail (`audit_logs`, written by AuditService.record from every module). A SUPER_ADMIN-only view: one
- * query joins the acting user, every filter is a bound parameter, results are paginated and newest-first by default. It only
+ * Read side of the audit trail (`audit_logs`, written by AuditService.record from every module). Every read is limited to ONE of the two trails —
+ * the PLATFORM's (SUPER_ADMIN) or the BUSINESS's (Business Activity Audit) — by an `AuditScope` the caller must name (audit-scope.ts): the scope
+ * is part of the base query, so a filter, a search, a detail lookup, a filter dropdown or an export can never reach a row of the other trail.
+ * One query joins the acting user, every filter is a bound parameter, results are paginated and newest-first by default. It only
  * ever reads — nothing here can change or delete an audit row.
  */
 @Injectable()
 export class AuditLogQueryService {
-  private filterOptionsCache: { at: number; value: AuditLogListResponse['meta'] } | null = null;
+  /** The module / action dropdown options, one entry per trail (each trail lists only the modules and events of its own rows). */
+  private filterOptionsCache: Partial<Record<AuditScope, { at: number; value: AuditLogListResponse['meta'] }>> = {};
+
+  /** Whether the scope registry table exists (docs/PLATFORM_RBAC.md): only then does "a platform role / policy" in the trail split include the ones recorded there. Refreshed before every read. */
+  private registry = false;
 
   constructor(
     @InjectRepository(AuditLog)
     private readonly logs: Repository<AuditLog>,
+    // The RBAC scope registry (global module). Optional so a unit test can build the service without it — absent, only SUPER_ADMIN and its system policy count as platform, as before the scopes.
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) {}
 
-  async list(query: AuditLogQueryDto): Promise<AuditLogListResponse> {
+  /** Learns whether the registry table exists (cached inside RbacScopeService). A failure keeps the last answer: the trail must stay readable. */
+  private async syncRegistry(): Promise<void> {
+    if (!this.rbacScope) return;
+    try {
+      this.registry = (await this.rbacScope.platform()).installed;
+    } catch {
+      /* keep the previous answer */
+    }
+  }
+
+  async list(query: AuditLogQueryDto, scope: AuditScope): Promise<AuditLogListResponse> {
+    await this.syncRegistry();
     const page = query.page;
     const limit = query.limit;
 
-    const filtered = this.applyFilters(this.baseQuery(), query);
+    const filtered = this.applyFilters(this.baseQuery(scope), query);
 
     const sortExpression = SORT_EXPRESSIONS[query.sortBy ?? 'createdAt'];
     const direction = query.sortOrder === SORT_ORDER.ASC ? SORT_ORDER.ASC : SORT_ORDER.DESC;
@@ -107,7 +134,7 @@ export class AuditLogQueryService {
         .offset((page - 1) * limit)
         .limit(limit)
         .getRawMany<RawAuditRow>(),
-      this.filterOptions(),
+      this.filterOptions(scope),
     ]);
 
     return {
@@ -117,10 +144,11 @@ export class AuditLogQueryService {
     };
   }
 
-  /** The newest entries, for a recent-activity widget. */
-  async recent(limit: number): Promise<AuditLogListItem[]> {
+  /** The newest entries of the trail `scope`, for a recent-activity widget. */
+  async recent(limit: number, scope: AuditScope): Promise<AuditLogListItem[]> {
+    await this.syncRegistry();
     const capped = Math.min(Math.max(Math.trunc(limit), 1), MAX_RECENT_AUDIT_ENTRIES);
-    const rows = await this.withListColumns(this.baseQuery())
+    const rows = await this.withListColumns(this.baseQuery(scope))
       .orderBy('audit.createdAt', SORT_ORDER.DESC)
       .addOrderBy('audit.id', SORT_ORDER.DESC)
       .limit(capped)
@@ -133,8 +161,9 @@ export class AuditLogQueryService {
    * duplicated), same default newest-first sort, but no pagination: up to `MAX_AUDIT_EXPORT_ROWS` rows in one go,
    * each carrying `ipAddress`/`userAgent` (never part of the ordinary list/detail views — see AuditLogExportRow).
    */
-  async exportRows(query: AuditLogQueryDto): Promise<AuditLogExportResult> {
-    const filtered = this.applyFilters(this.baseQuery(), query);
+  async exportRows(query: AuditLogQueryDto, scope: AuditScope): Promise<AuditLogExportResult> {
+    await this.syncRegistry();
+    const filtered = this.applyFilters(this.baseQuery(scope), query);
     const sortExpression = SORT_EXPRESSIONS[query.sortBy ?? 'createdAt'];
     const direction = query.sortOrder === SORT_ORDER.ASC ? SORT_ORDER.ASC : SORT_ORDER.DESC;
 
@@ -156,20 +185,24 @@ export class AuditLogQueryService {
     };
   }
 
-  async findOne(id: number): Promise<AuditLogDetail> {
-    const row = await this.withListColumns(this.baseQuery())
+  /** One entry of the trail `scope` — an entry that exists but belongs to the other trail is a 404, exactly like one that does not exist. */
+  async findOne(id: number, scope: AuditScope): Promise<AuditLogDetail> {
+    await this.syncRegistry();
+    const row = await this.withListColumns(this.baseQuery(scope))
       .addSelect('audit.oldValue', 'oldValue')
       .addSelect('audit.newValue', 'newValue')
-      .where('audit.id = :id', { id })
+      .andWhere('audit.id = :id', { id })
       .getRawOne<RawAuditRow>();
     if (!row) throw new NotFoundException(ERROR_MESSAGES.AUDIT_LOG_NOT_FOUND);
 
     return { ...this.toListItem(row), oldValue: parseAuditValue(row.oldValue), newValue: parseAuditValue(row.newValue) };
   }
 
-  /** An audit row joined to its acting user. `withDeleted` so the name of a since-deleted account still shows. */
-  private baseQuery(): SelectQueryBuilder<AuditLog> {
-    return this.logs.createQueryBuilder('audit').withDeleted().leftJoin(User, 'actor', 'actor.id = audit.performedBy');
+  /** An audit row joined to its acting user, limited to the trail `scope` (the scope is the query's first WHERE — every later condition is an AND on top of it).
+   *  `withDeleted` so the name of a since-deleted account still shows. */
+  private baseQuery(scope: AuditScope): SelectQueryBuilder<AuditLog> {
+    const condition = auditScopeCondition(scope, this.registry);
+    return this.logs.createQueryBuilder('audit').withDeleted().leftJoin(User, 'actor', 'actor.id = audit.performedBy').where(condition.sql, condition.params);
   }
 
   private withListColumns(qb: SelectQueryBuilder<AuditLog>): SelectQueryBuilder<AuditLog> {
@@ -236,23 +269,28 @@ export class AuditLogQueryService {
     return { id: Number(row.performedBy), name: fullName || row.actorEmail || null, email: row.actorEmail ?? null };
   }
 
-  /** Every module name and action that exists in the trail, for the filter dropdowns (cached briefly). */
-  private async filterOptions(): Promise<AuditLogListResponse['meta']> {
-    if (this.filterOptionsCache && Date.now() - this.filterOptionsCache.at < AUDIT_FILTER_OPTIONS_TTL_MS) {
-      return this.filterOptionsCache.value;
+  /** Every module name and action that exists in the trail `scope`, for the filter dropdowns (cached briefly, per trail): the options of one trail never name a module
+   *  or an event that only the other trail has. */
+  private async filterOptions(scope: AuditScope): Promise<AuditLogListResponse['meta']> {
+    const cached = this.filterOptionsCache[scope];
+    if (cached && Date.now() - cached.at < AUDIT_FILTER_OPTIONS_TTL_MS) {
+      return cached.value;
     }
+    const condition = auditScopeCondition(scope, this.registry);
+    // The two columns come from a fixed table, never assembled into SQL.
     const distinct = (column: 'moduleName' | 'action') =>
       this.logs
         .createQueryBuilder('audit')
-        .select(`DISTINCT audit.${column}`, 'value')
-        .orderBy(`audit.${column}`, SORT_ORDER.ASC)
+        .select(DISTINCT_OPTION_COLUMNS[column].select, 'value')
+        .where(condition.sql, condition.params)
+        .orderBy(DISTINCT_OPTION_COLUMNS[column].order, SORT_ORDER.ASC)
         .getRawMany<{ value: string }>();
     const [modules, actions] = await Promise.all([distinct('moduleName'), distinct('action')]);
     const toOptions = (rows: { value: string }[]): AuditLogFilterOption[] =>
       rows.filter((row) => row.value).map((row) => ({ value: row.value, label: humanizeAuditToken(row.value) }));
 
     const value = { modules: toOptions(modules), actions: toOptions(actions) };
-    this.filterOptionsCache = { at: Date.now(), value };
+    this.filterOptionsCache[scope] = { at: Date.now(), value };
     return value;
   }
 }

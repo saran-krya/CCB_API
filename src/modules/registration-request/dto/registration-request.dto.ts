@@ -16,6 +16,8 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import {
   RegistrationAccountType,
   RegistrationChannel,
@@ -205,7 +207,15 @@ export class CreateRegistrationRequestDraftDto {
 
 export class UpdateRegistrationRequestDraftDto extends PartialType(CreateRegistrationRequestDraftDto) {}
 
+/** The fields the Registration Requests list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. */
+export const REGISTRATION_REQUEST_SORT_COLUMNS = aliasColumns('r', ['businessCode', 'submittedDate', 'channel', 'accountType', 'residentType', 'status', 'createdAt']);
+/** What the Registration Requests `search` looks in — every word must match one of these (so "John Kumar" finds a first name John and a last name Kumar). */
+export const REGISTRATION_REQUEST_SEARCH_COLUMNS = ['r.businessCode', 'cd.firstName', 'cd.lastName', 'cd.contactPersonName', 'cd.email'] as const;
+
 export class RegistrationRequestQueryDto extends BasePaginationDto {
+  @SortableBy(REGISTRATION_REQUEST_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional({
     enum: RegistrationRequestStatus,
     description:

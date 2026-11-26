@@ -4,16 +4,19 @@ import { RolesGuard } from './roles.guard';
 import { Roles } from '../decorators/roles.decorator';
 
 // Isolated tests for RolesGuard's multi-role, live-claim behavior. The decision uses the principal's
-// LIVE role names (principal.roleNames, re-read from user_roles by JwtStrategy on every request): the
-// SUPER_ADMIN bypass applies if ANY live role is SUPER_ADMIN — including as a SECONDARY role — and
-// otherwise ANY live role must be one the route lists. The singular roleName (a token-era claim) must
-// never decide. Reads real @Roles metadata off a probe controller through the real Reflector.
+// LIVE role names (principal.roleNames, re-read from user_roles by JwtStrategy on every request): ANY live
+// role must be one the route lists — SUPER_ADMIN included. There is NO blanket bypass: SUPER_ADMIN is the platform
+// administrator and passes the routes that NAME it, nothing else (it has no access to business routes, by role or by permission).
+// The singular roleName (a token-era claim) must never decide. Reads real @Roles metadata off a probe controller through the real Reflector.
 class ProbeController {
   @Roles('FINANCE', 'OPERATIONS')
   financeOrOperations() {}
 
   @Roles('SUPER_ADMIN')
   rootOnly() {}
+
+  @Roles('BUSINESS_ADMIN')
+  businessAdminOnly() {}
 
   open() {}
 }
@@ -63,21 +66,30 @@ describe('RolesGuard — live multi-role authorization', () => {
     });
   });
 
-  describe('SUPER_ADMIN bypass', () => {
-    it('SUPER_ADMIN as the only role bypasses every @Roles route', () => {
-      expect(guard.canActivate(contextFor('financeOrOperations', staff(['SUPER_ADMIN'])))).toBe(true);
+  describe('SUPER_ADMIN has NO blanket bypass', () => {
+    it('SUPER_ADMIN passes the routes that name it — and is refused every route that does not (no business route is open to it)', () => {
       expect(guard.canActivate(contextFor('rootOnly', staff(['SUPER_ADMIN'])))).toBe(true);
+      expect(guard.canActivate(contextFor('financeOrOperations', staff(['SUPER_ADMIN'])))).toBe(false);
+      expect(guard.canActivate(contextFor('businessAdminOnly', staff(['SUPER_ADMIN'])))).toBe(false);
     });
 
-    it('SUPER_ADMIN held as a SECONDARY role still bypasses, including on a route listing none of the user\'s other roles', () => {
+    it('SUPER_ADMIN held as a SECONDARY role is the same: it opens the routes naming it, and no route listing only the user\'s other roles is opened by it', () => {
       const user = staff(['CUSTOMER_SUPPORT', 'SUPER_ADMIN']);
 
-      expect(guard.canActivate(contextFor('financeOrOperations', user))).toBe(true);
       expect(guard.canActivate(contextFor('rootOnly', user))).toBe(true);
+      expect(guard.canActivate(contextFor('financeOrOperations', user))).toBe(false);
+      // ...while the user's other roles still count for the routes that list them
+      expect(guard.canActivate(contextFor('financeOrOperations', staff(['SUPER_ADMIN', 'FINANCE'])))).toBe(true);
     });
 
-    it('without SUPER_ADMIN among the live roles there is no bypass', () => {
+    it('without SUPER_ADMIN among the live roles the platform routes are closed', () => {
       expect(guard.canActivate(contextFor('rootOnly', staff(['FINANCE', 'OPERATIONS'])))).toBe(false);
+    });
+
+    it('the BUSINESS_ADMIN is no bypass either: it passes the routes that name it, and the platform routes stay closed to it', () => {
+      expect(guard.canActivate(contextFor('businessAdminOnly', staff(['BUSINESS_ADMIN'])))).toBe(true);
+      expect(guard.canActivate(contextFor('rootOnly', staff(['BUSINESS_ADMIN'])))).toBe(false);
+      expect(guard.canActivate(contextFor('financeOrOperations', staff(['BUSINESS_ADMIN'])))).toBe(false);
     });
 
     it('a delegated administrator is no bypass: a role merely CALLED "ADMIN" passes only the routes that list it', () => {
@@ -132,7 +144,8 @@ describe('RolesGuard — live multi-role authorization', () => {
       const withoutLiveSet = (roleName: string) => ({ sub: 1, email: 'staff@ccb.local', roleId: 1, roleName, type: 'staff' });
 
       expect(guard.canActivate(contextFor('financeOrOperations', withoutLiveSet('OPERATIONS')))).toBe(true);
-      expect(guard.canActivate(contextFor('financeOrOperations', withoutLiveSet('SUPER_ADMIN')))).toBe(true);
+      expect(guard.canActivate(contextFor('financeOrOperations', withoutLiveSet('SUPER_ADMIN')))).toBe(false); // no bypass: SUPER_ADMIN names only its own routes
+      expect(guard.canActivate(contextFor('rootOnly', withoutLiveSet('SUPER_ADMIN')))).toBe(true);
       expect(guard.canActivate(contextFor('financeOrOperations', withoutLiveSet('BILLING')))).toBe(false);
     });
   });

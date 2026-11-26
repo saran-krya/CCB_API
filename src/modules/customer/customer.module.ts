@@ -1,5 +1,6 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { EmailTemplateModule } from '../email-template/email-template.module';
 import { UnitModule } from '../unit/unit.module';
 import { RegistrationRequestModule } from '../registration-request/registration-request.module';
 import { CustomerActivationToken } from './entities/customer-activation-token.entity';
@@ -18,6 +19,8 @@ import { CustomerService } from './customer.service';
 @Module({
   imports: [
     TypeOrmModule.forFeature([Customer, Company, CustomerActivationToken]),
+    // EmailDispatchService: the customer activation links are e-mail events (no cycle: EmailTemplateModule imports none of the customer modules).
+    EmailTemplateModule,
     forwardRef(() => UnitModule),
     forwardRef(() => RegistrationRequestModule),
   ],

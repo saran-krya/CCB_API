@@ -30,6 +30,8 @@ import { TaskRunKind, TaskRunStatus } from './task-run.enums';
 // to every task run it caused (a request-triggered email send, most commonly), same reasoning as AuditLog's
 // own IDX_audit_logs_request_id.
 @Index('IDX_task_run_logs_request_id', ['requestId'])
+// The Event Assignments screen counts the e-mails of one event in the last 24 hours (event_code + a time window).
+@Index('IDX_task_run_logs_event_code_started_at', ['eventCode', 'startedAt'])
 export class TaskRunLog extends BaseEntity {
   @Column({ type: 'enum', enum: TaskRunKind })
   kind!: TaskRunKind;
@@ -76,4 +78,18 @@ export class TaskRunLog extends BaseEntity {
    *  which never runs inside a request. 36 chars: exactly `crypto.randomUUID()`'s length. */
   @Column({ name: 'request_id', type: 'varchar', length: 36, nullable: true })
   requestId?: string | null;
+
+  /** EMAIL rows sent for a catalogued event: the event's code (e.g. `STAFF_INVITED`), so the screen can count sends per event. `null` for scheduled
+   *  jobs and for mail that is not an event (the SMTP test, the template editor's test). Added by migration 1799100000000. */
+  @Column({ name: 'event_code', type: 'varchar', length: 80, nullable: true })
+  eventCode?: string | null;
+
+  /** EMAIL rows: the key of the template the message was rendered from — the assigned one or the fallback that was really used. */
+  @Column({ name: 'template_key', type: 'varchar', length: 60, nullable: true })
+  templateKey?: string | null;
+
+  /** EMAIL rows: how the attempt ended — `sent`, `failed` or `skipped` (switched off on purpose; the reason is in `resultSummary`). `null` before the
+   *  column existed and for scheduled jobs. */
+  @Column({ name: 'outcome', type: 'varchar', length: 20, nullable: true })
+  outcome?: string | null;
 }

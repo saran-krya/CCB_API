@@ -112,6 +112,51 @@ function isPrivateOrReservedIp(ip: string): boolean {
   return true; // not a parseable IP -> refuse rather than guess
 }
 
+/** `public`: any caller may reach it. `private`: loopback / RFC 1918 / unique-local / carrier-grade NAT — reachable ONLY through an exact allowlist entry approved for
+ *  the one source that uses it. `never`: link-local (incl. the cloud metadata address), multicast, reserved, unspecified, unparseable — no allowlist can open these. */
+export type AddressClass = 'public' | 'private' | 'never';
+
+function classifyIpv4(ip: string): AddressClass {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return 'never';
+  const [a, b] = parts;
+  if (a === 169 && b === 254) return 'never';
+  if (a === 0 || a >= 224) return 'never';
+  if (a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return 'private';
+  return 'public';
+}
+
+export function classifyAddress(ip: string): AddressClass {
+  const version = isIP(ip);
+  if (version === 4) return classifyIpv4(ip);
+  if (version === 6) {
+    const n = ip.toLowerCase();
+    if (n === '::1') return 'private';
+    if (n === '::' || n.startsWith('ff') || n.startsWith('fe8') || n.startsWith('fe9') || n.startsWith('fea') || n.startsWith('feb')) return 'never';
+    if (n.startsWith('fc') || n.startsWith('fd')) return 'private';
+    const dotted = n.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (dotted) return classifyIpv4(dotted[1]);
+    const hex = n.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hex) return classifyIpv4(ipv4MappedHexToDotted(hex[1], hex[2]));
+    return isPrivateOrReservedIpv6(ip) ? 'never' : 'public';
+  }
+  return 'never';
+}
+
+/** One private host a super administrator approved for a source — an EXACT host name or IP (never a pattern), optionally one port. */
+export interface HostAllowlistEntry {
+  host: string;
+  port?: number;
+}
+
+const stripBrackets = (host: string): string => (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host);
+
+function allowlisted(host: string, port: number, allowlist: ReadonlyArray<HostAllowlistEntry> | undefined): boolean {
+  if (!allowlist || allowlist.length === 0) return false;
+  const wanted = stripBrackets(host).toLowerCase();
+  return allowlist.some((entry) => stripBrackets(entry.host.trim()).toLowerCase() === wanted && (entry.port === undefined || entry.port === port));
+}
+
 /** A validated target: the parsed URL (hostname intact, for Host/SNI) plus the ONE specific IP address that
  *  was actually checked and must be connected to — never re-resolved. */
 export interface SafeTarget {
@@ -123,7 +168,7 @@ export interface SafeTarget {
  *  validated URL AND the specific address that was validated on success, or throws a safe, user-facing
  *  message on refusal. Exported so every outbound caller (the "Test connection" button above, and Phase 2's
  *  `GenericRestAdapter`) shares exactly one SSRF guard — never two copies that could quietly drift apart. */
-export async function resolveSafeTarget(rawUrl: string): Promise<SafeTarget> {
+export async function resolveSafeTarget(rawUrl: string, options: { allowlist?: ReadonlyArray<HostAllowlistEntry> } = {}): Promise<SafeTarget> {
   let url: URL;
   try {
     url = new URL(rawUrl);
@@ -135,7 +180,9 @@ export async function resolveSafeTarget(rawUrl: string): Promise<SafeTarget> {
   }
 
   const hostname = url.hostname;
-  if (hostname === 'localhost') throw new Error('This address is not reachable from here.');
+  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+  const approved = allowlisted(hostname, port, options.allowlist);
+  if (hostname === 'localhost' && !approved) throw new Error('This address is not reachable from here.');
   // url.hostname brackets an IPv6 literal ("[::1]") -- net.isIP does not recognize the bracketed form (it
   // returns 0 for it), so without stripping brackets first, EVERY IPv6-literal URL would silently fall into
   // the dns.lookup() branch below instead of being checked directly as the literal address it already is.
@@ -147,7 +194,13 @@ export async function resolveSafeTarget(rawUrl: string): Promise<SafeTarget> {
   } catch {
     throw new Error('This address could not be resolved.');
   }
-  if (!addresses || addresses.length === 0 || addresses.some((a) => isPrivateOrReservedIp(a.address))) {
+  // Without an allowlist entry for exactly this host (and port) nothing but a public address passes — exactly as before. With one, a private address
+  // passes too, but a link-local / multicast / reserved / unparseable one never does, entry or not.
+  const blocked = (address: string): boolean => {
+    if (!approved) return isPrivateOrReservedIp(address);
+    return classifyAddress(address) === 'never';
+  };
+  if (!addresses || addresses.length === 0 || addresses.some((a) => blocked(a.address))) {
     throw new Error('This address is not reachable from here.');
   }
   // Every returned address already passed the check above; pin to the first one. There is no second,
@@ -244,6 +297,80 @@ function sendPinnedRequest(target: SafeTarget, headers: Record<string, string>, 
 export async function safeFetch(rawUrl: string, options: { headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<SafeResponse> {
   const target = await resolveSafeTarget(rawUrl);
   return sendPinnedRequest(target, options.headers ?? {}, options.timeoutMs ?? REQUEST_TIMEOUT_MS);
+}
+
+/** What `safeFetchBytes` resolves with: the status, the response headers and the WHOLE body as bytes (what a raw-payload store keeps). */
+export interface SafeBytesResponse {
+  ok: boolean;
+  status: number;
+  headers: Record<string, string>;
+  body: Buffer;
+}
+
+function sendPinnedBytes(target: SafeTarget, options: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: Buffer; timeoutMs: number; maxBytes: number }): Promise<SafeBytesResponse> {
+  return new Promise((resolve, reject) => {
+    const isHttps = target.url.protocol === 'https:';
+    const port = target.url.port ? Number(target.url.port) : isHttps ? 443 : 80;
+    const requestFn = isHttps ? httpsRequest : httpRequest;
+    const headers: Record<string, string> = { ...options.headers, Host: target.url.host };
+    if (options.body) headers['Content-Length'] = String(options.body.length);
+    const req = requestFn(
+      {
+        host: target.validatedIp,
+        port,
+        path: `${target.url.pathname}${target.url.search}`,
+        method: options.method,
+        headers,
+        timeout: options.timeoutMs,
+        ...(isHttps ? { servername: target.url.hostname } : {}),
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let truncated = false;
+        res.on('data', (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > options.maxBytes) {
+            truncated = true;
+            res.destroy();
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          if (truncated) {
+            reject(new Error('The response was too large.'));
+            return;
+          }
+          const status = res.statusCode ?? 0;
+          const responseHeaders: Record<string, string> = {};
+          for (const [key, value] of Object.entries(res.headers)) if (value !== undefined) responseHeaders[key.toLowerCase()] = Array.isArray(value) ? value.join(', ') : String(value);
+          resolve({ ok: status >= 200 && status < 300, status, headers: responseHeaders, body: Buffer.concat(chunks) });
+        });
+        res.on('error', reject);
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', (error) => reject(error.message === 'timeout' ? Object.assign(new Error('timeout'), { name: 'AbortError' }) : error));
+    if (options.body) req.write(options.body);
+    req.end();
+  });
+}
+
+/** SSRF-guarded fetch that returns the response BYTES (a reading source's raw payload). Same guard as `safeFetch` — pinned to the validated IP, no redirects — with
+ *  an optional per-source allowlist for private hosts, a configurable size cap and timeout. Throws on refusal, timeout or network error. */
+export async function safeFetchBytes(
+  rawUrl: string,
+  options: { method?: 'GET' | 'POST'; headers?: Record<string, string>; body?: Buffer; timeoutMs?: number; maxBytes?: number; allowlist?: ReadonlyArray<HostAllowlistEntry> } = {},
+): Promise<SafeBytesResponse> {
+  const target = await resolveSafeTarget(rawUrl, { allowlist: options.allowlist });
+  return sendPinnedBytes(target, {
+    method: options.method ?? 'GET',
+    headers: options.headers ?? {},
+    body: options.body,
+    timeoutMs: options.timeoutMs ?? 15_000,
+    maxBytes: options.maxBytes ?? 50 * 1024 * 1024,
+  });
 }
 
 export async function testHttpConnection(input: TestConnectionInput): Promise<TestConnectionOutcome> {

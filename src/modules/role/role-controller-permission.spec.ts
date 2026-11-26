@@ -11,9 +11,12 @@ import { rolePermissionsMock } from '../../../test/helpers/role-permissions.mock
 // Role routes are authorized by PERMISSION only. The controller used to ALSO carry a class-level role-NAME gate —
 // a gate on a name that no role was actually called, so the routes were reachable by SUPER_ADMIN alone whatever
 // VIEW_ROLE/CREATE_ROLE/EDIT_ROLE/DELETE_ROLE were granted, and the authority of a role hung on a string that
-// could be created or renamed. The name gate is gone; what protects the one predefined role now lives in
-// RoleService (the reserved SUPER_ADMIN name, SUPER_ADMIN-only edits). The role names used
-// as fixtures below are arbitrary: every role other than SUPER_ADMIN is created dynamically and no name is special.
+// could be created or renamed. The name gate is gone; what protects the predefined roles now lives in
+// RoleService (the reserved SUPER_ADMIN / BUSINESS_ADMIN names, the platform scoping of a signed-in SUPER_ADMIN). The role names used
+// as fixtures below are arbitrary: every role other than the two predefined ones is created dynamically and no name is special. VIEW_ROLE /
+// CREATE_ROLE / EDIT_ROLE / DELETE_ROLE are COMMON permissions (administration-permissions.ts): ONE set of codes for the Roles of both administration areas — the BUSINESS_ADMIN and the SYSTEM_ADMIN hold them
+// through their system policies and hand them out, SUPER_ADMIN holds them through its fixed one — and there is NO platform twin (the former PLATFORM_ROLE_* codes are retired). The code says WHETHER the caller
+// may use the routes; RoleService then shows each administrator the roles of ITS OWN scope only (docs/PLATFORM_RBAC.md).
 // This suite pins the controller side: no name-based gate, an explicit @Permission on EVERY route, and
 // PermissionGuard genuinely enforcing the matching code.
 describe('RoleController authorization', () => {
@@ -67,25 +70,32 @@ describe('RoleController authorization', () => {
     ['findOneWithDetails', 'VIEW_ROLE'],
     ['update', 'EDIT_ROLE'],
     ['remove', 'DELETE_ROLE'],
-  ] as const)('%s carries exactly @Permission(%s)', (methodName, expectedCode) => {
+  ] as const)('%s carries exactly @Permission(%s) — one code for both administration areas, no platform twin', (methodName, expectedCode) => {
     expect(requiredCodesFor(methodName)).toEqual([expectedCode]);
   });
 
   it.each(['getRoleDropdown', 'getRolePicker', 'getRoleFilter', 'getFilterMetadata'] as const)(
-    '%s serves the role pickers: allowed by VIEW_ROLE or by the user-management permissions that need a role list',
+    '%s serves the role pickers: allowed by VIEW_ROLE or by the user-management permissions that need a role list (the business accounts\' or the platform administrators\')',
     (methodName) => {
-      expect(requiredCodesFor(methodName)).toEqual(['VIEW_ROLE', 'CREATE_USER', 'EDIT_USER']);
+      expect(requiredCodesFor(methodName)).toEqual(['VIEW_ROLE', 'CREATE_USER', 'EDIT_USER', 'PLATFORM_ADMIN_CREATE', 'PLATFORM_ADMIN_EDIT']);
     },
   );
+
+  it('no route of the controller names a retired PLATFORM_ROLE_* code', () => {
+    for (const name of Object.getOwnPropertyNames(RoleController.prototype).filter((n) => n !== 'constructor')) {
+      expect({ handler: name, retired: (requiredCodesFor(name as keyof RoleController) ?? []).filter((code) => /^PLATFORM_ROLE_/.test(code)) }).toEqual({ handler: name, retired: [] });
+    }
+  });
 
   it.each([
     ['create', 'CREATE_ROLE'],
     ['findAll', 'VIEW_ROLE'],
     ['update', 'EDIT_ROLE'],
     ['remove', 'DELETE_ROLE'],
-  ] as const)('a role holding %s is allowed through PermissionGuard for %s', async (methodName, code) => {
+  ] as const)('a role holding %s is allowed through PermissionGuard for %s — a Business role and a System role alike; RoleService then keeps each to the roles of its own scope', async (methodName, code) => {
     rolesHaveAction.mockImplementation((_roleIds: number[], c: string) => Promise.resolve(c === code));
     expect(await guard.canActivate(mockContext(methodName))).toBe(true);
+    expect(await guard.canActivate(mockContext(methodName, 21, 'Platform Configuration Admin'))).toBe(true);
   });
 
   it.each(['create', 'findAll', 'update', 'remove'] as const)(
@@ -107,12 +117,26 @@ describe('RoleController authorization', () => {
     },
   );
 
-  it('SUPER_ADMIN real grant combination (holds all four codes via its system policy) passes every guarded route', async () => {
+  it('the BUSINESS_ADMIN real grant combination (holds all four codes via its system policy) passes every guarded route', async () => {
     const heldCodes = new Set(['VIEW_ROLE', 'CREATE_ROLE', 'EDIT_ROLE', 'DELETE_ROLE']);
     rolesHaveAction.mockImplementation((_roleIds: number[], c: string) => Promise.resolve(heldCodes.has(c)));
 
     for (const methodName of ['create', 'findAll', 'findOne', 'findOneWithDetails', 'update', 'remove'] as const) {
-      expect(await guard.canActivate(mockContext(methodName))).toBe(true);
+      expect(await guard.canActivate(mockContext(methodName, 12, 'BUSINESS_ADMIN'))).toBe(true);
+    }
+  });
+
+  it('the retired PLATFORM_ROLE_* codes admit NOTHING any more — a stale grant left in the database cannot be a back door to a role route', async () => {
+    rolesHaveAction.mockImplementation((_roleIds: number[], c: string) => Promise.resolve(['PLATFORM_ROLE_VIEW', 'PLATFORM_ROLE_CREATE', 'PLATFORM_ROLE_EDIT', 'PLATFORM_ROLE_DELETE'].includes(c)));
+    for (const methodName of ['create', 'findAll', 'findOne', 'findOneWithDetails', 'update', 'remove', 'getRoleDropdown', 'getRolePicker', 'getRoleFilter', 'getFilterMetadata'] as const) {
+      expect(await guard.canActivate(mockContext(methodName, 1, 'SUPER_ADMIN'))).toBe(false);
+    }
+  });
+
+  it('a role that holds none of the role permissions — a Platform Auditor, say — is refused every route: the guard checks what the grant lists', async () => {
+    rolesHaveAction.mockResolvedValue(false);
+    for (const methodName of ['create', 'findAll', 'findOne', 'findOneWithDetails', 'update', 'remove'] as const) {
+      expect(await guard.canActivate(mockContext(methodName, 2, 'Platform Auditor'))).toBe(false);
     }
   });
 

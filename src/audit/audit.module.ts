@@ -4,6 +4,7 @@ import { User } from '../modules/user/entities/user.entity';
 import { AccessDeniedAuditService } from '../common/security/access-denied-audit';
 import { RequestContextService } from '../common/context/request-context';
 import { AuditLogController } from './audit-log.controller';
+import { BusinessAuditLogController } from './business-audit-log.controller';
 import { AuditLogQueryService } from './audit-log-query.service';
 import { AuditService } from './audit.service';
 import { SecurityEventService } from './security-event.service';
@@ -16,7 +17,7 @@ import { AuditLog } from './entities/audit-log.entity';
 @Global()
 @Module({
   imports: [TypeOrmModule.forFeature([AuditLog, User])],
-  controllers: [AuditLogController],
+  controllers: [AuditLogController, BusinessAuditLogController],
   providers: [AuditService, AuditLogQueryService, SecurityEventService, AccessDeniedAuditService, RequestContextService],
   exports: [AuditService, AuditLogQueryService, SecurityEventService, AccessDeniedAuditService, RequestContextService],
 })

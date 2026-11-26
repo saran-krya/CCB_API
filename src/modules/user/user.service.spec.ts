@@ -17,7 +17,7 @@ import { UserInlinePolicy } from '../iam/entities/user-inline-policy.entity';
 import { RefreshToken } from '../../auth/entities/refresh-token.entity';
 import { AuditService } from '../../audit/audit.service';
 import { ROLES } from '../../common/constants/global';
-import { Actor, SUPER_ADMIN_ASSIGN_MESSAGE, SUPER_ADMIN_MODIFY_MESSAGE, SYSTEM_ACTOR, initialSuperAdminProtectedMessage } from '../../common/security/actor';
+import { Actor, SUPER_ADMIN_ASSIGN_MESSAGE, SUPER_ADMIN_FIXED_MESSAGE, SUPER_ADMIN_MODIFY_MESSAGE, SYSTEM_ACTOR, initialSuperAdminProtectedMessage } from '../../common/security/actor';
 
 // Isolated tests for UserService — every dependency mocked or replaced by an in-memory stand-in, no real
 // database connection. Follows the same mocking conventions as iam.service.spec.ts (plain jest.fn() mocks
@@ -44,9 +44,10 @@ const ROLE_TABLE = [SUPER_ADMIN_ROLE, ADMIN_ROLE, OPERATIONS_ROLE, FINANCE_ROLE]
 // Who is acting. The rules are decided from the actor's CURRENT role names (what JwtStrategy re-reads on
 // every request) — `superAdmin(id)` may do everything; `staff(id)` has EDIT_USER / CREATE_USER / DELETE_USER
 // style authority only, which must never be enough to touch the accounts that sit above it.
-const superAdmin = (id: number): Actor => ({ kind: 'user', id, roleNames: [ROLES.SUPER_ADMIN] });
+const superAdmin = (id: number, scope: 'SYSTEM' | 'BUSINESS' = 'SYSTEM'): Actor => ({ kind: 'user', id, roleNames: [ROLES.SUPER_ADMIN], scope }); // the active context: System by default (the owner's accounts are System accounts); pass 'BUSINESS' for a business account
 const staff = (id: number): Actor => ({ kind: 'user', id, roleNames: ['USER_MANAGER'] });
-const ROOT = superAdmin(99);
+const ROOT = superAdmin(99, 'BUSINESS'); // working in Business Administration: most of these tests hand out business roles to business accounts
+const ROOT_SYSTEM = superAdmin(99); // working in System Administration: the owner's own (System) accounts
 const STAFF = staff(50);
 
 // Builds the raw User row findOne's own `this.users.findOne` would return (no `role`/`roles` attached
@@ -169,8 +170,14 @@ describe('UserService — protections enforced end to end (real UserRoleService 
       createQueryBuilder: () => lockQuery(),
     };
     const txRoles = {
-      findOne: async ({ where }: { where: { id?: number; roleName?: string } }) =>
-        ROLE_TABLE.find((r) => (where.id !== undefined ? r.id === where.id : r.roleName === where.roleName)) ?? null,
+      // A by-name lookup of a protected role passes `exactRoleName(name)` (administrator-roles.ts), a Raw FindOperator whose bound parameter carries the name — the BINARY comparison itself is the
+      // database's, so this fake compares the carried name exactly. A plain string is still understood. (Without this, "who holds SUPER_ADMIN" resolves to nobody and every last-administrator
+      // check passes.)
+      findOne: async ({ where }: { where: { id?: number; roleName?: unknown } }) => {
+        const wantedName =
+          typeof where.roleName === 'string' ? where.roleName : (where.roleName as { objectLiteralParameters?: { exactRoleName?: string } } | undefined)?.objectLiteralParameters?.exactRoleName;
+        return ROLE_TABLE.find((r) => (where.id !== undefined ? r.id === where.id : r.roleName === wantedName)) ?? null;
+      },
       find: async ({ where }: { where: { id: { value: number[] } } }) => ROLE_TABLE.filter((r) => where.id.value.includes(r.id)),
     };
     const txUsers = {
@@ -294,6 +301,118 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     service = moduleRef.get(UserService);
   });
 
+  // PATCH /users/:id with `roleIds` — the COMPLETE set the user should hold. The difference is applied through the same writes as addRoles / removeRole, in the transaction of the profile save.
+  describe('update — with roleIds', () => {
+    const actions = () => auditService.record.mock.calls.map(([entry]) => entry.action);
+
+    it('adds the newly selected roles, keeps the unchanged ones untouched, saves the profile in the SAME transaction and returns the roles the user now holds', async () => {
+      const result = await service.update(8, { firstName: 'Renamed', roleIds: [OPERATIONS_ROLE.id, FINANCE_ROLE.id, ADMIN_ROLE.id] } as any, ROOT);
+
+      expect(transactions).toBe(1);
+      expect(rolesOf(8)).toEqual([OPERATIONS_ROLE.id, FINANCE_ROLE.id, ADMIN_ROLE.id]);
+      expect(inserted).toEqual([FINANCE_ROLE.id, ADMIN_ROLE.id]); // OPERATIONS was held: not re-inserted
+      expect(deleted).toEqual([]);
+      expect(savedUsers).toEqual([expect.objectContaining({ firstName: 'Renamed' })]);
+      expect(result.roles).toEqual([
+        { id: OPERATIONS_ROLE.id, roleName: OPERATIONS_ROLE.roleName },
+        { id: FINANCE_ROLE.id, roleName: FINANCE_ROLE.roleName },
+        { id: ADMIN_ROLE.id, roleName: ADMIN_ROLE.roleName },
+      ]);
+    });
+
+    it('removes the deselected roles — one REVOKE_ROLE audit row each — and leaves the rest', async () => {
+      await service.update(7, { roleIds: [OPERATIONS_ROLE.id] } as any, ROOT);
+
+      expect(rolesOf(7)).toEqual([OPERATIONS_ROLE.id]);
+      expect(deleted).toEqual([FINANCE_ROLE.id]);
+      expect(actions()).toEqual(['REVOKE_ROLE', 'UPDATE']);
+    });
+
+    it('a swap adds the new role BEFORE removing the old one, so the user never has fewer roles than the final set', async () => {
+      const result = await service.update(8, { roleIds: [FINANCE_ROLE.id] } as any, ROOT);
+
+      expect(rolesOf(8)).toEqual([FINANCE_ROLE.id]);
+      expect(result.roles).toEqual([{ id: FINANCE_ROLE.id, roleName: FINANCE_ROLE.roleName }]);
+      expect(actions().filter((action) => action !== 'UPDATE')).toEqual(['ASSIGN_ROLE', 'REVOKE_ROLE']);
+    });
+
+    it('the same roles in another order change nothing — no role write, no role audit row', async () => {
+      await service.update(7, { firstName: 'Same', roleIds: [FINANCE_ROLE.id, OPERATIONS_ROLE.id] } as any, ROOT);
+
+      expect(rolesOf(7)).toEqual([OPERATIONS_ROLE.id, FINANCE_ROLE.id]);
+      expect(inserted).toEqual([]);
+      expect(deleted).toEqual([]);
+      expect(actions()).toEqual(['UPDATE']);
+    });
+
+    it('leaves the roles exactly as they are when `roleIds` is not in the request', async () => {
+      await service.update(7, { firstName: 'Only a name' } as any, ROOT);
+
+      expect(rolesOf(7)).toEqual([OPERATIONS_ROLE.id, FINANCE_ROLE.id]);
+      expect(inserted).toEqual([]);
+      expect(deleted).toEqual([]);
+    });
+
+    it('an unknown role id is a 404 before anything is written — no transaction, no profile save, roles unchanged', async () => {
+      await expect(service.update(8, { firstName: 'Nope', roleIds: [OPERATIONS_ROLE.id, 4040] } as any, ROOT)).rejects.toThrow(NotFoundException);
+
+      expect(transactions).toBe(0);
+      expect(savedUsers).toEqual([]);
+      expect(rolesOf(8)).toEqual([OPERATIONS_ROLE.id]);
+    });
+
+    it('an empty set is refused (a user keeps at least one role) and nothing changes', async () => {
+      await expect(service.update(8, { roleIds: [] } as any, ROOT)).rejects.toThrow('A user must hold at least one role.');
+
+      expect(rolesOf(8)).toEqual([OPERATIONS_ROLE.id]);
+    });
+
+    it('nobody changes their OWN roles through an edit either — refused, and the roles are as they were (a set equal to the current one is still allowed)', async () => {
+      await expect(service.update(7, { firstName: 'Mine', roleIds: [OPERATIONS_ROLE.id, FINANCE_ROLE.id, ADMIN_ROLE.id] } as any, staff(7))).rejects.toThrow(ForbiddenException);
+      expect(rolesOf(7)).toEqual([OPERATIONS_ROLE.id, FINANCE_ROLE.id]);
+
+      await expect(service.update(7, { firstName: 'Mine', roleIds: [OPERATIONS_ROLE.id, FINANCE_ROLE.id] } as any, staff(7))).resolves.toBeDefined();
+    });
+
+    it('a delegated administrator cannot hand out SUPER_ADMIN, nor change a SUPER_ADMIN account, by this route (403, nothing written)', async () => {
+      await expect(service.update(8, { roleIds: [OPERATIONS_ROLE.id, SUPER_ADMIN_ROLE.id] } as any, STAFF)).rejects.toThrow(SUPER_ADMIN_ASSIGN_MESSAGE);
+      expect(rolesOf(8)).toEqual([OPERATIONS_ROLE.id]);
+
+      await expect(service.update(5, { roleIds: [SUPER_ADMIN_ROLE.id] } as any, STAFF)).rejects.toThrow(SUPER_ADMIN_MODIFY_MESSAGE);
+      expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
+      expect(inserted).toEqual([]);
+      expect(deleted).toEqual([]);
+    });
+
+    it('the INITIAL SUPER_ADMIN cannot be demoted through an edit — refused, and the roles it holds are as they were', async () => {
+      await expect(service.update(5, { roleIds: [ADMIN_ROLE.id] } as any, ROOT_SYSTEM)).rejects.toThrow(initialSuperAdminProtectedMessage('demote'));
+
+      expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
+      expect(deleted).toEqual([]);
+    });
+
+    it('rolls the role ADD back when the REMOVE of the same edit is refused — the edit is one unit of work', async () => {
+      // User 5 is the INITIAL super administrator: adding FINANCE succeeds, then removing SUPER_ADMIN is refused, and FINANCE must not stay.
+      await expect(service.update(5, { roleIds: [ADMIN_ROLE.id, FINANCE_ROLE.id] } as any, ROOT)).rejects.toThrow(ForbiddenException);
+
+      expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
+    });
+  });
+
+  describe('create — the response names the roles assigned', () => {
+    it('returns the roles the new user was given, in grant order', async () => {
+      const created = await service.create(
+        { roleIds: [OPERATIONS_ROLE.id, FINANCE_ROLE.id], firstName: 'New', lastName: 'Hire', email: 'new.hire@example.com' } as any,
+        ROOT,
+      );
+
+      expect(created.roles).toEqual([
+        { id: OPERATIONS_ROLE.id, roleName: OPERATIONS_ROLE.roleName },
+        { id: FINANCE_ROLE.id, roleName: FINANCE_ROLE.roleName },
+      ]);
+    });
+  });
+
   describe('addRoles', () => {
     it("adds the roles the user is missing and returns the user's full roles array AFTER the change, in assignment order", async () => {
       const result = await service.addRoles(8, [FINANCE_ROLE.id, ADMIN_ROLE.id], ROOT);
@@ -352,8 +471,8 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     });
 
     it('blocks the actor from adding a role to their OWN user — self-escalation needs a second party (403, nothing written)', async () => {
-      await expect(service.addRoles(5, [OPERATIONS_ROLE.id], superAdmin(5))).rejects.toThrow(ForbiddenException);
-      await expect(service.addRoles(5, [OPERATIONS_ROLE.id], superAdmin(5))).rejects.toThrow('You cannot change your own roles.');
+      await expect(service.addRoles(5, [OPERATIONS_ROLE.id], superAdmin(5, 'BUSINESS'))).rejects.toThrow(ForbiddenException);
+      await expect(service.addRoles(5, [OPERATIONS_ROLE.id], superAdmin(5, 'BUSINESS'))).rejects.toThrow('You cannot change your own roles.');
 
       expect(inserted).toEqual([]);
       expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
@@ -367,8 +486,9 @@ describe('UserService — protections enforced end to end (real UserRoleService 
       expect(inserted).toEqual([]);
     });
 
-    it("allows a SUPER_ADMIN to add roles to a DIFFERENT user's account, whatever role is added — SUPER_ADMIN included", async () => {
-      await expect(service.addRoles(8, [SUPER_ADMIN_ROLE.id], superAdmin(5))).resolves.toEqual([OPERATIONS_ROLE, SUPER_ADMIN_ROLE]);
+    it("allows a SUPER_ADMIN to add ordinary roles to a DIFFERENT user's account — but not SUPER_ADMIN itself: it is the installation's single, fixed administrator, never assigned through role management", async () => {
+      await expect(service.addRoles(8, [ADMIN_ROLE.id], superAdmin(5, 'BUSINESS'))).resolves.toEqual([OPERATIONS_ROLE, ADMIN_ROLE]);
+      await expect(service.addRoles(8, [SUPER_ADMIN_ROLE.id], superAdmin(5, 'BUSINESS'))).rejects.toThrow(SUPER_ADMIN_FIXED_MESSAGE);
     });
 
     describe('SUPER_ADMIN assignment is reserved to a SUPER_ADMIN (EDIT_USER carries no such authority)', () => {
@@ -430,8 +550,8 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     });
 
     it("blocks removing a user's only remaining role — login rejects a role-less user, so it would be an instant lock-out (403, nothing deleted)", async () => {
-      await expect(service.removeRole(8, OPERATIONS_ROLE.id, superAdmin(5))).rejects.toThrow(ForbiddenException);
-      await expect(service.removeRole(8, OPERATIONS_ROLE.id, superAdmin(5))).rejects.toThrow('A user must hold at least one role.');
+      await expect(service.removeRole(8, OPERATIONS_ROLE.id, superAdmin(5, 'BUSINESS'))).rejects.toThrow(ForbiddenException);
+      await expect(service.removeRole(8, OPERATIONS_ROLE.id, superAdmin(5, 'BUSINESS'))).rejects.toThrow('A user must hold at least one role.');
 
       expect(deleted).toEqual([]);
       expect(rolesOf(8)).toEqual([OPERATIONS_ROLE.id]);
@@ -441,8 +561,8 @@ describe('UserService — protections enforced end to end (real UserRoleService 
       // User 6 loses their SUPER_ADMIN row first — user 5 becomes the sole holder.
       table = table.filter((r) => r.id !== 21);
 
-      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT)).rejects.toThrow(
+      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT_SYSTEM)).rejects.toThrow(
         'Cannot remove the last active SUPER_ADMIN — at least one active user must hold this role.',
       );
 
@@ -453,7 +573,7 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     it('a DEACTIVATED second holder does not count — the active one is still the last SUPER_ADMIN and cannot be demoted', async () => {
       userStates[6] = { active: false, deletedAt: null };
 
-      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT)).rejects.toThrow(
+      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT_SYSTEM)).rejects.toThrow(
         'Cannot remove the last active SUPER_ADMIN — at least one active user must hold this role.',
       );
 
@@ -461,8 +581,8 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     });
 
     it('refuses to demote the INITIAL SUPER_ADMIN (the oldest active holder, user 5) even while another active SUPER_ADMIN exists — the owner can never be removed by accident (403, nothing deleted)', async () => {
-      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT)).rejects.toThrow(initialSuperAdminProtectedMessage('demote'));
+      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.removeRole(5, SUPER_ADMIN_ROLE.id, ROOT_SYSTEM)).rejects.toThrow(initialSuperAdminProtectedMessage('demote'));
 
       expect(deleted).toEqual([]);
       expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
@@ -472,7 +592,7 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     it('allows removing SUPER_ADMIN from a holder who is NOT the initial one when at least one OTHER active user also holds it, and returns the roles after the change', async () => {
       table.push({ id: 22, userId: 6, roleId: FINANCE_ROLE.id }); // user 6 keeps a second role, so losing SUPER_ADMIN leaves them one
 
-      const result = await service.removeRole(6, SUPER_ADMIN_ROLE.id, ROOT);
+      const result = await service.removeRole(6, SUPER_ADMIN_ROLE.id, ROOT_SYSTEM);
 
       expect(deleted).toEqual([SUPER_ADMIN_ROLE.id]);
       expect(result).toEqual([FINANCE_ROLE]);
@@ -555,16 +675,22 @@ describe('UserService — protections enforced end to end (real UserRoleService 
       expect(savedUsers).toEqual([]);
     });
 
-    it('a SUPER_ADMIN actor can create a SUPER_ADMIN account — the user and its roles land in one transaction, audited as the actor', async () => {
-      const created = await service.create(dto([OPERATIONS_ROLE.id, SUPER_ADMIN_ROLE.id]), ROOT);
+    it('a SUPER_ADMIN actor creates an account with ordinary roles — the user and its roles land in one transaction, audited as the actor', async () => {
+      const created = await service.create(dto([OPERATIONS_ROLE.id, ADMIN_ROLE.id]), ROOT);
 
       expect(created.id).toBe(200);
       expect(transactions).toBe(1);
-      expect(rolesOf(200)).toEqual([OPERATIONS_ROLE.id, SUPER_ADMIN_ROLE.id]);
+      expect(rolesOf(200)).toEqual([OPERATIONS_ROLE.id, ADMIN_ROLE.id]);
       expect(auditService.record).toHaveBeenCalledWith(
         expect.objectContaining({ moduleName: 'users', entityId: 200, action: 'CREATE', performedBy: 99 }),
         expect.anything(),
       );
+    });
+
+    it('a SUPER_ADMIN actor can NOT create a further SUPER_ADMIN account: the role is the installation\'s single, fixed identity (the system creates it at first launch) — nothing is written', async () => {
+      await expect(service.create(dto([OPERATIONS_ROLE.id, SUPER_ADMIN_ROLE.id]), ROOT)).rejects.toThrow(SUPER_ADMIN_FIXED_MESSAGE);
+
+      expect(savedUsers).toEqual([]);
     });
 
     it('a non-SUPER_ADMIN actor can create an account with ordinary roles — ADMIN included', async () => {
@@ -598,7 +724,7 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     });
 
     it('a SUPER_ADMIN actor can edit a SUPER_ADMIN account', async () => {
-      await expect(service.update(5, { firstName: 'Renamed' } as any, ROOT)).resolves.toMatchObject({ firstName: 'Renamed' });
+      await expect(service.update(5, { firstName: 'Renamed' } as any, ROOT_SYSTEM)).resolves.toMatchObject({ firstName: 'Renamed' });
     });
 
     it('a non-SUPER_ADMIN actor can edit an ordinary account', async () => {
@@ -620,8 +746,8 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     it('the LAST active SUPER_ADMIN cannot be deactivated — 403 under the row lock, nothing saved', async () => {
       table = table.filter((r) => r.id !== 21); // user 5 is now the only SUPER_ADMIN
 
-      await expect(service.update(5, { active: false } as any, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.update(5, { active: false } as any, ROOT)).rejects.toThrow(LAST_ACTIVE('deactivate'));
+      await expect(service.update(5, { active: false } as any, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.update(5, { active: false } as any, ROOT_SYSTEM)).rejects.toThrow(LAST_ACTIVE('deactivate'));
 
       expect(savedUsers).toEqual([]);
       expect(userStates[5].active).toBe(true);
@@ -630,20 +756,20 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     it('a DEACTIVATED second SUPER_ADMIN does not count — the remaining active one is still the last and cannot be deactivated', async () => {
       userStates[6] = { active: false, deletedAt: null };
 
-      await expect(service.update(5, { active: false } as any, ROOT)).rejects.toThrow(LAST_ACTIVE('deactivate'));
+      await expect(service.update(5, { active: false } as any, ROOT_SYSTEM)).rejects.toThrow(LAST_ACTIVE('deactivate'));
     });
 
     it('the INITIAL SUPER_ADMIN (user 5) cannot be deactivated even while another ACTIVE SUPER_ADMIN exists — 403 under the row lock, nothing saved', async () => {
-      await expect(service.update(5, { active: false } as any, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.update(5, { active: false } as any, ROOT)).rejects.toThrow(initialSuperAdminProtectedMessage('deactivate'));
+      await expect(service.update(5, { active: false } as any, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.update(5, { active: false } as any, ROOT_SYSTEM)).rejects.toThrow(initialSuperAdminProtectedMessage('deactivate'));
 
       expect(savedUsers).toEqual([]);
       expect(userStates[5].active).toBe(true);
     });
 
     it('M10: the INITIAL SUPER_ADMIN (user 5) cannot have its e-mail changed either, even by another SUPER_ADMIN — nothing saved', async () => {
-      await expect(service.update(5, { email: 'attacker@example.com' } as any, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.update(5, { email: 'attacker@example.com' } as any, ROOT)).rejects.toThrow(
+      await expect(service.update(5, { email: 'attacker@example.com' } as any, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.update(5, { email: 'attacker@example.com' } as any, ROOT_SYSTEM)).rejects.toThrow(
         initialSuperAdminProtectedMessage('change the e-mail address of'),
       );
 
@@ -651,15 +777,15 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     });
 
     it('M10: a NON-initial SUPER_ADMIN (user 6) can still have its e-mail changed by another SUPER_ADMIN', async () => {
-      await expect(service.update(6, { email: 'new-address@example.com' } as any, ROOT)).resolves.toMatchObject({ email: 'new-address@example.com' });
+      await expect(service.update(6, { email: 'new-address@example.com' } as any, ROOT_SYSTEM)).resolves.toMatchObject({ email: 'new-address@example.com' });
     });
 
     it('M10: re-saving the initial administrator with its OWN unchanged e-mail is not a "change" — still allowed', async () => {
-      await expect(service.update(5, { email: 'user5@example.com', firstName: 'Renamed' } as any, ROOT)).resolves.toMatchObject({ firstName: 'Renamed' });
+      await expect(service.update(5, { email: 'user5@example.com', firstName: 'Renamed' } as any, ROOT_SYSTEM)).resolves.toMatchObject({ firstName: 'Renamed' });
     });
 
     it('a SUPER_ADMIN who is NOT the initial one can be deactivated while another ACTIVE SUPER_ADMIN exists', async () => {
-      await expect(service.update(6, { active: false } as any, ROOT)).resolves.toMatchObject({ active: false });
+      await expect(service.update(6, { active: false } as any, ROOT_SYSTEM)).resolves.toMatchObject({ active: false });
 
       expect(savedUsers).toHaveLength(1);
     });
@@ -668,7 +794,7 @@ describe('UserService — protections enforced end to end (real UserRoleService 
       userStates[5] = { active: false, deletedAt: null };
       table = table.filter((r) => r.id !== 21);
 
-      await expect(service.update(5, { active: false, firstName: 'Still gone' } as any, ROOT)).resolves.toBeDefined();
+      await expect(service.update(5, { active: false, firstName: 'Still gone' } as any, ROOT_SYSTEM)).resolves.toBeDefined();
     });
 
     it('the saved user and the audit row never carry the password hash', async () => {
@@ -700,8 +826,8 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     it('refuses to delete the LAST active SUPER_ADMIN even for a SUPER_ADMIN — 403 under the row lock, nothing removed', async () => {
       table = table.filter((r) => r.id !== 21); // user 5 is now the only SUPER_ADMIN
 
-      await expect(service.remove(5, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.remove(5, ROOT)).rejects.toThrow(LAST_ACTIVE('delete'));
+      await expect(service.remove(5, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.remove(5, ROOT_SYSTEM)).rejects.toThrow(LAST_ACTIVE('delete'));
 
       expect(softRemoved).toEqual([]);
       expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
@@ -710,12 +836,12 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     it('a DEACTIVATED second SUPER_ADMIN does not count — the active one cannot be deleted', async () => {
       userStates[6] = { active: false, deletedAt: null };
 
-      await expect(service.remove(5, ROOT)).rejects.toThrow(LAST_ACTIVE('delete'));
+      await expect(service.remove(5, ROOT_SYSTEM)).rejects.toThrow(LAST_ACTIVE('delete'));
     });
 
     it('the INITIAL SUPER_ADMIN (user 5) cannot be deleted even while another active SUPER_ADMIN exists — 403 under the row lock, nothing removed', async () => {
-      await expect(service.remove(5, ROOT)).rejects.toThrow(ForbiddenException);
-      await expect(service.remove(5, ROOT)).rejects.toThrow(initialSuperAdminProtectedMessage('delete'));
+      await expect(service.remove(5, ROOT_SYSTEM)).rejects.toThrow(ForbiddenException);
+      await expect(service.remove(5, ROOT_SYSTEM)).rejects.toThrow(initialSuperAdminProtectedMessage('delete'));
 
       expect(softRemoved).toEqual([]);
       expect(rolesOf(5)).toEqual([SUPER_ADMIN_ROLE.id, ADMIN_ROLE.id]);
@@ -723,7 +849,7 @@ describe('UserService — protections enforced end to end (real UserRoleService 
     });
 
     it('deletes a SUPER_ADMIN who is NOT the initial one while another active one exists — and cleans up EVERYTHING that pointed at the account, in the one transaction', async () => {
-      await service.remove(6, ROOT);
+      await service.remove(6, ROOT_SYSTEM);
 
       expect(transactions).toBe(1);
       expect(softRemoved).toEqual([6]);
@@ -793,6 +919,7 @@ describe('UserService', () => {
     getUsersByRoleCapability: jest.Mock;
     addRolesToUser: jest.Mock;
     removeRoleFromUser: jest.Mock;
+    setRolesForUser: jest.Mock;
     assertActorMayModifyUser: jest.Mock;
     assertNotLastActiveAdministrator: jest.Mock;
   };
@@ -840,6 +967,7 @@ describe('UserService', () => {
       getUsersByRoleCapability: jest.fn().mockResolvedValue([]),
       addRolesToUser: jest.fn().mockResolvedValue([]),
       removeRoleFromUser: jest.fn().mockResolvedValue(false),
+      setRolesForUser: jest.fn().mockResolvedValue({ added: [], removed: [] }),
       assertActorMayModifyUser: jest.fn().mockResolvedValue(undefined),
       assertNotLastActiveAdministrator: jest.fn().mockResolvedValue(undefined),
     };
@@ -923,8 +1051,11 @@ describe('UserService', () => {
       expect(userRoleService.addRolesToUser).not.toHaveBeenCalled();
     });
 
-    it('lets a SUPER_ADMIN actor and the system actor create a SUPER_ADMIN account', async () => {
-      await expect(service.create({ ...dto, roleIds: [SUPER_ADMIN_ROLE.id] }, superAdmin(1))).resolves.toBeDefined();
+    it('refuses a SUPER_ADMIN actor a further SUPER_ADMIN account (the role is the installation\'s single, fixed identity) before ANY write — only the system actor creates one', async () => {
+      await expect(service.create({ ...dto, roleIds: [SUPER_ADMIN_ROLE.id] }, superAdmin(1))).rejects.toThrow(SUPER_ADMIN_FIXED_MESSAGE);
+      expect(usersRepo.manager.transaction).not.toHaveBeenCalled();
+      expect(userRoleService.addRolesToUser).not.toHaveBeenCalled();
+
       await expect(service.create({ ...dto, roleIds: [SUPER_ADMIN_ROLE.id] }, SYSTEM_ACTOR)).resolves.toBeDefined();
     });
 
@@ -957,22 +1088,72 @@ describe('UserService', () => {
     });
   });
 
-  describe('update — never touches roles', () => {
-    it('saves the profile change and calls NO user-role write method, even when handed a stale role field', async () => {
+  describe('update — roles are touched only when the request names `roleIds`', () => {
+    it('saves the profile change and calls NO user-role write method when `roleIds` is left out, even when handed a stale single role field', async () => {
       usersRepo.findOne.mockResolvedValue(buildUserRow(5));
       userRoleService.getRolesForUser.mockResolvedValue([SUPER_ADMIN_ROLE]);
 
-      // The global ValidationPipe rejects these with a 400 before they get here; this proves nothing
-      // downstream would act on one anyway.
+      // The global ValidationPipe rejects the stale `roleId` with a 400 before it gets here; this proves nothing
+      // downstream would act on one anyway — and that an update which omits `roleIds` never reads as "no roles".
       await expect(
-        service.update(5, { firstName: 'Renamed', roleId: ADMIN_ROLE.id, roleIds: [ADMIN_ROLE.id] } as any, superAdmin(5)),
+        service.update(5, { firstName: 'Renamed', roleId: ADMIN_ROLE.id } as any, superAdmin(5)),
       ).resolves.toBeDefined();
 
       expect(txUsersRepo.save).toHaveBeenCalledWith(expect.objectContaining({ firstName: 'Renamed' }));
       expect(userRoleService.addRolesToUser).not.toHaveBeenCalled();
       expect(userRoleService.removeRoleFromUser).not.toHaveBeenCalled();
+      expect(userRoleService.setRolesForUser).not.toHaveBeenCalled();
       expect(roleService.findOne).not.toHaveBeenCalled();
       expect(roleService.findByName).not.toHaveBeenCalled();
+    });
+
+    it('hands the COMPLETE set to UserRoleService inside the same transaction as the profile save, with the actor — and returns the roles the user now holds', async () => {
+      usersRepo.findOne.mockResolvedValue(buildUserRow(8));
+      userRoleService.getRolesForUser.mockResolvedValue([OPERATIONS_ROLE, FINANCE_ROLE]);
+      const actor = staff(50);
+
+      const result = await service.update(8, { firstName: 'Renamed', roleIds: [OPERATIONS_ROLE.id, FINANCE_ROLE.id] } as any, actor);
+
+      expect(usersRepo.manager.transaction).toHaveBeenCalledTimes(1);
+      expect(txUsersRepo.save).toHaveBeenCalledWith(expect.objectContaining({ firstName: 'Renamed' }));
+      expect(userRoleService.setRolesForUser).toHaveBeenCalledWith(8, [OPERATIONS_ROLE.id, FINANCE_ROLE.id], txManager, actor);
+      expect(result.roles).toEqual([
+        { id: OPERATIONS_ROLE.id, roleName: OPERATIONS_ROLE.roleName },
+        { id: FINANCE_ROLE.id, roleName: FINANCE_ROLE.roleName },
+      ]);
+    });
+
+    it('an unknown role id is a 404 and nothing is written — no transaction, no save, no role write', async () => {
+      usersRepo.findOne.mockResolvedValue(buildUserRow(8));
+      userRoleService.getRolesForUser.mockResolvedValue([OPERATIONS_ROLE]);
+
+      await expect(service.update(8, { roleIds: [OPERATIONS_ROLE.id, 4040] } as any, staff(50))).rejects.toThrow(NotFoundException);
+
+      expect(usersRepo.manager.transaction).not.toHaveBeenCalled();
+      expect(txUsersRepo.save).not.toHaveBeenCalled();
+      expect(userRoleService.setRolesForUser).not.toHaveBeenCalled();
+    });
+
+    it('a role this actor may not hand out is refused before anything is written — SUPER_ADMIN by a delegated administrator', async () => {
+      usersRepo.findOne.mockResolvedValue(buildUserRow(8));
+      userRoleService.getRolesForUser.mockResolvedValue([OPERATIONS_ROLE]);
+
+      await expect(service.update(8, { roleIds: [OPERATIONS_ROLE.id, SUPER_ADMIN_ROLE.id] } as any, staff(50))).rejects.toThrow(SUPER_ADMIN_ASSIGN_MESSAGE);
+
+      expect(usersRepo.manager.transaction).not.toHaveBeenCalled();
+      expect(userRoleService.setRolesForUser).not.toHaveBeenCalled();
+    });
+
+    it('a role the user ALREADY holds is not a grant: the may-hand-out check covers only the roles being ADDED', async () => {
+      // SUPER_ADMIN is a role a delegated administrator can never hand out — yet it is merely RETAINED here, not granted, so this pre-check lets the set through.
+      // (Who may touch a SUPER_ADMIN's account at all is UserRoleService's rule — assertActorMayModifyUser, mocked in this setup — and the real one is proved in the
+      // end-to-end block above.)
+      usersRepo.findOne.mockResolvedValue(buildUserRow(8));
+      userRoleService.getRolesForUser.mockResolvedValue([SUPER_ADMIN_ROLE, OPERATIONS_ROLE]);
+
+      await expect(service.update(8, { roleIds: [SUPER_ADMIN_ROLE.id, OPERATIONS_ROLE.id] } as any, staff(50))).resolves.toBeDefined();
+
+      expect(userRoleService.setRolesForUser).toHaveBeenCalledWith(8, [SUPER_ADMIN_ROLE.id, OPERATIONS_ROLE.id], txManager, staff(50));
     });
 
     it('never changes a password: a password sent to update() is ignored, and nothing writes passwordHash', async () => {
@@ -1146,6 +1327,39 @@ describe('UserService', () => {
         await expect(service.findOne(5, superAdmin)).resolves.toMatchObject({ id: 5 });
         await expect(service.findOne(5, SYSTEM_ACTOR)).resolves.toMatchObject({ id: 5 });
         await expect(service.findOne(5)).resolves.toMatchObject({ id: 5 });
+      });
+    });
+
+    // The super administrator holds the permissions of both areas but works in ONE at a time: by id it reaches the accounts of its ACTIVE CONTEXT, and the other area's are not found.
+    describe('a SUPER_ADMIN reaches the accounts of its ACTIVE CONTEXT only (by id, like in a list)', () => {
+      const inSystem: Actor = { kind: 'user', id: 1, roleNames: [ROLES.SUPER_ADMIN], scope: 'SYSTEM' };
+      const inBusiness: Actor = { kind: 'user', id: 1, roleNames: [ROLES.SUPER_ADMIN], scope: 'BUSINESS' };
+
+      it('System Administration: a System account is found, a business account is a 404', async () => {
+        usersRepo.findOne.mockResolvedValue(buildUserRow(5));
+        userRoleService.getRolesForUser.mockResolvedValue([SUPER_ADMIN_ROLE]);
+        await expect(service.findOne(5, inSystem)).resolves.toMatchObject({ id: 5 });
+
+        userRoleService.getRolesForUser.mockResolvedValue([OPERATIONS_ROLE]);
+        await expect(service.findOne(5, inSystem)).rejects.toThrow(NotFoundException);
+      });
+
+      it('Business Administration: a business account is found, a System account is a 404', async () => {
+        usersRepo.findOne.mockResolvedValue(buildUserRow(5));
+        userRoleService.getRolesForUser.mockResolvedValue([OPERATIONS_ROLE]);
+        await expect(service.findOne(5, inBusiness)).resolves.toMatchObject({ id: 5 });
+
+        userRoleService.getRolesForUser.mockResolvedValue([SUPER_ADMIN_ROLE]);
+        await expect(service.findOne(5, inBusiness)).rejects.toThrow(NotFoundException);
+      });
+
+      it('the boot-time system and an internal caller with no viewer are not held to a context', async () => {
+        usersRepo.findOne.mockResolvedValue(buildUserRow(5));
+        for (const roles of [[SUPER_ADMIN_ROLE], [OPERATIONS_ROLE]]) {
+          userRoleService.getRolesForUser.mockResolvedValue(roles);
+          await expect(service.findOne(5, SYSTEM_ACTOR)).resolves.toMatchObject({ id: 5 });
+          await expect(service.findOne(5)).resolves.toMatchObject({ id: 5 });
+        }
       });
     });
   });

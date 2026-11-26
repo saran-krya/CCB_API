@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   BadRequestException,
   Body,
@@ -19,6 +20,7 @@ import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.inte
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
 import {
+  CorrectReadingDto,
   CreateMasterMeterDto,
   CreateSubMeterDto,
   DailyMeterReadingQueryDto,
@@ -32,8 +34,11 @@ import {
   MeterPropertiesOverviewQueryDto,
   MeterUnitsOverviewQueryDto,
   MeterQueryDto,
-  SetMeterStatusDto,
+  RejectReadingsDto,
+  SetMasterMeterStatusDto,
+  SetSubMeterStatusDto,
   SetReadingApprovalDto,
+  SubMeterQueryDto,
   UpdateMasterMeterDto,
   UpdateSubMeterDto,
 } from './dto/meter.dto';
@@ -46,6 +51,7 @@ import { XLSX_CONTENT_TYPE, MAX_IMPORT_FILE_SIZE_BYTES } from '../../common/cons
 
 @ApiBearerAuth()
 @ApiTags('Meters')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'meters', version: '1' })
 export class MeterController {
   constructor(private readonly meters: MeterService) {}
@@ -56,6 +62,14 @@ export class MeterController {
   @ApiOperation({ summary: 'Get meter dashboard stats' })
   getStats() {
     return this.meters.getStats();
+  }
+
+  // The Meter Inventory's summary cards. The same two codes as the inventory lists themselves, so anyone who can open the screen can see its totals.
+  @Get('inventory/summary')
+  @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_VIEW)
+  @ApiOperation({ summary: 'Meter Inventory totals: master and sub meters by status, sub meters by where they stand on their unit' })
+  getInventorySummary() {
+    return this.meters.getInventorySummary();
   }
 
   @Get('communities')
@@ -208,9 +222,13 @@ export class MeterController {
 
   @Patch('master-meters/:id/status')
   @Permission(ACTION_CODES.METER_INVENTORY_EDIT)
-  @ApiOperation({ summary: 'Activate or deactivate a master meter' })
+  @ApiOperation({
+    summary: 'Activate or deactivate a master meter',
+    description:
+      'Deactivating needs a reason and is refused (409) while a sub meter under the master meter is installed on a unit — take those meters off or replace them in Meter Operations first.',
+  })
   @ApiParam({ name: 'id', type: Number })
-  setMasterMeterStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: SetMeterStatusDto, @CurrentUser() user?: AuthenticatedUser) {
+  setMasterMeterStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: SetMasterMeterStatusDto, @CurrentUser() user?: AuthenticatedUser) {
     return this.meters.setMasterMeterStatus(id, dto, user?.sub);
   }
 
@@ -218,7 +236,7 @@ export class MeterController {
   @Get('sub-meters')
   @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_VIEW)
   @ApiOperation({ summary: 'List sub meters with pagination, search and filters' })
-  findSubMeters(@Query() query: MeterQueryDto) {
+  findSubMeters(@Query() query: SubMeterQueryDto) {
     return this.meters.findSubMeters(query);
   }
 
@@ -233,7 +251,7 @@ export class MeterController {
   // METER_EXPORT added — see master-meters/export's own comment above for why.
   @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_EXPORT, ACTION_CODES.METER_EXPORT)
   @ApiOperation({ summary: 'Export sub meters to Excel using the configured column list' })
-  async exportSubMeters(@Query() query: MeterQueryDto, @Res() res: Response) {
+  async exportSubMeters(@Query() query: SubMeterQueryDto, @Res() res: Response) {
     const buffer = await this.meters.exportMeters(MeterImportType.SUB, query);
     res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="sub-meters-export.xlsx"' });
     res.send(buffer);
@@ -281,7 +299,8 @@ export class MeterController {
   @ApiOperation({ summary: 'Get sub meter detail' })
   @ApiParam({ name: 'id', type: Number })
   findOneSubMeter(@Param('id', ParseIntPipe) id: number) {
-    return this.meters.findOneSubMeter(id);
+    // the read route alone carries the read-only external mapping (see MeterService.findOneSubMeterWithMapping)
+    return this.meters.findOneSubMeterWithMapping(id);
   }
 
   @Post('sub-meters')
@@ -305,9 +324,13 @@ export class MeterController {
 
   @Patch('sub-meters/:id/status')
   @Permission(ACTION_CODES.METER_INVENTORY_EDIT)
-  @ApiOperation({ summary: 'Activate or deactivate a sub meter' })
+  @ApiOperation({
+    summary: 'Activate or deactivate a sub meter',
+    description:
+      'Deactivating needs a reason and is refused (409) while the sub meter is on a unit (assigned or commissioned) — take it off the unit (Meter Unassignment) or replace it (Meter Replacement) in Meter Operations first. An in-stock meter can be deactivated; nothing is deleted.',
+  })
   @ApiParam({ name: 'id', type: Number })
-  setSubMeterStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: SetMeterStatusDto, @CurrentUser() user?: AuthenticatedUser) {
+  setSubMeterStatus(@Param('id', ParseIntPipe) id: number, @Body() dto: SetSubMeterStatusDto, @CurrentUser() user?: AuthenticatedUser) {
     return this.meters.setSubMeterStatus(id, dto, user?.sub);
   }
 
@@ -348,9 +371,25 @@ export class MeterController {
 
   @Patch('daily-readings/revoke')
   @Permission(ACTION_CODES.METER_READING_APPROVE)
-  @ApiOperation({ summary: 'Revoke approval of one or more meter readings — reverts to approval_status=pending' })
+  @ApiOperation({ summary: 'Revoke approval (or a rejection) of one or more meter readings — reverts to approval_status=pending' })
   revokeReadingApproval(@Body() dto: SetReadingApprovalDto, @CurrentUser() user?: AuthenticatedUser) {
     return this.meters.setReadingApproval(dto, false, user?.sub);
+  }
+
+  // Same review capability as approve / revoke (one code: a reviewer decides about readings). The reading stays on file; the reason is mandatory.
+  @Patch('daily-readings/reject')
+  @Permission(ACTION_CODES.METER_READING_APPROVE)
+  @ApiOperation({ summary: 'Reject one or more meter readings with a reason — approval_status=rejected; nothing is deleted' })
+  rejectReadings(@Body() dto: RejectReadingsDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.meters.rejectReadings(dto, user?.sub);
+  }
+
+  @Patch('daily-readings/:id/correct')
+  @Permission(ACTION_CODES.METER_READING_APPROVE)
+  @ApiOperation({ summary: 'Correct one reading\'s value with a reason — the value as received is kept and the reading returns to pending' })
+  @ApiParam({ name: 'id', type: Number })
+  correctReading(@Param('id', ParseIntPipe) id: number, @Body() dto: CorrectReadingDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.meters.correctReading(id, dto, user?.sub);
   }
 
   @Get('daily-readings/history/:meterId')

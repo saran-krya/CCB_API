@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { CustomerAccessible } from '../../common/decorators/customer-accessible.decorator';
@@ -6,7 +7,7 @@ import { AuthenticatedCustomer } from '../../auth/interfaces/authenticated-user.
 import { DailyMeterReadingQueryDto } from '../meter/dto/meter.dto';
 import { RecordDepositPaymentDto } from '../registration-request/dto/registration-request.dto';
 import { UpdateMyProfileDto } from '../customer/dto/update-my-profile.dto';
-import { BillQueryDto } from '../billing-management/dto/billing-management.dto';
+import { MyInvoicesQueryDto } from '../billing-management/dto/billing-management.dto';
 import { MyRegistrationConfigDto } from './dto/my-registration-config.dto';
 import { CustomerPortalService } from './customer-portal.service';
 
@@ -39,6 +40,7 @@ import { CustomerPortalService } from './customer-portal.service';
  */
 @ApiBearerAuth()
 @ApiTags('Customer Portal')
+@RouteScope(ROUTE_SCOPE.SELF)
 @Controller({ path: 'me', version: '1' })
 export class CustomerPortalController {
   constructor(private readonly portal: CustomerPortalService) {}
@@ -201,7 +203,7 @@ export class CustomerPortalController {
       'customerId always forced server-side to this session, never read from the query string',
   })
   getMyInvoices(
-    @Query() query: Omit<BillQueryDto, 'customerId'>,
+    @Query() query: MyInvoicesQueryDto,
     @CurrentCustomer() customer: AuthenticatedCustomer,
   ) {
     return this.portal.getMyInvoices(customer.sub, query);

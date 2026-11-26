@@ -17,7 +17,7 @@ import { ImportFailureReason } from '../../common/utils/bulk-import.util';
 describe('UnitService.importUnits', () => {
   let service: UnitService;
   let units: { findOne: jest.Mock };
-  let propertiesRepo: { findOne: jest.Mock };
+  let propertiesRepo: { find: jest.Mock };
   let propertyService: { findOneEntity: jest.Mock };
   let audit: { record: jest.Mock };
   let dataSource: { transaction: jest.Mock };
@@ -57,15 +57,14 @@ describe('UnitService.importUnits', () => {
         );
       }),
     };
+    // Fakes the `propertiesRepo.find({ where: { code } | { name }, take })` calls the shared parent resolver
+    // issues, against an in-memory list.
     propertiesRepo = {
-      findOne: jest.fn(async ({ where }: any) => {
-        const conditions: Array<{ name?: string; code?: string }> = Array.isArray(where) ? where : [where];
-        return (
-          propertyRows.find((p) =>
-            conditions.some((c) => (c.name !== undefined && c.name === p.name) || (c.code !== undefined && c.code === p.code)),
-          ) ?? null
-        );
-      }),
+      find: jest.fn(async ({ where, take }: any) =>
+        propertyRows
+          .filter((p) => (where.code !== undefined && p.code === where.code) || (where.name !== undefined && p.name === where.name))
+          .slice(0, take),
+      ),
     };
     propertyService = {
       findOneEntity: jest.fn(async (id: number) => {
@@ -263,5 +262,63 @@ describe('UnitService.importUnits', () => {
 
     expect(summary.successfulRows).toBe(1);
     expect(unitRows[0].amenities).toEqual(['gym', 'pool']);
+  });
+
+  it('refuses a Property NAME shared by several properties instead of attaching the unit to a guessed one', async () => {
+    // Property names repeat across Communities ("Tower A"); only the code is unique.
+    propertyRows.push({ id: 11, name: 'Azizi Riviera Tower A', code: 'ART-A2' });
+    const buffer = await buildWorkbookBuffer([
+      row({ Property: 'Azizi Riviera Tower A', 'Unit Number': '1204', 'Floor Number': '12', 'Unit Type': 'apartment' }),
+    ]);
+
+    const summary = await service.importUnits(buffer, 'units.xlsx', undefined);
+
+    expect(summary.successfulRows).toBe(0);
+    expect(summary.failedRows).toBe(1);
+    expect(summary.failedRecords[0].reason).toMatch(/matches more than one record — use its code/);
+    expect(unitRows).toHaveLength(0);
+    expect(propertyService.findOneEntity).not.toHaveBeenCalled();
+  });
+
+  it('lets the Property CODE pick one property out of several that share a name', async () => {
+    propertyRows.push({ id: 11, name: 'Azizi Riviera Tower A', code: 'ART-A2' });
+    const buffer = await buildWorkbookBuffer([
+      row({ Property: 'ART-A2', 'Unit Number': '1204', 'Floor Number': '12', 'Unit Type': 'apartment' }),
+    ]);
+
+    const summary = await service.importUnits(buffer, 'units.xlsx', undefined);
+
+    expect(summary.successfulRows).toBe(1);
+    expect(unitRows[0].property.id).toBe(11);
+  });
+
+  it('reports a blank Property cell as MISSING_REQUIRED', async () => {
+    const buffer = await buildWorkbookBuffer([
+      row({ Property: null, 'Unit Number': '1204', 'Floor Number': '12', 'Unit Type': 'apartment' }),
+    ]);
+
+    const summary = await service.importUnits(buffer, 'units.xlsx', undefined);
+
+    expect(summary.failedRecords[0]).toMatchObject({ reasonType: ImportFailureReason.MISSING_REQUIRED, reason: 'Property is required' });
+    expect(unitRows).toHaveLength(0);
+  });
+
+  it('accepts a real Excel DATE cell in Handover Date (not only a typed ISO string)', async () => {
+    // An uploader types a date into Excel; it is stored as a date-formatted cell, which exceljs reads back as
+    // a JS Date — String(Date) would have failed @IsDateString for every such row.
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Units');
+    sheet.addRow(HEADERS);
+    sheet.addRow(row({ Property: 'ART-A', 'Unit Number': '1204', 'Floor Number': '12', 'Unit Type': 'apartment' }));
+    const handover = sheet.getCell(2, HEADERS.indexOf('Handover Date') + 1);
+    handover.value = new Date(Date.UTC(2024, 0, 15));
+    handover.numFmt = 'yyyy-mm-dd';
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+    const summary = await service.importUnits(buffer, 'units.xlsx', undefined);
+
+    expect(summary.failedRecords).toEqual([]);
+    expect(summary.successfulRows).toBe(1);
+    expect(unitRows[0].handoverDate).toBe('2024-01-15');
   });
 });

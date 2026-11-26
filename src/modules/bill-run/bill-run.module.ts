@@ -8,6 +8,7 @@ import { Property } from '../property/entities/property.entity';
 import { MeterReading } from '../sftp/entities/meter-reading.entity';
 import { User } from '../user/entities/user.entity';
 import { WorkflowModule } from '../workflow/workflow.module';
+import { RolePermissionsModule } from '../role-permissions/role-permissions.module';
 import { BillRun } from './entities/bill-run.entity';
 import { BillRunBatch } from './entities/bill-run-batch.entity';
 import { BillRunController } from './bill-run.controller';
@@ -38,6 +39,8 @@ import { BillRunService } from './bill-run.service';
     BillingCycleModule,
     BillingManagementModule,
     WorkflowModule,
+    // RolePermissionsService only — the controller asks whether a submitter also holds BILL_RUN_VIEW before letting them act on a run somebody else submitted.
+    RolePermissionsModule,
   ],
   controllers: [BillRunController],
   providers: [BillRunService],

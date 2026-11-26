@@ -16,10 +16,12 @@ import * as bcrypt from 'bcryptjs';
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { generateSecureToken, hashSecureToken, parseExpiryDuration } from '../../common/utils/secure-token.util';
-import { MailService } from '../../mail/mail.service';
-import { customerActivationTemplate } from '../../mail/templates/customer-activation.template';
-import { securityDepositPaymentTemplate } from '../../mail/templates/security-deposit-payment.template';
+import { EmailDispatchService } from '../email-template/email-dispatch.service';
+import { EMAIL_EVENT } from '../email-template/email-events';
+import { describeDuration, emailLocaleOf } from '../email-template/mail-text.util';
 import { UnitService } from '../unit/unit.service';
 import { CUSTOMER_INVITATION_ISSUER, CustomerInvitationIssuer } from './customer-invitation.port';
 import { ActivateCustomerDto } from './dto/activate-customer.dto';
@@ -27,6 +29,8 @@ import { UpdateMyProfileDto } from './dto/update-my-profile.dto';
 import {
   CreateCustomerDto,
   CreateCompanyDto,
+  CUSTOMER_SEARCH_COLUMNS,
+  CUSTOMER_SORT_COLUMNS,
   CustomerQueryDto,
   UpdateCustomerDto,
 } from './dto/create-customer.dto';
@@ -35,7 +39,6 @@ import { CustomerActivationToken } from './entities/customer-activation-token.en
 import { Customer, CustomerAccountStatus, CustomerAccountType, ResidentType } from './entities/customer.entity';
 import { Company } from './entities/company.entity';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
-import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { PASSWORD_HASH_ROUNDS } from '../../common/constants/auth.constants';
 
@@ -62,7 +65,7 @@ export class CustomerService {
     private readonly registrationRequests: RegistrationRequestService,
     private readonly audit: AuditService,
     private readonly dataSource: DataSource,
-    private readonly mail: MailService,
+    private readonly dispatch: EmailDispatchService,
     private readonly config: ConfigService,
     private readonly moduleRef: ModuleRef,
   ) {}
@@ -148,7 +151,7 @@ export class CustomerService {
   }
 
   async findAll(query: CustomerQueryDto) {
-    const { unitId, propertyId, communityId, residentType, accountStatus, search, sortBy, sortOrder } = query;
+    const { unitId, propertyId, communityId, residentType, accountStatus, search } = query;
 
     const qb = this.customers
       .createQueryBuilder('c')
@@ -158,15 +161,11 @@ export class CustomerService {
       .leftJoin('unit.property', 'property')
       .addSelect(['property.id', 'property.name'])
       .leftJoin('property.community', 'community')
-      .addSelect(['community.id', 'community.name'])
-      .orderBy(`c.${sortBy ?? 'createdAt'}`, sortOrder ?? SORT_ORDER.DESC);
+      .addSelect(['community.id', 'community.name']);
+    // ORDER BY only ever from the allowlist; every search word is a bound, wildcard-escaped LIKE (common/utils/sort.util.ts, search-text.util.ts).
+    applySort(qb, CUSTOMER_SORT_COLUMNS, query, { key: 'createdAt' });
 
-    if (search) {
-      qb.andWhere(
-        '(c.fullName LIKE :s OR c.businessCode LIKE :s OR c.email LIKE :s OR c.mobile LIKE :s OR unit.unitNumber LIKE :s)',
-        { s: `%${search}%` },
-      );
-    }
+    applySearch(qb, CUSTOMER_SEARCH_COLUMNS, search);
     if (unitId) qb.andWhere('unit.id = :unitId', { unitId });
     if (propertyId) qb.andWhere('property.id = :propertyId', { propertyId });
     if (communityId) qb.andWhere('community.id = :communityId', { communityId });
@@ -624,23 +623,27 @@ export class CustomerService {
 
     const portalBaseUrl = this.config.get<string>('CUSTOMER_PORTAL_URL', '').replace(/\/$/, '');
     const activationUrl = `${portalBaseUrl}/activate?token=${rawToken}`;
-    const expiryLabel = formatExpiryLabel(expiryDuration);
     const customerReference = customer.businessCode ?? `Customer #${customer.id}`;
+
+    // The customer's own language picks the English or the Arabic version of the template the event is assigned (EmailDispatchService); the words
+    // "in 48 hours" are written in that language too.
+    const recipient = { to: customer.email, locale: customer.preferredLanguage };
+    const expiryTime = describeDuration(expiryDuration, emailLocaleOf(customer.preferredLanguage));
 
     const result =
       depositAmount != null
-        ? await this.mail.sendTemplate(customer.email, securityDepositPaymentTemplate, {
+        ? await this.dispatch.sendForEvent(EMAIL_EVENT.CUSTOMER_DEPOSIT_PAYMENT_LINK, recipient, {
             customerName: customer.fullName,
             customerReference,
-            depositAmountLabel: `AED ${depositAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-            activationUrl,
-            expiryLabel,
+            depositAmount: `AED ${depositAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+            activationLink: activationUrl,
+            expiryTime,
           })
-        : await this.mail.sendTemplate(customer.email, customerActivationTemplate, {
+        : await this.dispatch.sendForEvent(EMAIL_EVENT.CUSTOMER_ACTIVATION_LINK, recipient, {
             customerName: customer.fullName,
             customerReference,
-            activationUrl,
-            expiryLabel,
+            activationLink: activationUrl,
+            expiryTime,
           });
 
     await this.audit.record({
@@ -852,11 +855,4 @@ export class CustomerService {
   }
 }
 
-function formatExpiryLabel(expiryDuration: string): string {
-  const match = expiryDuration.match(/^(\d+)([smhd])$/);
-  if (!match) return `in ${expiryDuration}`;
-  const value = Number(match[1]);
-  const unit: Record<string, string> = { s: 'second', m: 'minute', h: 'hour', d: 'day' };
-  const label = unit[match[2]] ?? match[2];
-  return `in ${value} ${label}${value === 1 ? '' : 's'}`;
-}
+

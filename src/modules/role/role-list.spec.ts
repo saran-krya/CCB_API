@@ -81,30 +81,44 @@ describe('RoleService.RoleLists — server-driven search / filter / sort', () =>
   });
 
   it('one search term matches the name, description OR user category', async () => {
-    await service.RoleLists(q({ 'search.query': ' fin ' }));
+    await service.RoleLists(q({ search: ' fin ' }));
     expect(andWhereCalls).toHaveLength(1);
-    expect(andWhereCalls[0].sql).toContain('role.roleName LIKE :term');
-    expect(andWhereCalls[0].sql).toContain('role.roleDescription LIKE :term');
-    expect(andWhereCalls[0].sql).toContain('userCategory.label LIKE :term');
-    expect(andWhereCalls[0].params).toEqual({ term: '%fin%' });
+    expect(andWhereCalls[0].sql).toContain('role.roleName LIKE :w0');
+    expect(andWhereCalls[0].sql).toContain('role.roleDescription LIKE :w0');
+    expect(andWhereCalls[0].sql).toContain('userCategory.label LIKE :w0');
+    expect(andWhereCalls[0].params).toEqual({ w0: '%fin%' });
   });
 
-  it('keeps SUPER_ADMIN out of the list of a viewer who is not a super administrator — nothing is hidden from a super administrator, the system or an internal caller', async () => {
+  it('keeps SUPER_ADMIN out of the list of EVERY signed-in user — a super administrator included (the owner is a fixed identity, not a manageable role) — and hides nothing from the system or an internal caller', async () => {
     const delegated: Actor = { kind: 'user', id: 2, roleNames: ['USER_MANAGER'] };
-    const superAdmin: Actor = { kind: 'user', id: 1, roleNames: ['SUPER_ADMIN'] };
+    const superAdminOnTheSystemSide: Actor = { kind: 'user', id: 1, roleNames: ['SUPER_ADMIN'] };
+    const superAdminOnTheBusinessSide: Actor = { kind: 'user', id: 1, roleNames: ['SUPER_ADMIN'], scope: 'BUSINESS' };
+    const excludes = (param: string) => andWhereCalls.some((call) => call.params && (call.params as Record<string, unknown>)[param] === 'SUPER_ADMIN');
 
+    // a business viewer is listed business roles only: both platform-protected predefined roles are excluded by exact name
     await service.RoleLists(q(), delegated);
-    expect(andWhereCalls).toEqual([{ sql: 'BINARY role.roleName <> :administratorRole0', params: { administratorRole0: 'SUPER_ADMIN' } }]);
+    expect(excludes('platformProtectedRole0')).toBe(true);
+    expect(andWhereCalls.some((call) => call.sql === 'BINARY role.roleName <> :platformProtectedRole1' && (call.params as Record<string, unknown>).platformProtectedRole1 === 'SYSTEM_ADMIN')).toBe(true);
 
+    // a super administrator on the SYSTEM side is listed the system roles — and not SUPER_ADMIN itself
     andWhereCalls.length = 0;
-    await service.RoleLists(q(), superAdmin);
+    await service.RoleLists(q(), superAdminOnTheSystemSide);
+    expect(andWhereCalls.some((call) => call.sql === 'BINARY role.roleName <> :administratorRole0' && excludes('administratorRole0'))).toBe(true);
+
+    // ...and on the BUSINESS side the business roles — a platform role, SUPER_ADMIN included, is not among them
+    andWhereCalls.length = 0;
+    await service.RoleLists(q(), superAdminOnTheBusinessSide);
+    expect(excludes('platformProtectedRole0')).toBe(true);
+
+    // the system and an internal caller (no viewer) are not filtered
+    andWhereCalls.length = 0;
     await service.RoleLists(q(), SYSTEM_ACTOR);
     await service.RoleLists(q());
     expect(andWhereCalls).toHaveLength(0);
   });
 
   it('filters by user category and by created date', async () => {
-    await service.RoleLists(q({ userCategoryId: 2, 'search.createdAt': '2026-06-25' }));
+    await service.RoleLists(q({ userCategoryId: 2, createdAt: '2026-06-25' }));
     expect(andWhereCalls.map((c) => c.params)).toEqual([{ userCategoryId: 2 }, { createdAt: '2026-06-25' }]);
   });
 

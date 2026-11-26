@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
 import { REGISTRATION_DOCUMENT_RULES } from '../../bootstrap/seed-data';
 import {
   ApplicableDocumentRuleQueryDto,
@@ -101,9 +102,7 @@ export class RegistrationDocumentRuleService {
     if (documentType) qb.andWhere('r.documentType = :documentType', { documentType });
     if (level) qb.andWhere('r.level = :level', { level });
     if (isActive !== undefined) qb.andWhere('r.isActive = :isActive', { isActive });
-    if (query.search) {
-      qb.andWhere('r.documentType LIKE :s', { s: `%${query.search}%` });
-    }
+    applySearch(qb, ['r.documentType'], query.search);
 
     return paginate(qb, query);
   }

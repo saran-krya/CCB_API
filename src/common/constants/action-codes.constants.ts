@@ -71,55 +71,17 @@ export const ACTION_CODES = {
   // COMMUNITY
   VIEW_COMMUNITY: 'VIEW_COMMUNITY',
   CREATE_COMMUNITY: 'CREATE_COMMUNITY',
-  EDIT_COMMUNITY: 'EDIT_COMMUNITY',
-  DELETE_COMMUNITY: 'DELETE_COMMUNITY',
-  COMMUNITY_STATUS: 'COMMUNITY_STATUS',
   IMPORT_COMMUNITY: 'IMPORT_COMMUNITY',
-
-  // DEVELOPMENT
-  VIEW_DEVELOPMENT: 'VIEW_DEVELOPMENT',
-  CREATE_DEVELOPMENT: 'CREATE_DEVELOPMENT',
-  EDIT_DEVELOPMENT: 'EDIT_DEVELOPMENT',
-  DELETE_DEVELOPMENT: 'DELETE_DEVELOPMENT',
-  DEVELOPMENT_STATUS: 'DEVELOPMENT_STATUS',
-  IMPORT_DEVELOPMENT: 'IMPORT_DEVELOPMENT',
-
-  // PHASE
-  VIEW_PHASE: 'VIEW_PHASE',
-  CREATE_PHASE: 'CREATE_PHASE',
-  EDIT_PHASE: 'EDIT_PHASE',
-  DELETE_PHASE: 'DELETE_PHASE',
-  PHASE_STATUS: 'PHASE_STATUS',
-  IMPORT_PHASE: 'IMPORT_PHASE',
-
-  // PROVIDER (CSP / BSP master)
-  VIEW_PROVIDER: 'VIEW_PROVIDER',
-  CREATE_PROVIDER: 'CREATE_PROVIDER',
-  EDIT_PROVIDER: 'EDIT_PROVIDER',
-  DELETE_PROVIDER: 'DELETE_PROVIDER',
-  PROVIDER_STATUS: 'PROVIDER_STATUS',
-  MANAGE_CSP_ASSIGNMENT_POLICY: 'MANAGE_CSP_ASSIGNMENT_POLICY',
-
-  // PROVIDER ASSIGNMENT (CSP/BSP → Community / Property)
-  VIEW_PROVIDER_ASSIGNMENT: 'VIEW_PROVIDER_ASSIGNMENT',
-  CREATE_PROVIDER_ASSIGNMENT: 'CREATE_PROVIDER_ASSIGNMENT',
-  EDIT_PROVIDER_ASSIGNMENT: 'EDIT_PROVIDER_ASSIGNMENT',
 
   // PROPERTY
   VIEW_PROPERTY: 'VIEW_PROPERTY',
   CREATE_PROPERTY: 'CREATE_PROPERTY',
-  EDIT_PROPERTY: 'EDIT_PROPERTY',
-  DELETE_PROPERTY: 'DELETE_PROPERTY',
-  PROPERTY_STATUS: 'PROPERTY_STATUS',
   IMPORT_PROPERTY: 'IMPORT_PROPERTY',
 
   // UNIT
   VIEW_UNIT: 'VIEW_UNIT',
   CREATE_UNIT: 'CREATE_UNIT',
-  EDIT_UNIT: 'EDIT_UNIT',
-  DELETE_UNIT: 'DELETE_UNIT',
   IMPORT_UNIT: 'IMPORT_UNIT',
-  UNIT_OCCUPANCY: 'UNIT_OCCUPANCY',
   VIEW_COOLING_SERVICE: 'VIEW_COOLING_SERVICE',
   MANAGE_COOLING_SERVICE: 'MANAGE_COOLING_SERVICE',
 
@@ -169,13 +131,74 @@ export const ACTION_CODES = {
   METER_INVENTORY_CREATE: 'METER_INVENTORY_CREATE',
   METER_INVENTORY_EDIT: 'METER_INVENTORY_EDIT',
   METER_INVENTORY_DELETE: 'METER_INVENTORY_DELETE',
+  // Fills in a reading that was never recorded when a meter took a unit over or came off it: the figure bill generation measures a replaced unit by.
+  // Dedicated (not METER_MAPPING / METER_INVENTORY_EDIT): it feeds money, so it is granted on purpose; only SUPER_ADMIN holds it until a policy says otherwise.
+  METER_ASSIGNMENT_RECORD_READING: 'METER_ASSIGNMENT_RECORD_READING',
 
   // IMPORT_CENTER
   IMPORT_CENTER_VIEW: 'IMPORT_CENTER_VIEW',
 
+  // EMAIL_TEMPLATE / EMAIL_PLATFORM — e-mail ownership (docs/EMAIL_ARCHITECTURE.md). One SMTP connection, configured by the platform administrator alone; what is said through it is split:
+  //   business (BUSINESS_ADMIN / delegable): the templates and the event assignments of the BUSINESS-owned events (customer, billing, workflow, operations mail);
+  //   platform (SUPER_ADMIN only): EMAIL_PLATFORM_MANAGE — the system, authentication, account and security templates and events, the e-mail branding and the global defaults.
+  EMAIL_TEMPLATE_VIEW: 'EMAIL_TEMPLATE_VIEW',
+  EMAIL_TEMPLATE_MANAGE: 'EMAIL_TEMPLATE_MANAGE',
+  EMAIL_EVENT_VIEW: 'EMAIL_EVENT_VIEW',
+  EMAIL_EVENT_ASSIGN: 'EMAIL_EVENT_ASSIGN',
+  EMAIL_PLATFORM_MANAGE: 'EMAIL_PLATFORM_MANAGE',
+
+  // BUSINESS_AUDIT — Business Activity Audit (src/audit/business-audit-log.controller.ts, audit-scope.ts): the BUSINESS audit trail, read-only. A business permission (BUSINESS_ADMIN holds it and can
+  // delegate it, e.g. to an auditor role); a platform role never does. The platform's own audit trail has its own PLATFORM codes (PLATFORM_AUDIT_VIEW / _EXPORT, below).
+  BUSINESS_AUDIT_VIEW: 'BUSINESS_AUDIT_VIEW',
+
+  // ── PLATFORM RBAC (docs/PLATFORM_RBAC.md) ──────────────────────────────────────────────────────────────────────────────────────────────
+  // The permissions of the PLATFORM scope. modules/iam/administration-permissions.ts partitions every code into platform / common (Account, System Attributes, Lookup Values) / business:
+  // a PLATFORM role or policy can list only platform and common codes, a BUSINESS role or policy only business and common codes — enforced on every write and again by the permission
+  // resolver. SUPER_ADMIN holds all of these through its system policy; any other platform role holds exactly what its platform policies list. No business code is among them.
+  // PLATFORM_ADMIN — the accounts of the platform administrators and which platform roles each holds (the shared Users routes, in the platform scope).
+  PLATFORM_ADMIN_VIEW: 'PLATFORM_ADMIN_VIEW',
+  PLATFORM_ADMIN_CREATE: 'PLATFORM_ADMIN_CREATE',
+  PLATFORM_ADMIN_EDIT: 'PLATFORM_ADMIN_EDIT',
+  PLATFORM_ADMIN_DELETE: 'PLATFORM_ADMIN_DELETE',
+  PLATFORM_ADMIN_RESET_PASSWORD: 'PLATFORM_ADMIN_RESET_PASSWORD',
+  // Roles and policies have NO platform twin: one set of ROLE_* / POLICY_* codes (the common resources ROLE and POLICY, administration-permissions.ts) gates the Roles and Policies routes of BOTH
+  // administration areas, and the actor's own scope decides which roles and policies a request reaches (System administrator: System; Business administrator: Business; SUPER_ADMIN: both).
+  // The former PLATFORM_ROLE_* / PLATFORM_POLICY_* codes are retired (staged migration 1799300000000-RetirePlatformRolePolicyPermissions).
+  // PLATFORM_AUDIT — the platform's own audit trail (sign-ins, security events, setup, SMTP, branding, platform administrators). Never a business entry.
+  PLATFORM_AUDIT_VIEW: 'PLATFORM_AUDIT_VIEW',
+  PLATFORM_AUDIT_EXPORT: 'PLATFORM_AUDIT_EXPORT',
+  // PLATFORM_CONFIG — global configuration: mail server, branding, authentication / security policy, module catalogue (menu structure), the system settings.
+  PLATFORM_CONFIG_VIEW: 'PLATFORM_CONFIG_VIEW',
+  PLATFORM_CONFIG_MANAGE: 'PLATFORM_CONFIG_MANAGE',
+  // PLATFORM_OPERATIONS — infrastructure: live health, background-job history, the platform dashboard; and the CONNECTION of the integration sources (EPMS / PMS / ERP / CRM — docs/INTEGRATION_RESPONSIBILITIES.md):
+  // the base URL and credentials, the webhook secret, connection tests, connection health and the technical error text. Registration, mapping, schedule and sync runs are the business's (INTEGRATION_SOURCE_*).
+  PLATFORM_OPERATIONS_VIEW: 'PLATFORM_OPERATIONS_VIEW',
+  PLATFORM_INTEGRATION_MANAGE: 'PLATFORM_INTEGRATION_MANAGE',
+
+  // INTEGRATION_SOURCE — the BUSINESS side of the integration sources (docs/INTEGRATION_RESPONSIBILITIES.md; BUSINESS_ADMIN / delegable, resource INTEGRATION_SOURCE):
+  //   VIEW (list, one source, sync history and per-record results), MANAGE (register, name / type, supported entities, field mapping, ownership rules, direction, schedule, enable / disable, delete),
+  //   SYNC (sync now / full / incremental / selected entities, retry failed records, resolve a field-ownership conflict). Never the connection (base URL, credentials, webhook secret) — that is PLATFORM_INTEGRATION_MANAGE.
+  INTEGRATION_SOURCE_VIEW: 'INTEGRATION_SOURCE_VIEW',
+  INTEGRATION_SOURCE_MANAGE: 'INTEGRATION_SOURCE_MANAGE',
+  INTEGRATION_SOURCE_SYNC: 'INTEGRATION_SOURCE_SYNC',
+
   // SFTP_MONITOR
   SFTP_MONITOR_VIEW: 'SFTP_MONITOR_VIEW',
   SFTP_MONITOR_TRIGGER: 'SFTP_MONITOR_TRIGGER',
+
+  // READING_SOURCE — meter reading sources, split by responsibility (docs/READING_SOURCE_RESPONSIBILITIES.md):
+  //   business (BUSINESS_ADMIN / delegable, resource READING_SOURCE): VIEW, MANAGE (register, business settings, mapping, schedule, associations, DTU / meter identifiers, enable / disable / pause / resume), TRIGGER (run now),
+  //     RAW_VIEW (raw payloads), METER_IMPORT / METER_RESOLVE (the provider meter master import and its manual mapping) — all business data;
+  //   platform (SUPER_ADMIN only, resource READING_SOURCE_CONNECTION): CONNECTION_MANAGE (host / URL, credentials, network allow-list, webhook secret), TEST (connection tests).
+  READING_SOURCE_VIEW: 'READING_SOURCE_VIEW',
+  READING_SOURCE_MANAGE: 'READING_SOURCE_MANAGE',
+  READING_SOURCE_TEST: 'READING_SOURCE_TEST',
+  READING_SOURCE_TRIGGER: 'READING_SOURCE_TRIGGER',
+  READING_SOURCE_RAW_VIEW: 'READING_SOURCE_RAW_VIEW',
+  READING_SOURCE_CONNECTION_MANAGE: 'READING_SOURCE_CONNECTION_MANAGE',
+  // External meter master import and automatic mapping — meter mapping data, so the business side (BUSINESS_ADMIN), never the platform administrator's
+  READING_SOURCE_METER_IMPORT: 'READING_SOURCE_METER_IMPORT',
+  READING_SOURCE_METER_RESOLVE: 'READING_SOURCE_METER_RESOLVE',
 
   // BILL_REGISTER_SCREEN
   BILLING_VIEW: 'BILLING_VIEW',
@@ -189,8 +212,8 @@ export const ACTION_CODES = {
   // grouped by page. Each page keeps independent grants: VIEW opens the page and its own data, UPDATE changes it (for Active
   // Sessions, UPDATE is shown as "Revoke"; for Change Password, as "Change"). Selecting the Account resource grants none of
   // them by itself — a policy lists the action codes it wants. They only ever act on the CALLER's own account (the user id
-  // comes from the token). Nothing here is granted to any role automatically except SUPER_ADMIN's system policy; System
-  // Settings is not in this list on purpose — it stays @Roles(SUPER_ADMIN).
+  // comes from the token). Nothing here is granted to any role automatically except SUPER_ADMIN's system policy; the
+  // system-wide settings are not in this list on purpose — they are the PLATFORM's (PLATFORM_CONFIG_VIEW / _MANAGE, below).
   // SETTINGS_PROFILE
   SETTINGS_PROFILE_VIEW: 'SETTINGS_PROFILE_VIEW',
   SETTINGS_PROFILE_UPDATE: 'SETTINGS_PROFILE_UPDATE',

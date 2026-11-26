@@ -8,7 +8,7 @@ import { RegistrationRequestService } from '../registration-request/registration
 import { LovService } from '../lov/lov.service';
 import { AttributeService } from '../attribute/attribute.service';
 import { BillingManagementService } from '../billing-management/billing-management.service';
-import { BillQueryDto } from '../billing-management/dto/billing-management.dto';
+import { MyInvoicesQueryDto } from '../billing-management/dto/billing-management.dto';
 import { DailyMeterReadingQueryDto } from '../meter/dto/meter.dto';
 import { RecordDepositPaymentDto } from '../registration-request/dto/registration-request.dto';
 import { UpdateMyProfileDto } from '../customer/dto/update-my-profile.dto';
@@ -233,7 +233,7 @@ export class CustomerPortalService {
    *  object ever gained one) can never override this. This is the one thing standing between "my own
    *  invoices" and "any customer's invoices by guessing an id" — see this service's own top doc
    *  comment on where that boundary lives. */
-  async getMyInvoices(customerId: number, query: Omit<BillQueryDto, 'customerId'>) {
+  async getMyInvoices(customerId: number, query: MyInvoicesQueryDto) {
     return this.billingManagement.findAll({ ...query, customerId });
   }
 

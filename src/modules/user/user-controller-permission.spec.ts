@@ -48,9 +48,11 @@ describe('UserController authorization', () => {
     rolesHaveAction.mockImplementation((_roleIds: number[], c: string) => Promise.resolve(codes.includes(c)));
   }
 
+  // Users are the accounts of BOTH RBAC scopes behind one set of routes (docs/PLATFORM_RBAC.md): each route lists the business permission AND its PLATFORM_ADMIN_* twin, and the service lists / reads /
+  // writes only the accounts of the signed-in user's own scope.
   describe('getReportingManagers', () => {
-    it('now carries @Permission(CREATE_USER, EDIT_USER) — same screens (UserForm) that reach it', () => {
-      expect(requiredCodesFor('getReportingManagers')).toEqual(['CREATE_USER', 'EDIT_USER']);
+    it('now carries @Permission(CREATE_USER, EDIT_USER) and their platform twins — same screens (UserForm) that reach it', () => {
+      expect(requiredCodesFor('getReportingManagers')).toEqual(['CREATE_USER', 'EDIT_USER', 'PLATFORM_ADMIN_CREATE', 'PLATFORM_ADMIN_EDIT']);
     });
 
     it('getFieldInspectors remains unchanged at @Permission(BILLING_READINESS_VIEW)', () => {
@@ -67,15 +69,20 @@ describe('UserController authorization', () => {
       expect(await guard.canActivate(mockContext('getReportingManagers'))).toBe(true);
     });
 
-    it('a role holding neither CREATE_USER nor EDIT_USER is DENIED by PermissionGuard for getReportingManagers — the fixed gap', async () => {
+    it('a platform role holding PLATFORM_ADMIN_CREATE is allowed through PermissionGuard for getReportingManagers (its list is the platform administrators only — the service decides)', async () => {
+      onlyGrants('PLATFORM_ADMIN_CREATE');
+      expect(await guard.canActivate(mockContext('getReportingManagers'))).toBe(true);
+    });
+
+    it('a role holding neither CREATE_USER nor EDIT_USER (nor their platform twins) is DENIED by PermissionGuard for getReportingManagers — the fixed gap', async () => {
       rolesHaveAction.mockResolvedValue(false);
       expect(await guard.canActivate(mockContext('getReportingManagers'))).toBe(false);
     });
   });
 
   describe('role assignment routes (POST/DELETE /users/:id/roles)', () => {
-    it.each(['addRoles', 'removeRole'] as const)('%s requires EDIT_USER — and only EDIT_USER', (handler) => {
-      expect(requiredCodesFor(handler)).toEqual(['EDIT_USER']);
+    it.each(['addRoles', 'removeRole'] as const)('%s requires EDIT_USER (or its platform twin PLATFORM_ADMIN_EDIT) — and nothing weaker', (handler) => {
+      expect(requiredCodesFor(handler)).toEqual(['EDIT_USER', 'PLATFORM_ADMIN_EDIT']);
     });
 
     it.each(['addRoles', 'removeRole'] as const)('%s is allowed for a role holding EDIT_USER', async (handler) => {
@@ -83,16 +90,21 @@ describe('UserController authorization', () => {
       expect(await guard.canActivate(mockContext(handler))).toBe(true);
     });
 
+    it.each(['addRoles', 'removeRole'] as const)('%s is allowed for a platform role holding PLATFORM_ADMIN_EDIT (the service keeps it to platform administrators and platform roles)', async (handler) => {
+      onlyGrants('PLATFORM_ADMIN_EDIT');
+      expect(await guard.canActivate(mockContext(handler))).toBe(true);
+    });
+
     it.each(['addRoles', 'removeRole'] as const)(
-      '%s is DENIED for a role holding other user permissions (VIEW_USER, CREATE_USER, DELETE_USER) but not EDIT_USER',
+      '%s is DENIED for a role holding other user permissions (VIEW_USER, CREATE_USER, DELETE_USER and their platform twins) but not EDIT_USER / PLATFORM_ADMIN_EDIT',
       async (handler) => {
-        onlyGrants('VIEW_USER', 'CREATE_USER', 'DELETE_USER');
+        onlyGrants('VIEW_USER', 'CREATE_USER', 'DELETE_USER', 'PLATFORM_ADMIN_VIEW', 'PLATFORM_ADMIN_CREATE', 'PLATFORM_ADMIN_DELETE');
         expect(await guard.canActivate(mockContext(handler))).toBe(false);
       },
     );
 
-    it('updating a user (PATCH /users/:id) still needs EDIT_USER too — role changes are not reachable through a weaker permission than profile edits', () => {
-      expect(requiredCodesFor('update')).toEqual(['EDIT_USER']);
+    it('updating a user (PATCH /users/:id) still needs EDIT_USER / PLATFORM_ADMIN_EDIT too — role changes are not reachable through a weaker permission than profile edits', () => {
+      expect(requiredCodesFor('update')).toEqual(['EDIT_USER', 'PLATFORM_ADMIN_EDIT']);
     });
   });
 });

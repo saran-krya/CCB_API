@@ -14,15 +14,16 @@ import { Role } from '../role/entities/role.entity';
 import { Action } from '../actions/entities/action.entity';
 import { AuditService } from '../../audit/audit.service';
 import { RESOURCES } from './resource-catalog';
-import { ADMINISTRATION_ACTION_CODES } from './administration-permissions';
+import { ADMINISTRATION_ACTION_CODES, isSuperAdminPermittedActionCode } from './administration-permissions';
 import { ACTIONS } from '../../bootstrap/seed-data';
 import { BUSINESS_APPROVAL_ACTION_CODES } from './business-approval-actions';
 import { CreatePolicyDto } from './dto/policy.dto';
 
-// SUPER_ADMIN is a system-administration role: it never receives a business-approval code (tariff, billing cycle,
-// bill run, registration, meter reading approve/reject), however a grant reaches it. Every dependency is mocked;
-// the stores below are small in-memory fakes so the tests read like the scenario they describe.
-describe('IamService — SUPER_ADMIN business-approval restriction', () => {
+// SUPER_ADMIN is the OWNER of the installation and the ONE cross-scope identity: it holds every code its policies list — platform, common AND business — except the nine business-approval actions
+// (tariff, billing cycle, bill run, registration, meter reading approve/reject), which nobody who administers the installation performs (administration-permissions.ts). The exception is bound to the
+// exact, protected SUPER_ADMIN role name: SYSTEM_ADMIN (and any other platform role) keeps the platform and common codes only, and every business role keeps business and common codes only. Every
+// dependency is mocked; the stores below are small in-memory fakes so the tests read like the scenario they describe.
+describe('IamService — SUPER_ADMIN holds everything but the business approvals; SYSTEM_ADMIN is platform-only; business roles are business-only', () => {
   type Statement = { id?: number; resourceId?: number; effect: string; actions: string[] };
   const allow = (...actions: string[]): Statement => ({ effect: 'Allow', actions });
 
@@ -31,6 +32,9 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
   const OPERATIONS = 3;
   const AUDITOR = 4;
   const LOOKALIKE = 5;
+  const SYSTEM_ADMIN = 6;
+  const BUSINESS_ADMIN = 7;
+  const LOOKALIKE_SYSTEM = 8;
 
   let service: IamService;
   let resourcesRepo: { find: jest.Mock; findOne: jest.Mock };
@@ -66,6 +70,9 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
       { id: AUDITOR, roleName: 'AUDITOR' },
       // The database matches role names case-insensitively; only the EXACT reserved name is SUPER_ADMIN.
       { id: LOOKALIKE, roleName: 'Super_Admin' },
+      { id: SYSTEM_ADMIN, roleName: 'SYSTEM_ADMIN' },
+      { id: BUSINESS_ADMIN, roleName: 'BUSINESS_ADMIN' },
+      { id: LOOKALIKE_SYSTEM, roleName: 'system_admin' },
     ];
     attached = [];
     roleInline = [];
@@ -171,15 +178,61 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────
   describe('the permission resolver (behind PermissionGuard, GET /auth/me/actions and every service check)', () => {
-    const ADMIN_CODES = ['VIEW_USER', 'CREATE_USER', 'TARIFF_VIEW', 'TARIFF_SUBMIT', 'WORKFLOW_VIEW', 'WORKFLOW_MANAGE_APPROVERS'];
+    // What a SUPER_ADMIN may hold (administration-permissions.ts): the platform codes, the common ones AND the business ones — all but the nine approvals.
+    const PLATFORM_CODES = ['PLATFORM_ADMIN_VIEW', 'PLATFORM_ADMIN_CREATE', 'PLATFORM_CONFIG_MANAGE', 'PLATFORM_AUDIT_VIEW', 'VIEW_RESOURCE', 'READING_SOURCE_CONNECTION_MANAGE', 'EMAIL_PLATFORM_MANAGE'];
+    // COMMON: the signed-in person's own settings, system configuration data AND the Roles / Policies codes (one set for both administration areas — no platform twin)
+    const COMMON_CODES = ['VIEW_ATTRIBUTE', 'LOV_VIEW', 'SETTINGS_PROFILE_VIEW', 'VIEW_ROLE', 'EDIT_ROLE', 'VIEW_POLICY'];
+    const BUSINESS_CODES = ['TARIFF_VIEW', 'TARIFF_SUBMIT', 'WORKFLOW_VIEW', 'WORKFLOW_MANAGE_APPROVERS', 'VIEW_USER', 'CREATE_USER', 'READING_SOURCE_VIEW', 'BUSINESS_AUDIT_VIEW', 'VIEW_CUSTOMER'];
+    const PERMITTED_CODES = [...PLATFORM_CODES, ...COMMON_CODES, ...BUSINESS_CODES];
 
-    it('drops every business-approval code from a SUPER_ADMIN principal and keeps its administrative, view and maker codes', async () => {
-      attached = [{ roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow(...ADMIN_CODES, ...BUSINESS_APPROVAL_ACTION_CODES)] } }];
+    it('the codes these tests treat as permitted / approvals are what administration-permissions.ts says they are', () => {
+      for (const code of PERMITTED_CODES) expect({ [code]: isSuperAdminPermittedActionCode(code) }).toEqual({ [code]: true });
+      for (const code of BUSINESS_APPROVAL_ACTION_CODES) expect({ [code]: isSuperAdminPermittedActionCode(code) }).toEqual({ [code]: false });
+    });
+
+    it('keeps EVERY code of a SUPER_ADMIN principal — platform, common and business — and drops the nine business approvals only', async () => {
+      attached = [{ roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow(...PERMITTED_CODES, ...BUSINESS_APPROVAL_ACTION_CODES)] } }];
 
       const codes = await service.getActionCodesGrantedByPoliciesForRoles([SUPER_ADMIN]);
 
       for (const code of BUSINESS_APPROVAL_ACTION_CODES) expect(codes.has(code)).toBe(false);
-      expect([...codes].sort()).toEqual([...ADMIN_CODES].sort());
+      for (const code of BUSINESS_CODES) expect({ [code]: codes.has(code) }).toEqual({ [code]: true });
+      expect([...codes].sort()).toEqual([...PERMITTED_CODES].sort());
+    });
+
+    it('a SYSTEM_ADMIN keeps the platform and common codes ONLY — every business code, an approval or not, is dropped whichever policy lists it', async () => {
+      attached = [{ roleId: SYSTEM_ADMIN, policy: { id: 4, statements: [allow(...PLATFORM_CODES, ...COMMON_CODES, ...BUSINESS_CODES, ...BUSINESS_APPROVAL_ACTION_CODES)] } }];
+
+      const codes = await service.getActionCodesGrantedByPoliciesForRoles([SYSTEM_ADMIN]);
+
+      expect([...codes].sort()).toEqual([...PLATFORM_CODES, ...COMMON_CODES].sort());
+    });
+
+    it('a user who holds SYSTEM_ADMIN AND a business role is still a platform principal: no business code from either role', async () => {
+      attached = [
+        { roleId: SYSTEM_ADMIN, policy: { id: 4, statements: [allow('PLATFORM_AUDIT_VIEW', 'VIEW_ATTRIBUTE')] } },
+        { roleId: FINANCE, policy: { id: 2, statements: [allow('BILL_RUN_VIEW', 'TARIFF_APPROVE')] } },
+      ];
+
+      const codes = await service.getActionCodesGrantedByPoliciesForRoles([FINANCE, SYSTEM_ADMIN]);
+
+      expect([...codes].sort()).toEqual(['PLATFORM_AUDIT_VIEW', 'VIEW_ATTRIBUTE']);
+    });
+
+    it('matches the EXACT name SYSTEM_ADMIN — a look-alike such as "system_admin" is an ordinary business role: it keeps its business codes and gets no platform code', async () => {
+      attached = [{ roleId: LOOKALIKE_SYSTEM, policy: { id: 9, statements: [allow('TARIFF_VIEW', 'PLATFORM_ADMIN_VIEW', 'EMAIL_PLATFORM_MANAGE')] } }];
+
+      const codes = await service.getActionCodesGrantedByPoliciesForRoles([LOOKALIKE_SYSTEM]);
+
+      expect([...codes]).toEqual(['TARIFF_VIEW']);
+    });
+
+    it('a BUSINESS_ADMIN (a business principal) never receives a platform-only code — it keeps its business and common codes, approvals included', async () => {
+      attached = [{ roleId: BUSINESS_ADMIN, policy: { id: 5, statements: [allow('VIEW_USER', 'TARIFF_APPROVE', 'VIEW_ATTRIBUTE', 'PLATFORM_ADMIN_VIEW', 'EMAIL_PLATFORM_MANAGE')] } }];
+
+      const codes = await service.getActionCodesGrantedByPoliciesForRoles([BUSINESS_ADMIN]);
+
+      expect([...codes].sort()).toEqual(['TARIFF_APPROVE', 'VIEW_ATTRIBUTE', 'VIEW_USER']);
     });
 
     it.each([...BUSINESS_APPROVAL_ACTION_CODES])('SUPER_ADMIN is refused %s even though a policy lists it', async (code) => {
@@ -188,31 +241,40 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
       expect(await service.rolesHaveActionViaPolicy([SUPER_ADMIN], code)).toBe(false);
     });
 
-    it("a role's inline policy cannot hand SUPER_ADMIN an approval either", async () => {
-      roleInline = [{ roleId: SUPER_ADMIN, statements: [allow('BILL_RUN_APPROVE', 'BILL_RUN_VIEW')] }];
+    it.each(['VIEW_ROLE', 'EDIT_POLICY', 'TARIFF_VIEW', 'METER_VIEW', 'BUSINESS_AUDIT_VIEW', 'READING_SOURCE_MANAGE'])(
+      'SUPER_ADMIN holds %s — a business code that is not an approval — when a policy lists it (it is the cross-scope owner)',
+      async (code) => {
+        attached = [{ roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow(code)] } }];
+
+        expect(await service.rolesHaveActionViaPolicy([SUPER_ADMIN], code)).toBe(true);
+      },
+    );
+
+    it("a role's inline policy cannot hand SUPER_ADMIN a business APPROVAL — a plain business code or a platform/common one is granted", async () => {
+      roleInline = [{ roleId: SUPER_ADMIN, statements: [allow('BILL_RUN_APPROVE', 'BILL_RUN_VIEW', 'VIEW_ATTRIBUTE')] }];
 
       const codes = await service.getActionCodesGrantedByPoliciesForRoles([SUPER_ADMIN]);
 
-      expect([...codes]).toEqual(['BILL_RUN_VIEW']);
+      expect([...codes].sort()).toEqual(['BILL_RUN_VIEW', 'VIEW_ATTRIBUTE']);
     });
 
-    it("a user's OWN inline policy cannot hand a SUPER_ADMIN holder an approval, but still grants its other codes", async () => {
-      userInline = [{ userId: 42, statements: [allow('TARIFF_APPROVE', 'EDIT_USER')] }];
+    it("a user's OWN inline policy cannot hand a SUPER_ADMIN holder a business approval, but still grants every other code", async () => {
+      userInline = [{ userId: 42, statements: [allow('TARIFF_APPROVE', 'TARIFF_VIEW', 'EDIT_USER', 'PLATFORM_ADMIN_EDIT')] }];
 
       const codes = await service.getActionCodesGrantedByPoliciesForRoles([SUPER_ADMIN], 42);
 
-      expect([...codes]).toEqual(['EDIT_USER']);
+      expect([...codes].sort()).toEqual(['EDIT_USER', 'PLATFORM_ADMIN_EDIT', 'TARIFF_VIEW']);
     });
 
-    it('a user who holds SUPER_ADMIN AND another role gets no approval code from either, and still gets the other role\'s remaining codes', async () => {
+    it('a user who holds SUPER_ADMIN AND another role is still the owner: nothing is dropped but the business approvals', async () => {
       attached = [
-        { roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow('VIEW_USER')] } },
+        { roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow('PLATFORM_ADMIN_VIEW', 'VIEW_USER')] } },
         { roleId: FINANCE, policy: { id: 2, statements: [allow('BILL_RUN_VIEW', 'BILL_RUN_APPROVE', 'TARIFF_APPROVE')] } },
       ];
 
       const codes = await service.getActionCodesGrantedByPoliciesForRoles([FINANCE, SUPER_ADMIN]);
 
-      expect([...codes].sort()).toEqual(['BILL_RUN_VIEW', 'VIEW_USER']);
+      expect([...codes].sort()).toEqual(['BILL_RUN_VIEW', 'PLATFORM_ADMIN_VIEW', 'VIEW_USER']);
     });
 
     it('does not touch anyone WITHOUT the SUPER_ADMIN role — a multi-role union keeps every approval code', async () => {
@@ -257,7 +319,7 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────
-  describe('ensureAdminPolicyGrants — startup, reseed and migrations never restore the approvals', () => {
+  describe('ensureAdminPolicyGrants — startup, reseed and migrations never restore a business approval (SUPER_ADMIN keeps its permitted set: everything else)', () => {
     const realActions = ACTIONS.map((action, index) => ({ id: index + 1, code: action.code, isActive: true }));
     const realResources = RESOURCES.map((resource, index) => ({ id: index + 1, code: resource.code }));
     const resourceIdOf = (actionCode: string) =>
@@ -300,39 +362,41 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
 
     const heldBy = (policy: { statements: Statement[] }) => policy.statements.flatMap((s) => s.actions);
 
-    it('strips every business-approval code an older sync left in the system policy, deletes a statement left empty, and keeps everything else', async () => {
+    // The codes a SUPER_ADMIN system policy may end up holding: the active codes of its permitted set that belong to a catalogue resource.
+    const activePermittedCodes = () =>
+      [...new Set(RESOURCES.flatMap((r) => r.actionCodes).filter((code) => ACTIONS.some((a) => a.code === code) && isSuperAdminPermittedActionCode(code)))];
+
+    it('strips EVERY business APPROVAL an older sync left in the system policy, deletes the statements left empty, keeps the other business codes, and grants exactly the permitted set', async () => {
       const policy = olderSystemPolicy();
       wireSystemPolicy(policy);
 
       await service.ensureAdminPolicyGrants();
 
       for (const code of BUSINESS_APPROVAL_ACTION_CODES) expect(heldBy(policy)).not.toContain(code);
-      // administrative and view permissions — including WORKFLOW_MANAGE_APPROVERS — are intact
-      expect(heldBy(policy)).toEqual(expect.arrayContaining(['TARIFF_VIEW', 'BILL_RUN_VIEW', 'WORKFLOW_VIEW', 'WORKFLOW_MANAGE_APPROVERS']));
-      // the METER_READING statement held nothing but an approval, so it went with it
+      // the plain business VIEW / configuration codes the older sync granted are PERMITTED now (SUPER_ADMIN is the cross-scope owner): they stay
+      for (const code of ['TARIFF_VIEW', 'BILL_RUN_VIEW', 'WORKFLOW_VIEW', 'WORKFLOW_MANAGE_APPROVERS']) expect(heldBy(policy)).toContain(code);
+      // only the statement that held nothing but an approval (id 2: METER_READING_APPROVE) went with them; the other three keep their non-approval codes
       expect(statementsRepo.delete).toHaveBeenCalledWith(2);
       expect(policy.statements.find((s) => s.id === 2)).toBeUndefined();
-      // and every other active, non-approval code of the catalogue is granted
-      const expected = RESOURCES.flatMap((r) => r.actionCodes).filter(
-        (code) => ACTIONS.some((a) => a.code === code) && !BUSINESS_APPROVAL_ACTION_CODES.has(code),
-      );
-      for (const code of expected) expect(heldBy(policy)).toContain(code);
+      for (const id of [1, 3, 4]) expect(policy.statements.find((s) => s.id === id)).toBeDefined();
+      // and what the policy holds now is exactly the active permitted set
+      expect([...new Set(heldBy(policy))].sort()).toEqual(activePermittedCodes().sort());
     });
 
-    it('rewrites the stored description of the system policy so it no longer claims every action', async () => {
+    it('rewrites the stored description of the system policy so it tells the truth: every permission except the business approvals', async () => {
       const policy = olderSystemPolicy();
       wireSystemPolicy(policy);
 
       await service.ensureAdminPolicyGrants();
 
-      expect(policiesRepo.update).toHaveBeenCalledWith(
-        { id: 100 },
-        { description: expect.stringContaining('except business-transaction approvals') },
-      );
-      expect(policiesRepo.update.mock.calls[0][1].description.length).toBeLessThanOrEqual(500); // policies.description is varchar(500)
+      expect(policiesRepo.update).toHaveBeenCalledWith({ id: 100 }, { description: expect.stringContaining('except the business-approval actions') });
+      const description = policiesRepo.update.mock.calls[0][1].description as string;
+      expect(description.length).toBeLessThanOrEqual(500); // policies.description is varchar(500)
+      expect(description).toContain('the platform permissions, the common ones and the business ones');
+      expect(description).not.toContain('It grants no business permission'); // the old, platform-only wording
     });
 
-    it('restart after restart changes nothing more — and a reseed or migration that puts the approvals back is undone by the next boot', async () => {
+    it('restart after restart changes nothing more — and a reseed or migration that puts a business approval back is undone by the next boot', async () => {
       const policy = olderSystemPolicy();
       wireSystemPolicy(policy);
 
@@ -347,14 +411,14 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
       expect(policiesRepo.update).not.toHaveBeenCalled();
       for (const code of BUSINESS_APPROVAL_ACTION_CODES) expect(heldBy(policy)).not.toContain(code);
 
-      // a later migration / hand edit puts two approvals back…
-      policy.statements.find((s) => s.resourceId === resourceIdOf('TARIFF_VIEW'))!.actions.push('TARIFF_APPROVE');
-      policy.statements.find((s) => s.resourceId === resourceIdOf('BILL_RUN_VIEW'))!.actions.push('BILL_RUN_APPROVE');
-      await service.ensureAdminPolicyGrants(); // …and the next boot removes them again
+      // a later migration / hand edit puts an approval back (into a statement it still has)…
+      policy.statements.find((s) => s.resourceId === resourceIdOf('PLATFORM_ADMIN_VIEW'))!.actions.push('TARIFF_APPROVE');
+      await service.ensureAdminPolicyGrants(); // …and the next boot removes it again
       for (const code of BUSINESS_APPROVAL_ACTION_CODES) expect(heldBy(policy)).not.toContain(code);
+      expect([...new Set(heldBy(policy))].sort()).toEqual(activePermittedCodes().sort());
     });
 
-    it('throws instead of reporting success when an approval code is STILL in the system policy after the sync', async () => {
+    it('throws instead of reporting success when a business approval is STILL in the system policy after the sync', async () => {
       const policy = olderSystemPolicy();
       wireSystemPolicy(policy);
       // the strip "succeeds" but a fresh read of the rows still finds one — a write that did not persist
@@ -374,6 +438,7 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
       await service.ensureAdminPolicyGrants();
 
       expect(other.statements[0].actions).toEqual(['TARIFF_APPROVE', 'TARIFF_VIEW']);
+      // only the approval is worth a warning: TARIFF_VIEW is a permitted code now
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('another policy attached to SUPER_ADMIN lists business-approval code(s) TARIFF_APPROVE'));
     });
 
@@ -394,7 +459,7 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────
-  describe('writes: SUPER_ADMIN cannot be handed an approval through a policy', () => {
+  describe('writes: SUPER_ADMIN cannot be handed a business APPROVAL through a policy — and a policy attaches to a role of its own scope only', () => {
     describe('attachPolicyToRole', () => {
       const approvalPolicy = { id: 7, name: 'Billing approvers' };
 
@@ -403,21 +468,34 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
         rolePoliciesRepo.findOne.mockResolvedValue(null);
       });
 
-      it('refuses to attach a policy that lists a business-approval code to SUPER_ADMIN, and attaches nothing', async () => {
+      it('refuses to attach a policy that lists a business APPROVAL to SUPER_ADMIN — naming it — and attaches nothing (SUPER_ADMIN administers the installation and never approves)', async () => {
         rolesRepo.findOne.mockResolvedValue({ id: SUPER_ADMIN, roleName: 'SUPER_ADMIN' });
         statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['BILL_RUN_VIEW', 'BILL_RUN_APPROVE'] }]);
 
         await expect(service.attachPolicyToRole(SUPER_ADMIN, 7, 99)).rejects.toThrow(
-          /SUPER_ADMIN is a system-administration role and cannot be granted business approval permissions \(BILL_RUN_APPROVE\)/,
+          /SUPER_ADMIN administers the installation and never approves a business record, so it cannot be granted business-approval permissions \(BILL_RUN_APPROVE\)/,
         );
 
         expect(rolePoliciesRepo.save).not.toHaveBeenCalled();
         expect(auditService.record).not.toHaveBeenCalled();
       });
 
-      it('still attaches a policy with only administrative or view codes to SUPER_ADMIN', async () => {
+      it('a policy that lists business permissions is a BUSINESS policy: it cannot be attached to SUPER_ADMIN, a platform role — only a platform policy (platform and common permissions) can', async () => {
         rolesRepo.findOne.mockResolvedValue({ id: SUPER_ADMIN, roleName: 'SUPER_ADMIN' });
-        statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_USER', 'WORKFLOW_MANAGE_APPROVERS'] }]);
+
+        statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['TARIFF_VIEW'] }]);
+        await expect(service.attachPolicyToRole(SUPER_ADMIN, 7, 99)).rejects.toThrow(BadRequestException);
+
+        statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_USER', 'TARIFF_VIEW', 'VIEW_USER'] }]);
+        await expect(service.attachPolicyToRole(SUPER_ADMIN, 7, 99)).rejects.toThrow(/TARIFF_VIEW, VIEW_USER/); // named sorted, each once
+
+        expect(rolePoliciesRepo.save).not.toHaveBeenCalled();
+      });
+
+      it('still attaches a policy with only permitted codes to SUPER_ADMIN: the platform administrators\' accounts, system attributes, lookup values, the platform codes', async () => {
+        rolesRepo.findOne.mockResolvedValue({ id: SUPER_ADMIN, roleName: 'SUPER_ADMIN' });
+        // ...and the shared Role / Policy codes: they are COMMON (one set for both administration areas), so a policy that lists them is no business policy
+        statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['PLATFORM_ADMIN_VIEW', 'VIEW_ATTRIBUTE', 'LOV_VIEW', 'EMAIL_PLATFORM_MANAGE', 'VIEW_ROLE', 'EDIT_POLICY'] }]);
 
         await service.attachPolicyToRole(SUPER_ADMIN, 7, 99);
 
@@ -487,8 +565,19 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
         );
       });
 
+      it('names the approvals only, and says why: SUPER_ADMIN administers the installation and never approves a business record', async () => {
+        await expect(service.assertNoBusinessApprovalForSuperAdmin(['TARIFF_VIEW', 'TARIFF_APPROVE'], { roleIds: [SUPER_ADMIN] })).rejects.toThrow(
+          /SUPER_ADMIN administers the installation and never approves a business record, so it cannot be granted business-approval permissions \(TARIFF_APPROVE\)/,
+        );
+      });
+
+      it('does NOT refuse a plain business code: the SUPER_ADMIN is the cross-scope owner, so only the nine business approvals are restricted', async () => {
+        await expect(service.assertNoBusinessApprovalForSuperAdmin(['TARIFF_VIEW', 'VIEW_ROLE'], { roleIds: [SUPER_ADMIN] })).resolves.toBeUndefined();
+        expect(rolesRepo.find).not.toHaveBeenCalled();
+      });
+
       it('asks the database nothing when no restricted code is involved', async () => {
-        await service.assertNoBusinessApprovalForSuperAdmin(['VIEW_USER', 'TARIFF_VIEW'], { roleIds: [SUPER_ADMIN], userId: 42 });
+        await service.assertNoBusinessApprovalForSuperAdmin(['PLATFORM_ADMIN_VIEW', 'VIEW_ATTRIBUTE', 'READING_SOURCE_CONNECTION_MANAGE', 'TARIFF_VIEW'], { roleIds: [SUPER_ADMIN], userId: 42 });
 
         expect(rolesRepo.find).not.toHaveBeenCalled();
         expect(dataSource.query).not.toHaveBeenCalled();
@@ -766,52 +855,78 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────
-  // The mirror image of the approval rule: the administration console's permissions (Users, Roles, the nav-only Policy / Resource codes —
-  // administration-permissions.ts) belong to SUPER_ADMIN alone.
-  describe('administration-console permissions belong to SUPER_ADMIN alone', () => {
-    const ALL_ADMINISTRATION = [...ADMINISTRATION_ACTION_CODES];
+  // The mirror image of the SUPER_ADMIN allow-list: the PLATFORM permissions (the system permission catalogue — the nav-only VIEW_RESOURCE —, the reading
+  // sources' connection and its tests, the platform e-mail; administration-permissions.ts) belong to SUPER_ADMIN alone. Users, Roles, Policies and a reading
+  // source's business side are NOT among them: they are delegated to the BUSINESS_ADMIN and the roles it creates, bounded by the assignment boundary and the policy scope.
+  describe('platform permissions belong to the PLATFORM scope: SUPER_ADMIN, SYSTEM_ADMIN and the platform roles hold them — no business role does', () => {
+    const ALL_PLATFORM = [...ADMINISTRATION_ACTION_CODES];
+
+    it('the platform set is the system permission catalogue code, the reading sources\' connection and tests, and the platform e-mail', () => {
+      for (const platform of ['VIEW_RESOURCE', 'READING_SOURCE_CONNECTION_MANAGE', 'READING_SOURCE_TEST', 'EMAIL_PLATFORM_MANAGE']) expect(ALL_PLATFORM).toContain(platform);
+      for (const business of ['READING_SOURCE_VIEW', 'READING_SOURCE_MANAGE', 'READING_SOURCE_TRIGGER', 'READING_SOURCE_RAW_VIEW', 'READING_SOURCE_METER_IMPORT', 'READING_SOURCE_METER_RESOLVE', 'EMAIL_TEMPLATE_MANAGE']) {
+        expect(ALL_PLATFORM).not.toContain(business);
+      }
+      for (const delegated of ['VIEW_USER', 'EDIT_ROLE', 'EDIT_POLICY']) expect(ALL_PLATFORM).not.toContain(delegated);
+    });
 
     describe('the permission resolver', () => {
       it('never gives them to a principal without SUPER_ADMIN, whichever policy, role inline policy or personal inline policy lists them', async () => {
-        attached = [{ roleId: FINANCE, policy: { id: 2, statements: [allow(...ALL_ADMINISTRATION, 'TARIFF_VIEW')] } }];
-        roleInline = [{ roleId: FINANCE, statements: [allow('VIEW_USER', 'VIEW_CUSTOMER')] }];
-        userInline = [{ userId: 7, statements: [allow('RESET_USER_PASSWORD', 'BILL_RUN_VIEW')] }];
+        attached = [{ roleId: FINANCE, policy: { id: 2, statements: [allow(...ALL_PLATFORM, 'TARIFF_VIEW')] } }];
+        roleInline = [{ roleId: FINANCE, statements: [allow('VIEW_RESOURCE', 'VIEW_CUSTOMER')] }];
+        userInline = [{ userId: 7, statements: [allow('VIEW_RESOURCE', 'BILL_RUN_VIEW')] }];
 
         const codes = await service.getActionCodesGrantedByPoliciesForRoles([FINANCE], 7);
 
         expect([...codes].sort()).toEqual(['BILL_RUN_VIEW', 'TARIFF_VIEW', 'VIEW_CUSTOMER']);
       });
 
-      it.each(ALL_ADMINISTRATION)('a role that lists %s is still refused it', async (code) => {
+      it.each(ALL_PLATFORM)('a role that lists %s is still refused it', async (code) => {
         attached = [{ roleId: FINANCE, policy: { id: 2, statements: [allow(code)] } }];
 
         expect(await service.rolesHaveActionViaPolicy([FINANCE], code)).toBe(false);
       });
 
-      it('leaves them all to SUPER_ADMIN (and still takes its business approvals)', async () => {
-        attached = [{ roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow(...ALL_ADMINISTRATION, 'TARIFF_APPROVE')] } }];
+      it('leaves them all to SUPER_ADMIN (the cross-scope owner: it also keeps a plain business code, and still takes no business approval)', async () => {
+        attached = [{ roleId: SUPER_ADMIN, policy: { id: 1, statements: [allow(...ALL_PLATFORM, 'TARIFF_APPROVE', 'TARIFF_VIEW')] } }];
 
         const codes = await service.getActionCodesGrantedByPoliciesForRoles([SUPER_ADMIN]);
 
-        expect([...codes].sort()).toEqual([...ALL_ADMINISTRATION].sort());
+        expect([...codes].sort()).toEqual([...ALL_PLATFORM, 'TARIFF_VIEW'].sort());
       });
 
-      it('a user who holds SUPER_ADMIN AND another role keeps them, whichever role lists them', async () => {
-        attached = [{ roleId: FINANCE, policy: { id: 2, statements: [allow('VIEW_USER', 'EDIT_ROLE', 'TARIFF_VIEW')] } }];
+      it('a SYSTEM_ADMIN holds them too — they are the platform scope\'s — and still takes no business code, whichever policy lists it', async () => {
+        attached = [{ roleId: SYSTEM_ADMIN, policy: { id: 4, statements: [allow(...ALL_PLATFORM, 'TARIFF_APPROVE', 'TARIFF_VIEW')] } }];
+
+        const codes = await service.getActionCodesGrantedByPoliciesForRoles([SYSTEM_ADMIN]);
+
+        expect([...codes].sort()).toEqual([...ALL_PLATFORM].sort());
+      });
+
+      it('a user who holds SUPER_ADMIN AND another role keeps them, whichever role lists them — and, as the owner, every other code of the other role except a business approval', async () => {
+        attached = [{ roleId: FINANCE, policy: { id: 2, statements: [allow('VIEW_RESOURCE', 'TARIFF_VIEW', 'TARIFF_APPROVE')] } }];
 
         const codes = await service.getActionCodesGrantedByPoliciesForRoles([FINANCE, SUPER_ADMIN]);
 
-        expect([...codes].sort()).toEqual(['EDIT_ROLE', 'TARIFF_VIEW', 'VIEW_USER']);
+        expect([...codes].sort()).toEqual(['TARIFF_VIEW', 'VIEW_RESOURCE']);
       });
 
       it('matches the EXACT reserved role name — a look-alike such as "Super_Admin" does not get them', async () => {
-        attached = [{ roleId: LOOKALIKE, policy: { id: 9, statements: [allow('VIEW_USER', 'TARIFF_VIEW')] } }];
+        attached = [{ roleId: LOOKALIKE, policy: { id: 9, statements: [allow('VIEW_RESOURCE', 'TARIFF_VIEW')] } }];
 
-        expect(await service.rolesHaveActionViaPolicy([LOOKALIKE], 'VIEW_USER')).toBe(false);
+        expect(await service.rolesHaveActionViaPolicy([LOOKALIKE], 'VIEW_RESOURCE')).toBe(false);
         expect(await service.rolesHaveActionViaPolicy([LOOKALIKE], 'TARIFF_VIEW')).toBe(true);
       });
 
-      it('has no effect on a principal that holds nothing administrative — ordinary business codes pass through unchanged', async () => {
+      it('DELEGATES user, role and policy management: a role that lists them holds them (the business administrator hands them out)', async () => {
+        attached = [{ roleId: FINANCE, policy: { id: 2, statements: [allow('VIEW_USER', 'CREATE_USER', 'RESET_USER_PASSWORD', 'VIEW_ROLE', 'EDIT_ROLE', 'VIEW_POLICY', 'EDIT_POLICY', 'READING_SOURCE_VIEW', 'READING_SOURCE_CONNECTION_MANAGE')] } }];
+
+        const codes = await service.getActionCodesGrantedByPoliciesForRoles([FINANCE]);
+
+        // a reading source's CONNECTION is a platform permission: it is dropped; the access-management codes and the source's business side are not
+        expect([...codes].sort()).toEqual(['CREATE_USER', 'EDIT_POLICY', 'EDIT_ROLE', 'READING_SOURCE_VIEW', 'RESET_USER_PASSWORD', 'VIEW_POLICY', 'VIEW_ROLE', 'VIEW_USER']);
+      });
+
+      it('has no effect on a principal that holds nothing platform — ordinary business codes pass through unchanged', async () => {
         attached = [{ roleId: OPERATIONS, policy: { id: 3, statements: [allow('METER_VIEW', 'TARIFF_VIEW')] } }];
 
         const codes = await service.getActionCodesGrantedByPoliciesForRoles([OPERATIONS]);
@@ -824,34 +939,32 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
       beforeEach(() => {
         resourcesRepo.find.mockResolvedValue([
           { id: 10, code: 'USER' },
-          { id: 11, code: 'ROLE' },
+          { id: 11, code: 'POLICY' },
           { id: 12, code: 'CUSTOMER' },
         ]);
-        actionsRepo.find.mockResolvedValue(['VIEW_USER', 'CREATE_USER', 'VIEW_ROLE', 'VIEW_CUSTOMER'].map((code, index) => ({ id: index + 1, code, isActive: true })));
+        actionsRepo.find.mockResolvedValue(['VIEW_USER', 'CREATE_USER', 'VIEW_POLICY', 'VIEW_RESOURCE', 'VIEW_CUSTOMER'].map((code, index) => ({ id: index + 1, code, isActive: true })));
       });
 
-      it('validateStatements refuses a statement that lists an administration code, naming it — for managed, role-inline and user-inline policies alike', async () => {
-        await expect(service.validateStatements([{ resourceCode: 'USER', actionCodes: ['VIEW_USER', 'CREATE_USER'] }])).rejects.toThrow(BadRequestException);
-        await expect(service.validateStatements([{ resourceCode: 'USER', actionCodes: ['VIEW_USER', 'CREATE_USER'] }])).rejects.toThrow(
-          /CREATE_USER, VIEW_USER are administration permissions: they belong to the SUPER_ADMIN Administration Console alone/,
+      it('validateStatements refuses a statement that lists a platform code, naming it — for managed, role-inline and user-inline policies alike', async () => {
+        await expect(service.validateStatements([{ resourceCode: 'USER', actionCodes: ['VIEW_RESOURCE'] }])).rejects.toThrow(BadRequestException);
+        await expect(service.validateStatements([{ resourceCode: 'USER', actionCodes: ['VIEW_RESOURCE'] }])).rejects.toThrow(
+          /VIEW_RESOURCE is a platform permission: they belong to the platform administrator \(SUPER_ADMIN\) alone/,
         );
-        await expect(service.validateStatements([{ resourceCode: 'ROLE', actionCodes: ['VIEW_ROLE'] }])).rejects.toThrow(/VIEW_ROLE is an administration permission/);
       });
 
-      it('refuses the administration resources themselves, even with no action listed', async () => {
-        await expect(service.validateStatements([{ resourceCode: 'USER', actionCodes: [] }])).rejects.toThrow(
-          /Resource "USER" belongs to the SUPER_ADMIN Administration Console alone/,
-        );
+      it('accepts the Users and Policy resources — they are business permissions now', async () => {
+        await expect(service.validateStatements([{ resourceCode: 'USER', actionCodes: ['VIEW_USER', 'CREATE_USER'] }])).resolves.toEqual([{ resourceId: 10, actions: ['VIEW_USER', 'CREATE_USER'] }]);
+        await expect(service.validateStatements([{ resourceCode: 'POLICY', actionCodes: ['VIEW_POLICY'] }])).resolves.toEqual([{ resourceId: 11, actions: ['VIEW_POLICY'] }]);
       });
 
       it('still accepts a business resource', async () => {
         await expect(service.validateStatements([{ resourceCode: 'CUSTOMER', actionCodes: ['VIEW_CUSTOMER'] }])).resolves.toEqual([{ resourceId: 12, actions: ['VIEW_CUSTOMER'] }]);
       });
 
-      it('createPolicy and updatePolicy therefore refuse them, before any write', async () => {
+      it('createPolicy therefore refuses a platform code, before any write', async () => {
         policiesRepo.findOne.mockResolvedValue(null);
 
-        await expect(service.createPolicy({ name: 'User support', statements: [{ resourceCode: 'USER', actionCodes: ['CREATE_USER'] }] }, 99)).rejects.toThrow(BadRequestException);
+        await expect(service.createPolicy({ name: 'Catalogue readers', statements: [{ resourceCode: 'USER', actionCodes: ['VIEW_RESOURCE'] }] }, 99)).rejects.toThrow(BadRequestException);
 
         expect(dataSource.transaction).not.toHaveBeenCalled();
         expect(statementsRepo.save).not.toHaveBeenCalled();
@@ -859,16 +972,16 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
 
       describe('attachPolicyToRole', () => {
         beforeEach(() => {
-          policiesRepo.findOne.mockResolvedValue({ id: 7, name: 'Old user management' });
+          policiesRepo.findOne.mockResolvedValue({ id: 7, name: 'Catalogue readers' });
           rolePoliciesRepo.findOne.mockResolvedValue(null);
           // a policy written before this rule existed
-          statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_USER', 'CREATE_USER', 'VIEW_CUSTOMER'] }]);
+          statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_RESOURCE', 'VIEW_CUSTOMER'] }]);
         });
 
-        it('refuses to attach a policy that lists administration codes to any role but SUPER_ADMIN, naming them — and attaches nothing', async () => {
+        it('refuses to attach a policy that lists a platform code to any role but SUPER_ADMIN, naming it — and attaches nothing', async () => {
           rolesRepo.findOne.mockResolvedValue({ id: FINANCE, roleName: 'FINANCE' });
 
-          await expect(service.attachPolicyToRole(FINANCE, 7, 99)).rejects.toThrow(/CREATE_USER, VIEW_USER are administration permissions/);
+          await expect(service.attachPolicyToRole(FINANCE, 7, 99)).rejects.toThrow(/VIEW_RESOURCE is a platform permission/);
 
           expect(rolePoliciesRepo.save).not.toHaveBeenCalled();
           expect(auditService.record).not.toHaveBeenCalled();
@@ -880,9 +993,14 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
           await expect(service.attachPolicyToRole(LOOKALIKE, 7, 99)).rejects.toThrow(BadRequestException);
         });
 
-        it('attaches the same policy to SUPER_ADMIN', async () => {
+        it('attaches a policy of platform codes to SUPER_ADMIN — but not the business code (VIEW_CUSTOMER) that this one also lists', async () => {
           rolesRepo.findOne.mockResolvedValue({ id: SUPER_ADMIN, roleName: 'SUPER_ADMIN' });
 
+          // the policy written before this rule existed also lists a business code: SUPER_ADMIN is the platform administrator and refuses it
+          await expect(service.attachPolicyToRole(SUPER_ADMIN, 7, 99)).rejects.toThrow(/VIEW_CUSTOMER/);
+          expect(rolePoliciesRepo.save).not.toHaveBeenCalled();
+
+          statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_RESOURCE', 'PLATFORM_ADMIN_VIEW'] }]);
           await service.attachPolicyToRole(SUPER_ADMIN, 7, 99);
 
           expect(rolePoliciesRepo.save).toHaveBeenCalledWith({ roleId: SUPER_ADMIN, policyId: 7 });
@@ -890,20 +1008,39 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
 
         it('attaches a policy with business codes only to any role', async () => {
           rolesRepo.findOne.mockResolvedValue({ id: FINANCE, roleName: 'FINANCE' });
-          statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_CUSTOMER', 'TARIFF_VIEW'] }]);
+          statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_CUSTOMER', 'TARIFF_VIEW', 'VIEW_USER'] }]);
 
           await service.attachPolicyToRole(FINANCE, 7, 99);
 
           expect(rolePoliciesRepo.save).toHaveBeenCalledWith({ roleId: FINANCE, policyId: 7 });
         });
+
+        // The predefined business administrator role has exactly one policy — its system policy. Nothing is ever attached to it, or detached from it, by anyone.
+        it('refuses to attach ANY policy to the predefined BUSINESS_ADMIN role — even for a policy of business codes', async () => {
+          rolesRepo.findOne.mockResolvedValue({ id: FINANCE, roleName: 'BUSINESS_ADMIN' });
+          statementsRepo.find.mockResolvedValue([{ effect: 'Allow', actions: ['VIEW_CUSTOMER'] }]);
+
+          await expect(service.attachPolicyToRole(FINANCE, 7, 99)).rejects.toThrow(/BUSINESS_ADMIN is a system-managed role/);
+
+          expect(rolePoliciesRepo.save).not.toHaveBeenCalled();
+        });
+
+        it('refuses to detach a policy from the predefined BUSINESS_ADMIN role — its essential permissions can never be removed', async () => {
+          rolePoliciesRepo.findOne.mockResolvedValue({ roleId: FINANCE, policyId: 7 });
+          rolesRepo.findOne.mockResolvedValue({ id: FINANCE, roleName: 'BUSINESS_ADMIN' });
+
+          await expect(service.detachPolicyFromRole(FINANCE, 7, 99)).rejects.toThrow(/Cannot detach a policy from BUSINESS_ADMIN/);
+
+          expect(rolePoliciesRepo.remove).not.toHaveBeenCalled();
+        });
       });
     });
 
     describe('the resource catalogue', () => {
-      it('flags the administration resources, so the Policy editor can leave them out of its picker (and still read an existing statement)', async () => {
+      it('flags the platform resources (none today), so the Policy editor can leave them out of its picker (and still read an existing statement)', async () => {
         resourcesRepo.find.mockResolvedValue([
           { id: 10, code: 'USER', name: 'Users', displayOrder: 1 },
-          { id: 11, code: 'ROLE', name: 'Roles', displayOrder: 2 },
+          { id: 11, code: 'POLICY', name: 'Policies', displayOrder: 26 },
           { id: 12, code: 'CUSTOMER', name: 'Customers', displayOrder: 11 },
         ]);
         actionsRepo.find.mockResolvedValue([]);
@@ -911,8 +1048,8 @@ describe('IamService — SUPER_ADMIN business-approval restriction', () => {
         const resources = await service.findAllResourcesWithActions();
 
         expect(resources.map((resource) => [resource.code, resource.reservedForSuperAdmin])).toEqual([
-          ['USER', true],
-          ['ROLE', true],
+          ['USER', false],
+          ['POLICY', false],
           ['CUSTOMER', false],
         ]);
       });

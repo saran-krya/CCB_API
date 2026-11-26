@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import {
   Body,
   Controller,
@@ -34,6 +35,7 @@ import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
 @ApiBearerAuth()
 @ApiTags('Registration Requests')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'registration-requests', version: '1' })
 export class RegistrationRequestController {
   constructor(private readonly requests: RegistrationRequestService) {}

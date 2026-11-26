@@ -6,19 +6,14 @@ import { AUDIT_ACTION, AUDIT_MODULE } from '../../../audit/audit.constants';
 import { Actor } from '../../../common/security/actor';
 import { paginate } from '../../../common/utils/pagination.util';
 import { PaginatedResult } from '../../../common/interfaces/paginated-result.interface';
-import { ListSyncExecutionsQueryDto, ListSyncRecordResultsQueryDto } from '../dto/sync-query.dto';
+import { applySort } from '../../../common/utils/sort.util';
+import { ListSyncExecutionsQueryDto, ListSyncRecordResultsQueryDto, SYNC_EXECUTION_SORT_COLUMNS, SYNC_RECORD_RESULT_SORT_COLUMNS } from '../dto/sync-query.dto';
 import { SyncExecutionResponseDto, SyncRecordResultResponseDto } from '../dto/sync.dto';
-import { SyncExecution } from '../entities/sync-execution.entity';
+import { IntegrationConnectionHealthDto } from '../dto/integration-source.dto';
+import { SyncExecution, SyncExecutionStatus } from '../entities/sync-execution.entity';
 import { ConflictResolution, SyncRecordResult } from '../entities/sync-record-result.entity';
+import { BUSINESS_ACCESS, IntegrationAccess, visibleError } from '../integration-source-access';
 
-/** `query.sortBy` is a client-supplied, ordinary string (only `@IsString()`-validated, no allow-list of its
- *  own on `BasePaginationDto`) — spliced directly into an `ORDER BY` clause with no allow-list in front of it
- *  would be a genuine SQL-injection primitive (the identical mistake this codebase's OWN established
- *  convention elsewhere already guards against — see e.g. `tariff.service.ts`'s `SORTABLE_TARIFF_FIELDS`,
- *  `audit-log-query.service.ts`'s `SORT_EXPRESSIONS`, `role.service.ts`'s `sortColumns`). An unrecognized or
- *  absent value always falls back to the given default column instead. */
-const SORTABLE_EXECUTION_FIELDS = new Set(['startedAt', 'finishedAt', 'status', 'triggerType', 'syncType', 'recordsFetched', 'recordsCreated', 'recordsUpdated', 'recordsSkipped', 'recordsFailed']);
-const SORTABLE_RECORD_RESULT_FIELDS = new Set(['createdAt', 'action', 'entityType', 'externalId']);
 
 /**
  * Phase 2's read side — "Sync Monitoring UI" (status, history, failed-record detail) and conflict
@@ -34,19 +29,37 @@ export class SyncQueryService {
     private readonly audit: AuditService,
   ) {}
 
-  async listExecutions(sourceId: number, query: ListSyncExecutionsQueryDto): Promise<PaginatedResult<SyncExecutionResponseDto>> {
-    const sortBy = query.sortBy && SORTABLE_EXECUTION_FIELDS.has(query.sortBy) ? query.sortBy : 'startedAt';
-    const qb = this.executions.createQueryBuilder('e')
-      .where('e.source = :sourceId', { sourceId })
-      .orderBy(`e.${sortBy}`, query.sortOrder ?? 'DESC');
+  /** `access` decides only how a run's TECHNICAL error text is shown (see `visibleError`): it defaults to the restrictive business view, so a caller that forgets it hides the text rather than leaks it. */
+  async listExecutions(sourceId: number, query: ListSyncExecutionsQueryDto, access: IntegrationAccess = BUSINESS_ACCESS): Promise<PaginatedResult<SyncExecutionResponseDto>> {
+    const qb = this.executions.createQueryBuilder('e').where('e.source = :sourceId', { sourceId });
+    // ORDER BY only ever from the allowlist (SYNC_EXECUTION_SORT_COLUMNS); an unknown or absent field sorts by startedAt.
+    applySort(qb, SYNC_EXECUTION_SORT_COLUMNS, query, { key: 'startedAt' });
     const result = await paginate(qb, query);
-    return { ...result, items: result.items.map((item) => this.toExecutionResponse(item, sourceId)) };
+    return { ...result, items: result.items.map((item) => this.toExecutionResponse(item, sourceId, access)) };
   }
 
-  async getExecution(executionId: number): Promise<SyncExecutionResponseDto> {
+  async getExecution(executionId: number, access: IntegrationAccess = BUSINESS_ACCESS): Promise<SyncExecutionResponseDto> {
     const execution = await this.executions.findOne({ where: { id: executionId }, relations: { source: true } });
     if (!execution) throw new NotFoundException('Sync execution not found');
-    return this.toExecutionResponse(execution, execution.source.id);
+    return this.toExecutionResponse(execution, execution.source.id, access);
+  }
+
+  /**
+   * What the connection of a source has done lately, for the platform administrator (the one who owns the connection) — read from the source's LATEST run, so there is no second log and no
+   * second pipeline. `failing` means that run died before it read a single record (the source could not be reached, refused the credentials, or answered something unreadable) and carries
+   * the technical text; a run whose individual RECORDS failed reached the source, so the connection is `ok` and the failure is the business's to read in the sync history.
+   */
+  async connectionHealth(sourceId: number): Promise<IntegrationConnectionHealthDto> {
+    const latest = await this.executions.findOne({
+      where: { source: { id: sourceId } },
+      order: { startedAt: 'DESC' },
+      select: { id: true, status: true, startedAt: true, errorSummary: true },
+    });
+    if (!latest) return { state: 'never', lastAttemptAt: null, lastError: null };
+    const lastAttemptAt = latest.startedAt.toISOString();
+    if (latest.status === SyncExecutionStatus.RUNNING) return { state: 'running', lastAttemptAt, lastError: null };
+    if (latest.status === SyncExecutionStatus.FAILED && latest.errorSummary) return { state: 'failing', lastAttemptAt, lastError: latest.errorSummary };
+    return { state: 'ok', lastAttemptAt, lastError: null };
   }
 
   /** `SyncController.resolveConflict`'s own callback needs this to dispatch to the right hierarchy service —
@@ -58,11 +71,11 @@ export class SyncQueryService {
   }
 
   async listRecordResults(executionId: number, query: ListSyncRecordResultsQueryDto): Promise<PaginatedResult<SyncRecordResultResponseDto>> {
-    const sortBy = query.sortBy && SORTABLE_RECORD_RESULT_FIELDS.has(query.sortBy) ? query.sortBy : 'createdAt';
     const qb = this.recordResults.createQueryBuilder('r')
       .where('r.execution = :executionId', { executionId })
-      .andWhere(query.action ? 'r.action = :action' : '1=1', { action: query.action })
-      .orderBy(`r.${sortBy}`, query.sortOrder ?? 'DESC');
+      .andWhere(query.action ? 'r.action = :action' : '1=1', { action: query.action });
+    // ORDER BY only ever from the allowlist (SYNC_RECORD_RESULT_SORT_COLUMNS); an unknown or absent field sorts by createdAt.
+    applySort(qb, SYNC_RECORD_RESULT_SORT_COLUMNS, query, { key: 'createdAt' });
     const result = await paginate(qb, query);
     return { ...result, items: result.items.map((item) => this.toRecordResultResponse(item, executionId)) };
   }
@@ -112,7 +125,9 @@ export class SyncQueryService {
     return this.toRecordResultResponse(saved, saved.execution.id);
   }
 
-  private toExecutionResponse(execution: SyncExecution, sourceId: number): SyncExecutionResponseDto {
+  /** The one shape an execution leaves the API in. Public because the routes that START a run return it too: the entity a run produces carries the source it loaded — including its encrypted
+   *  connection — so it must never be returned as it is. */
+  toExecutionResponse(execution: SyncExecution, sourceId: number, access: IntegrationAccess): SyncExecutionResponseDto {
     return {
       id: execution.id,
       sourceId,
@@ -127,7 +142,8 @@ export class SyncQueryService {
       recordsUpdated: execution.recordsUpdated,
       recordsSkipped: execution.recordsSkipped,
       recordsFailed: execution.recordsFailed,
-      errorSummary: execution.errorSummary ?? null,
+      // A run's error text is a connection error (it can name a host, a port, an account): the platform administrator's. The business reads the neutral sentence; its records' own errors are shown as they are.
+      errorSummary: visibleError(execution.errorSummary, access),
       triggeredBy: execution.triggeredBy ?? null,
       durationMs: execution.finishedAt ? execution.finishedAt.getTime() - execution.startedAt.getTime() : null,
     };

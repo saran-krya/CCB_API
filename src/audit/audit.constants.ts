@@ -11,10 +11,11 @@ export const AUDIT_MODULE = {
   BILLING_MANAGEMENT: 'BILLING_MANAGEMENT',
   COMMUNITIES: 'communities',
   COOLING_SERVICE_AGREEMENTS: 'cooling_service_agreements',
-  DEVELOPMENTS: 'developments',
   INTEGRATION_SOURCES: 'integration_sources',
-  PHASES: 'phases',
-  PROVIDERS: 'providers',
+  // Development and Phase (module_name 'developments' / 'phases') were retired and nothing writes them any more; the audit trail is
+  // append-only, so the rows they wrote stay readable through the free-text module filter.
+  // Provider Management (module_name 'providers') was retired on 2026-11-16 and nothing writes it any more. The audit
+  // trail is append-only, so rows it wrote while it existed stay readable through the free-text module filter.
   CUSTOMERS: 'customers',
   FIELD_INSPECTION: 'FieldInspection',
   METER: 'Meter',
@@ -27,6 +28,10 @@ export const AUDIT_MODULE = {
   ROLE_PERMISSIONS: 'role_permissions',
   ROLE_POLICIES: 'role_policies',
   ROLES: 'roles',
+  /** Manual SFTP ingestion (run-now, single-file ingest) — the nightly cron is recorded in task_run_logs, not here. */
+  SFTP: 'sftp',
+  /** Meter reading sources (Integration Management): registering, configuring, testing, running, pausing and reviewing conflicts. */
+  READING_SOURCE: 'reading_sources',
   TARIFF: 'Tariff',
   UNITS: 'units',
   USER_INLINE_POLICIES: 'user_inline_policies',
@@ -34,10 +39,26 @@ export const AUDIT_MODULE = {
   USERS: 'users',
   /** Sign-in, lock-out, access-denied and other security events (SecurityEventService). */
   SECURITY: 'security',
+  /** The initial application setup: the first SUPER_ADMIN, the first BUSINESS_ADMIN, the completion of the setup (modules/setup). */
+  SETUP: 'setup',
   /** Lookup Field Master (list-of-values) changes. */
   LOV: 'lov',
   /** Module Catalog changes (modules, sub-modules, screens): what appears in every user's menu. */
   MODULE_CATALOG: 'module_catalog',
+  // The module names below are written through each feature's own constant (the string is the same); they are listed here so that audit-scope.ts can say, in one place, which
+  // audit trail — the platform's or the business's — each module's rows belong to.
+  /** The mail server settings (SMTP_SETTINGS_AUDIT_MODULE). */
+  SMTP_SETTINGS: 'smtp_settings',
+  /** Company name, logo and colours (APP_BRANDING_AUDIT_MODULE). */
+  APP_BRANDING: 'app_branding',
+  /** The global sign-in / password / lock-out policy (SecurityPolicyService). */
+  SECURITY_POLICY: 'security_policy',
+  /** Staff and customer account invitations (INVITATION_AUDIT_MODULE). */
+  ACCOUNT_INVITATIONS: 'account_invitations',
+  /** E-mail templates (EMAIL_TEMPLATE_AUDIT_MODULE). */
+  EMAIL_TEMPLATES: 'email_templates',
+  /** The template each e-mail event sends (EMAIL_EVENT_AUDIT_MODULE). */
+  EMAIL_EVENT_BINDINGS: 'email_event_bindings',
 };
 
 /** The `action` verbs used by more than one audit entry (create / update / delete / approve, activate / deactivate and the
@@ -52,6 +73,47 @@ export const AUDIT_ACTION = {
   IMPORT: 'IMPORT',
   IMPORT_FAILED: 'IMPORT_FAILED',
 };
+
+/** The `action` verbs written under AUDIT_MODULE.SFTP: a person started an ingestion by hand (it writes real readings, so it is attributed). */
+export const SFTP_AUDIT_ACTION = {
+  RUN_NOW: 'RUN_NOW',
+  TEST_INGEST: 'TEST_INGEST',
+} as const;
+
+/** The `action` verbs written under AUDIT_MODULE.READING_SOURCE (`entityId` = the source, or the conflict for CONFLICT_RESOLVE). Credentials are never part of any entry: only the
+ *  NAMES of the settings that changed. The plain CREATE / UPDATE / DELETE verbs record the source's own details. */
+export const READING_SOURCE_AUDIT_ACTION = {
+  ENABLE: 'ENABLE',
+  DISABLE: 'DISABLE',
+  PAUSE: 'PAUSE',
+  RESUME: 'RESUME',
+  TEST_CONNECTION: 'TEST_CONNECTION',
+  RUN: 'RUN',
+  WEBHOOK_SECRET: 'WEBHOOK_SECRET',
+  ALLOWLIST: 'ALLOWLIST',
+  PURGE_RAW: 'PURGE_RAW',
+  RAW_DOWNLOAD: 'RAW_DOWNLOAD',
+  ALIAS_ADD: 'ALIAS_ADD',
+  ALIAS_REMOVE: 'ALIAS_REMOVE',
+  CONFLICT_RESOLVE: 'CONFLICT_RESOLVE',
+  /** External meter master import: an import (entityId = the import), a record decided by hand or refused (entityId = the record), matching re-run (entityId = the source). */
+  METER_IMPORT: 'METER_IMPORT',
+  METER_MAP_MANUAL: 'METER_MAP_MANUAL',
+  METER_MAP_REJECT: 'METER_MAP_REJECT',
+  METER_MAP_REMATCH: 'METER_MAP_REMATCH',
+} as const;
+
+/** The `action` verbs written under AUDIT_MODULE.METER for the life of a sub meter on a unit (`entityId` = the sub meter): mapped to a unit,
+ *  taken off it, replaced by another meter, commissioned. The plain CREATE / UPDATE verbs keep recording edits of the meter's own details. */
+export const METER_AUDIT_ACTION = {
+  MAP: 'MAP',
+  UNMAP: 'UNMAP',
+  REPLACE: 'REPLACE',
+  COMMISSION: 'COMMISSION',
+  /** A reading that was never recorded for an assignment (the final reading of a meter that came off a unit, the opening reading of one that took it over) was filled in
+   *  afterwards. `entityId` = the sub meter; `newValue` carries the assignment, the reading(s) and the reason. */
+  RECORD_READING: 'RECORD_READING',
+} as const;
 
 /** The `action` verbs of the SELF-SERVICE password flow (AuthService.changePassword), written under AUDIT_MODULE.USERS for a
  *  staff user or AUDIT_MODULE.CUSTOMERS for a portal account, with the account itself as `entityId`. They are credential

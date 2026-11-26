@@ -8,7 +8,19 @@ import {
   initialSuperAdminProtectedMessage,
   isSuperAdminActor,
 } from './actor';
-import { ADMINISTRATOR_ROLES, administratorRolesAmong, canonicalRoleName, isAdministratorRoleName, isReservedRoleName } from './administrator-roles';
+import {
+  ADMINISTRATOR_ROLES,
+  administratorRolesAmong,
+  canonicalRoleName,
+  exactRoleName,
+  isAdministratorRoleName,
+  isBusinessAdministratorRoleName,
+  isOwnerPolicyName,
+  isReservedRoleName,
+  isReservedRoleNameLookAlike,
+  OWNER_POLICY_NAME,
+  PREDEFINED_ROLE_NAMES,
+} from './administrator-roles';
 
 // Pure logic only: no database, no server, no file system. Written to be RUN LATER, by the people who will verify the implementation.
 // A customer's CCB installation has ONE administrator role: SUPER_ADMIN, the customer's own highest administrator. A delegated
@@ -20,9 +32,17 @@ const superAdmin = (id: number): Actor => ({ kind: 'user', id, roleNames: ['SUPE
 const delegatedAdmin = (id: number): Actor => ({ kind: 'user', id, roleNames: ['ADMIN'] });
 
 describe('the administrator role', () => {
-  it('is exactly one predefined role, SUPER_ADMIN — no GLOBAL_ADMIN and no CLIENT_ADMIN exist', () => {
-    expect(ROLES).toEqual({ SUPER_ADMIN: 'SUPER_ADMIN' });
+  it('has exactly three predefined roles — SUPER_ADMIN (the one fixed owner, both areas), SYSTEM_ADMIN (System Administration) and BUSINESS_ADMIN (Business Administration) — and only SUPER_ADMIN is the ADMINISTRATOR role; no GLOBAL_ADMIN and no CLIENT_ADMIN exist', () => {
+    expect(ROLES).toEqual({ SUPER_ADMIN: 'SUPER_ADMIN', SYSTEM_ADMIN: 'SYSTEM_ADMIN', BUSINESS_ADMIN: 'BUSINESS_ADMIN' });
     expect(ADMINISTRATOR_ROLES).toEqual(['SUPER_ADMIN']);
+  });
+
+  it("names the owner's system policy by the EXACT stored name — a look-alike is an ordinary policy", () => {
+    expect(OWNER_POLICY_NAME).toBe('SUPER_ADMIN Policy');
+    expect(isOwnerPolicyName('SUPER_ADMIN Policy')).toBe(true);
+    for (const lookAlike of ['super_admin policy', 'SUPER_ADMIN policy', 'SYSTEM_ADMIN Policy', 'BUSINESS_ADMIN Policy', ' SUPER_ADMIN Policy', '', null, undefined]) {
+      expect(isOwnerPolicyName(lookAlike)).toBe(false);
+    }
   });
 
   it('is recognised by EXACT name only — the database compares role names loosely, so a look-alike must never pass as an administrator', () => {
@@ -101,9 +121,25 @@ describe('isReservedRoleName / canonicalRoleName — the reserved-name check eve
   });
 
   it('does not match an unrelated or merely similar-looking name', () => {
-    for (const name of ['ADMIN', 'GLOBAL_ADMIN', 'CLIENT_ADMIN', 'FINANCE', 'SUPERADMIN', 'SUPER-ADMIN', '']) {
+    for (const name of ['ADMIN', 'GLOBAL_ADMIN', 'CLIENT_ADMIN', 'FINANCE', 'SUPERADMIN', 'SUPER-ADMIN', 'BUSINESSADMIN', 'BUSINESS-ADMIN', '']) {
       expect(isReservedRoleName(name)).toBe(false);
     }
+  });
+
+  it('reserves BUSINESS_ADMIN, the predefined business administrator, and its look-alikes exactly like SUPER_ADMIN', () => {
+    for (const name of ['BUSINESS_ADMIN', 'business_admin', 'Business_Admin', ' BUSINESS_ADMIN ', 'BUSINESS_ADMİN', 'ＢＵＳＩＮＥＳＳ＿ＡＤＭＩＮ']) {
+      expect(isReservedRoleName(name)).toBe(true);
+    }
+  });
+
+  it('BUSINESS_ADMIN is NOT an administrator role: it bypasses no @Roles check and is matched on the exact name only', () => {
+    expect(isAdministratorRoleName('BUSINESS_ADMIN')).toBe(false);
+    expect(isBusinessAdministratorRoleName('BUSINESS_ADMIN')).toBe(true);
+    expect(isBusinessAdministratorRoleName('business_admin')).toBe(false);
+    expect(isBusinessAdministratorRoleName('SUPER_ADMIN')).toBe(false);
+    expect(isBusinessAdministratorRoleName(undefined)).toBe(false);
+    expect(administratorRolesAmong(['BUSINESS_ADMIN'])).toEqual([]);
+    expect(PREDEFINED_ROLE_NAMES).toEqual(['SUPER_ADMIN', 'SYSTEM_ADMIN', 'BUSINESS_ADMIN']);
   });
 
   it('is false for undefined (a create/rename with no requested name at all)', () => {
@@ -115,5 +151,39 @@ describe('isReservedRoleName / canonicalRoleName — the reserved-name check eve
     for (const lookAlike of ['super_admin', 'SUPER_ADMİN', 'super_admín', ' SUPER_ADMIN ']) {
       expect(canonicalRoleName(lookAlike)).toBe(key);
     }
+  });
+});
+
+// THE ONE MECHANISM (see the top of administrator-roles.ts): identity is exact, a by-name lookup is exact, and only a write that would CREATE or RENAME into a name is compared on the normalised form.
+// A stored look-alike is therefore an ordinary business role — never a platform role, never protected — and the audit names it so an administrator can rename it.
+describe('isReservedRoleNameLookAlike — a stored name that reads like a reserved one without being it', () => {
+  it('names a case, accent, full-width or padded look-alike of either predefined role', () => {
+    for (const stored of ['super_admin', 'Super_Admin', 'SUPER_ADMİN', ' SUPER_ADMIN', 'ＳＵＰＥＲ＿ＡＤＭＩＮ', 'business_admin', 'Business_Admin']) {
+      expect(isReservedRoleNameLookAlike(stored)).toBe(true);
+    }
+  });
+
+  it('is false for the reserved names themselves and for every unrelated or merely similar name — no fuzzy matching, so no business role is taken for a protected one', () => {
+    for (const stored of ['SUPER_ADMIN', 'BUSINESS_ADMIN', 'ADMIN', 'FINANCE', 'Super Admin Assistant', 'SUPER_ADMIN_ASSISTANT', 'SUPER-ADMIN', 'SUPERADMIN', 'Billing Admin', '']) {
+      expect(isReservedRoleNameLookAlike(stored)).toBe(false);
+    }
+    expect(isReservedRoleNameLookAlike(undefined)).toBe(false);
+  });
+
+  it('a look-alike is NOT an administrator by identity — the exact checks refuse it', () => {
+    for (const stored of ['super_admin', 'SUPER_ADMİN', 'ＳＵＰＥＲ＿ＡＤＭＩＮ']) {
+      expect(isReservedRoleNameLookAlike(stored)).toBe(true);
+      expect(isAdministratorRoleName(stored)).toBe(false);
+      expect(isBusinessAdministratorRoleName(stored)).toBe(false);
+    }
+  });
+});
+
+describe('exactRoleName — the lookup of a protected role by name is exact, whatever the database collation', () => {
+  it('is a BINARY comparison that carries the name', () => {
+    const operator = exactRoleName('SUPER_ADMIN');
+    expect(operator.type).toBe('raw');
+    expect(operator.objectLiteralParameters).toEqual({ exactRoleName: 'SUPER_ADMIN' });
+    expect(operator.getSql?.('role.roleName')).toBe('BINARY role.roleName = :exactRoleName');
   });
 });

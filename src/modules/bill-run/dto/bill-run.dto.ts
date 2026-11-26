@@ -13,7 +13,14 @@ import {
   Min,
 } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
+import { SortableBy } from '../../../common/dto/sortable-by.decorator';
+import { aliasColumns } from '../../../common/utils/sort.util';
 import { BillRunStatus } from '../entities/bill-run.entity';
+
+/** The fields the Bill Run request lists (the register and "my requests") can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. */
+export const BILL_RUN_SORT_COLUMNS = aliasColumns('br', ['createdAt', 'submittedOn', 'status']);
+/** What the Bill Run `search` looks in — every word must match one of these. */
+export const BILL_RUN_SEARCH_COLUMNS = ['br.business_code', 'property.property_name'] as const;
 
 export class SubmitBillRunDto {
   @ApiProperty()
@@ -99,6 +106,9 @@ export class RejectBillRunDto {
 }
 
 export class BillRunQueryDto extends BasePaginationDto {
+  @SortableBy(BILL_RUN_SORT_COLUMNS)
+  override sortBy?: string;
+
   @ApiPropertyOptional()
   @IsOptional()
   @IsInt()
@@ -135,6 +145,17 @@ export class BillRunQueryDto extends BasePaginationDto {
   @IsOptional()
   @IsDateString()
   periodTo?: string;
+}
+
+/** GET /bill-runs/mine — the caller's OWN submissions only (the scope is the caller, never a parameter), so the one filter is the status. */
+export class MyBillRunRequestQueryDto extends BasePaginationDto {
+  @SortableBy(BILL_RUN_SORT_COLUMNS)
+  override sortBy?: string;
+
+  @ApiPropertyOptional({ enum: BillRunStatus })
+  @IsOptional()
+  @IsEnum(BillRunStatus)
+  status?: BillRunStatus;
 }
 
 // Global Past Billing Overview — one row per (property, missed/historical cycle version), estate-

@@ -1,15 +1,18 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Authenticated } from '../../common/decorators/authenticated.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { ApiResponseDto } from '../../common/dto/api-response.dto';
+import { actorFrom, workingScope } from '../../common/security/actor';
 import { GlobalSearchQueryDto } from './dto/global-search-query.dto';
 import { GlobalSearchResponseDataDto } from './dto/global-search-response.dto';
 import { GlobalSearchService } from './global-search.service';
 
 @ApiBearerAuth()
 @ApiTags('Global Search')
+@RouteScope(ROUTE_SCOPE.SHARED)
 @Controller({ path: 'global-search', version: '1' })
 export class GlobalSearchController {
   constructor(private readonly globalSearch: GlobalSearchService) {}
@@ -30,7 +33,8 @@ export class GlobalSearchController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<ApiResponseDto<GlobalSearchResponseDataDto>> {
     const roleIds = user.roleIds?.length ? user.roleIds : [user.roleId];
-    const data = await this.globalSearch.search(query.q, query.limit ?? 10, roleIds, user.sub);
+    // The area this request works in: the SUPER_ADMIN's ACTIVE CONTEXT (RouteScopeGuard guarantees it named one), everybody else's own.
+    const data = await this.globalSearch.search(query.q, query.limit ?? 10, roleIds, user.sub, workingScope(actorFrom(user)));
     return { success: true, message: 'OK', data };
   }
 }

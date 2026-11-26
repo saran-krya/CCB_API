@@ -24,6 +24,8 @@ describe('BootstrapService — Super Admin seeding', () => {
   let ensureSteps: Record<string, { ensureCriticalDefaults: jest.Mock }>;
   let iamService: { ensureResourceCatalog: jest.Mock; ensureAdminPolicyGrants: jest.Mock };
   let rolePermissionsService: { ensureAdminGrants: jest.Mock };
+  let businessAdminProvisioning: { ensureBusinessAdminRole: jest.Mock };
+  let systemAdminProvisioning: { ensureSystemAdminRole: jest.Mock };
   const manager = { create: jest.fn(), save: jest.fn(), findOne: jest.fn() };
 
   // A password that satisfies the policy (12+ characters, three character types, not one repeated character).
@@ -51,6 +53,8 @@ describe('BootstrapService — Super Admin seeding', () => {
     ensureSteps = { lov: step(), attribute: step(), pModules: step(), subModules: step(), screens: step(), actions: step(), documentRules: step() };
     iamService = { ensureResourceCatalog: jest.fn().mockResolvedValue(undefined), ensureAdminPolicyGrants: jest.fn().mockResolvedValue(undefined) };
     rolePermissionsService = { ensureAdminGrants: jest.fn().mockResolvedValue(undefined) };
+    businessAdminProvisioning = { ensureBusinessAdminRole: jest.fn().mockResolvedValue({ state: 'synced', holderCount: 0 }) };
+    systemAdminProvisioning = { ensureSystemAdminRole: jest.fn().mockResolvedValue({ state: 'synced', holderCount: 0 }) };
 
     (bcrypt.hash as jest.Mock).mockClear();
     manager.create.mockReset().mockImplementation((_entity: unknown, data: object) => ({ ...data }));
@@ -71,6 +75,8 @@ describe('BootstrapService — Super Admin seeding', () => {
       ensureSteps.documentRules as any,
       userRoleService as any,
       iamService as any,
+      businessAdminProvisioning as any,
+      systemAdminProvisioning as any,
     );
   });
 

@@ -1,3 +1,4 @@
+import { RBAC_SCOPE } from '../../common/constants/rbac-scope.constants';
 import { GlobalSearchService } from './global-search.service';
 import { GlobalSearchProvider, GlobalSearchResultItem, SearchAuthContext } from './interfaces/search-provider.interface';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
@@ -100,7 +101,8 @@ describe('GlobalSearchService', () => {
 
     await service.search('term', 7, [1]);
 
-    expect(provider.search).toHaveBeenCalledWith('term', 7);
+    // the third argument is the caller's auth / scope context (iam-search-scope.util): the limit itself is passed through unchanged
+    expect(provider.search).toHaveBeenCalledWith('term', 7, expect.objectContaining({ isSuperAdmin: false, iamScope: 'business' }));
   });
 
   it('resolves granted action codes and SUPER_ADMIN status from the live roleIds exactly once, and hands both to every provider’s isEnabledFor', async () => {
@@ -116,7 +118,7 @@ describe('GlobalSearchService', () => {
     });
     const service = makeService([provider]);
 
-    await service.search('term', 10, [5, 6], 99);
+    await service.search('term', 10, [5, 6], 99, RBAC_SCOPE.BUSINESS); // the SUPER_ADMIN searches in the context its request names
 
     expect(rolePermissions.getMyActionCodesForRoles).toHaveBeenCalledWith([5, 6], 99);
     expect(rolePermissions.anyRoleIsAdministrator).toHaveBeenCalledWith([5, 6]);

@@ -23,11 +23,10 @@ export class Property extends BaseEntity {
   @JoinColumn({ name: 'community_id' })
   community!: Community;
 
-  // Optional, narrower scope on top of the mandatory Community above — unset for every Property
-  // that doesn't use the Development/Phase subdivision (the default, and the only option before
-  // this column existed). See Phase entity's own doc comment for the consistency rule this is
-  // validated against (PropertyService: the phase's development's community must equal this
-  // property's own community).
+  // ARCHIVE ONLY — Development and Phase were removed from CCB (the hierarchy is Community -> Property -> Unit); nothing reads or
+  // writes this any more. The mapping is kept so TypeORM's metadata stays identical to the database: `properties.phase_id` (nullable,
+  // with its foreign key) still exists and still holds whatever it held, and a schema sync or `migration:generate` must never propose
+  // dropping that column. See docs/DEVELOPMENT_PHASE_RETIREMENT.md.
   @ManyToOne(() => Phase, (phase) => phase.properties, { nullable: true })
   @JoinColumn({ name: 'phase_id' })
   phase?: Phase | null;

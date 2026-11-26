@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -6,14 +6,18 @@ import { AuditService } from '../../audit/audit.service';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { LOCK_MODE } from '../../common/constants/database.constants';
 import { isDuplicateKeyError } from '../../common/utils/db-error.util';
-import { likeContainsPattern } from '../../common/utils/search-text.util';
+import { applySearch } from '../../common/utils/search-text.util';
 import { MailService } from '../../mail/mail.service';
 import { AttributeService } from '../attribute/attribute.service';
 import { Attribute, AttributeScope, AttributeValueType } from '../attribute/entities/attribute.entity';
-import { INVITATION_LIFETIME_HOURS, INVITATION_WEB_PATH } from '../account-invitation/account-invitation.constants';
 import { User } from '../user/entities/user.entity';
 import { UserService } from '../user/user.service';
 import { DEFAULT_EMAIL_TEMPLATES, DefaultEmailTemplate, findDefaultTemplate } from './default-templates';
+import { EmailEventBindingService } from './email-event-binding.service';
+import { EmailTemplateScopeService } from './email-template-scope.service';
+import { EMAIL_EVENT_MESSAGE } from './email-event.constants';
+import { EmailSampleContext, findEmailEvent, generalSampleValues, sampleValuesFor, unsupportedPlaceholders } from './email-events';
+import { UsableTemplate } from './email-template-resolution';
 import { isSupersededDefaultBody } from './legacy-default-bodies';
 import {
   DEFAULT_BUTTON_COLOR,
@@ -26,7 +30,7 @@ import {
 } from './email-branding';
 import {
   CreateEmailTemplateDto,
-  EmailContentDto,
+  EmailPreviewDto,
   EmailTemplateQueryDto,
   UpdateEmailSettingsDto,
   UpdateEmailTemplateDto,
@@ -50,7 +54,7 @@ import {
 import { EmailTemplate } from './entities/email-template.entity';
 import { EmailTemplateVersion } from './entities/email-template-version.entity';
 import { EmailHtmlSanitizer } from './html-sanitizer';
-import { formatExpiryTime, maskEmailAddress } from './mail-text.util';
+import { maskEmailAddress } from './mail-text.util';
 import { RenderableTemplate, RenderedEmail, TemplateValues, findUnknownPlaceholders, renderEmail } from './template-renderer';
 
 export interface EmailTemplateView {
@@ -165,6 +169,10 @@ export class EmailTemplateService implements OnModuleInit {
     private readonly users: UserService,
     private readonly config: ConfigService,
     private readonly dataSource: DataSource,
+    /** Which events use which template — asked before a template that is in use is saved. Optional only so a unit test can build the service without it. */
+    @Optional() private readonly bindings?: EmailEventBindingService,
+    /** Classifies the built-in templates as System or Business at start, once the scope column exists. Optional only so a unit test can build the service without it. */
+    @Optional() private readonly scopes?: EmailTemplateScopeService,
   ) {}
 
   /** Writes the built-in templates that are not stored yet, and moves a stored one that was never edited to the current built-in design (see
@@ -173,6 +181,8 @@ export class EmailTemplateService implements OnModuleInit {
   async onModuleInit(): Promise<void> {
     try {
       await this.ensureDefaults();
+      // Idempotent, and a no-op until the staged scope migration has been applied: the built-in templates are classified from the events that send them.
+      await this.scopes?.backfillBuiltIns();
     } catch (error) {
       this.logger.error(`The default e-mail templates could not be written: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -241,10 +251,8 @@ export class EmailTemplateService implements OnModuleInit {
     if (query.locale) qb.andWhere('t.locale = :locale', { locale: query.locale });
     if (query.key) qb.andWhere('t.key = :key', { key: query.key });
     if (query.active) qb.andWhere('t.isActive = :active', { active: query.active === 'true' });
-    if (query.search) {
-      // % and _ typed in the search box are literal characters, as in every other list of this project.
-      qb.andWhere('(t.name LIKE :search OR t.key LIKE :search OR t.subject LIKE :search)', { search: likeContainsPattern(query.search) });
-    }
+    // Every word must be found in the name, key or subject; % and _ typed in the search box are literal characters, as in every other list of this project.
+    applySearch(qb, ['t.name', 't.key', 't.subject'], query.search);
     return (await qb.getMany()).map((row) => this.toView(row));
   }
 
@@ -257,6 +265,7 @@ export class EmailTemplateService implements OnModuleInit {
     if (taken) throw new ConflictException(EMAIL_TEMPLATE_MESSAGE.KEY_TAKEN);
 
     const content = this.prepare(dto);
+    await this.assertCompatibleWithEvents(dto.key, content);
     let saved: EmailTemplate;
     try {
       saved = await this.templates.save(
@@ -320,6 +329,8 @@ export class EmailTemplateService implements OnModuleInit {
         nextBodyHtml = content.bodyHtml;
         nextBodyText = content.bodyText;
       }
+      // A template an event uses may only say what that event supplies: checked against every event that uses (or falls back to) this key.
+      if (changed.length > 0) await this.assertCompatibleWithEvents(template.key, { subject: nextSubject, bodyHtml: nextBodyHtml, bodyText: nextBodyText });
       let nextName = template.name;
       if (dto.name !== undefined && dto.name !== template.name) {
         nextName = dto.name;
@@ -356,20 +367,35 @@ export class EmailTemplateService implements OnModuleInit {
     });
   }
 
+  /**
+   * Switches a template on or off. Like update(), the state it is about to replace is saved as a version first — in the SAME transaction as the
+   * change, with the row read under a lock — and only when the state really changes, so the Enabled switch is as undoable as an edit. (The audit
+   * row still says who switched it, and when.)
+   */
   async setActive(id: number, isActive: boolean, principal: AuthenticatedUser): Promise<EmailTemplateView> {
-    const template = await this.findEntity(id);
-    if (template.isActive === isActive) return this.toView(template);
-    template.isActive = isActive;
-    template.updatedBy = principal.sub;
-    const saved = await this.templates.save(template);
-    await this.audit.record({
-      moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
-      entityId: saved.id,
-      action: isActive ? EMAIL_TEMPLATE_AUDIT_ACTION.ACTIVATED : EMAIL_TEMPLATE_AUDIT_ACTION.DEACTIVATED,
-      newValue: { key: saved.key, locale: saved.locale },
-      performedBy: principal.sub,
+    return this.dataSource.transaction(async (manager) => {
+      const repo = manager.getRepository(EmailTemplate);
+      const template = await repo.createQueryBuilder('t').where('t.id = :id', { id }).setLock(LOCK_MODE.PESSIMISTIC_WRITE).getOne();
+      if (!template) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.NOT_FOUND);
+      if (template.isActive === isActive) return this.toView(template);
+
+      await this.snapshotVersion(manager, template, principal.sub);
+
+      template.isActive = isActive;
+      template.updatedBy = principal.sub;
+      const saved = await repo.save(template);
+      await this.audit.record(
+        {
+          moduleName: EMAIL_TEMPLATE_AUDIT_MODULE,
+          entityId: saved.id,
+          action: isActive ? EMAIL_TEMPLATE_AUDIT_ACTION.ACTIVATED : EMAIL_TEMPLATE_AUDIT_ACTION.DEACTIVATED,
+          newValue: { key: saved.key, locale: saved.locale },
+          performedBy: principal.sub,
+        },
+        manager,
+      );
+      return this.toView(saved);
     });
-    return this.toView(saved);
   }
 
   /** Puts a built-in template back to its shipped subject and body (and switches it on). This overwrites
@@ -456,6 +482,9 @@ export class EmailTemplateService implements OnModuleInit {
       const version = await manager.getRepository(EmailTemplateVersion).findOne({ where: { id: versionId, templateId: id } });
       if (!version) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.VERSION_NOT_FOUND);
 
+      // An old version may use a placeholder an event that uses this template no longer supplies: it is not restored into a state that sends blanks.
+      await this.assertCompatibleWithEvents(template.key, { subject: version.subject, bodyHtml: version.bodyHtml, bodyText: version.bodyText });
+
       // What is current right now — about to be replaced — becomes a version of its own first.
       await this.snapshotVersion(manager, template, principal.sub);
 
@@ -539,22 +568,24 @@ export class EmailTemplateService implements OnModuleInit {
   }
 
   /** What a message would look like, rendered exactly as it would be sent (sanitised, sample values, escaped, in the layout). */
-  async preview(dto: EmailContentDto): Promise<EmailPreview> {
+  async preview(dto: EmailPreviewDto): Promise<EmailPreview> {
     const content = this.prepare(dto);
+    const values = this.previewValues(dto, content);
     const branding = await this.brandingForMessage(dto.locale);
-    const rendered = renderEmail(content, this.sampleValues(dto.locale), { locale: dto.locale, branding });
+    const rendered = renderEmail(content, values, { locale: dto.locale, branding });
     return { ...rendered, locale: dto.locale, direction: isRtlLocale(dto.locale) ? 'rtl' : 'ltr' };
   }
 
   /** Sends the rendered sample to the signed-in administrator's OWN address and nobody else's — the address is read from their account, never
    *  taken from the request. */
-  async sendTest(dto: EmailContentDto, principal: AuthenticatedUser): Promise<{ sent: boolean; error?: string; to: string }> {
+  async sendTest(dto: EmailPreviewDto, principal: AuthenticatedUser): Promise<{ sent: boolean; error?: string; to: string }> {
     const content = this.prepare(dto);
     const account = await this.users.findOne(principal.sub);
     if (!account.email) throw new BadRequestException(EMAIL_TEMPLATE_MESSAGE.NO_ADDRESS);
 
+    const values = this.previewValues(dto, content);
     const branding = await this.brandingForMessage(dto.locale);
-    const rendered = renderEmail(content, this.sampleValues(dto.locale), { locale: dto.locale, branding });
+    const rendered = renderEmail(content, values, { locale: dto.locale, branding });
     const result = await this.mail.send({
       to: account.email,
       subject: `[Test] ${rendered.subject}`,
@@ -731,12 +762,51 @@ export class EmailTemplateService implements OnModuleInit {
 
   /** The template to send for `key` in `locale`. */
   private async resolve(key: string, locale: string): Promise<RenderableTemplate & { locale: string }> {
-    const stored = await this.templates.findOne({ where: { key, locale, isActive: true } });
-    if (stored) return { subject: stored.subject, bodyHtml: stored.bodyHtml, bodyText: stored.bodyText, locale: stored.locale };
+    const usable = (await this.findUsable(key, locale)) ?? (await this.findUsable(key, DEFAULT_EMAIL_LOCALE));
+    if (!usable) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.NO_DEFAULT);
+    return usable;
+  }
 
-    const builtIn = findDefaultTemplate(key, locale) ?? findDefaultTemplate(key, DEFAULT_EMAIL_LOCALE);
-    if (!builtIn) throw new NotFoundException(EMAIL_TEMPLATE_MESSAGE.NO_DEFAULT);
-    return { subject: builtIn.subject, bodyHtml: builtIn.bodyHtml, bodyText: null, locale: builtIn.locale };
+  /**
+   * The template of `key` in `locale` that can be sent right now: the ACTIVE stored row (possibly edited), otherwise the built-in text of that key and
+   * language, otherwise null. An inactive stored row is ignored — a built-in template then goes out in its shipped words; a custom one is simply
+   * not usable. Never throws for a missing template (the caller decides what to do next: EmailDispatchService walks the assigned → default order).
+   */
+  async findUsable(key: string, locale: string): Promise<UsableTemplate | null> {
+    const stored = await this.templates.findOne({ where: { key, locale, isActive: true } });
+    if (stored) return { key, locale: stored.locale, subject: stored.subject, bodyHtml: stored.bodyHtml, bodyText: stored.bodyText, source: 'stored' };
+    const shipped = findDefaultTemplate(key, locale);
+    if (shipped) return { key, locale: shipped.locale, subject: shipped.subject, bodyHtml: shipped.bodyHtml, bodyText: null, source: 'shipped' };
+    return null;
+  }
+
+  /** Renders an already chosen template with the current branding. Does not sanitise (saved HTML was sanitised when it was saved). */
+  async renderUsable(template: UsableTemplate, values: TemplateValues): Promise<RenderedEmail> {
+    const branding = await this.brandingForMessage(template.locale);
+    return renderEmail(template, values, { locale: template.locale, branding });
+  }
+
+  /** What a sample link and sample date are written from: the language, the portal address and "now". */
+  sampleContext(locale: string): EmailSampleContext {
+    return { locale: locale === 'ar' ? 'ar' : 'en', portalBaseUrl: this.sampleBaseUrl(), now: new Date() };
+  }
+
+  /** The values of a preview or a test send: the selected event's own samples (and its contract is enforced), or a sample of every placeholder. */
+  private previewValues(dto: EmailPreviewDto, content: { subject: string; bodyHtml: string; bodyText: string | null }): Record<string, string> {
+    const context = this.sampleContext(dto.locale);
+    if (!dto.eventCode) return generalSampleValues(context);
+    const event = findEmailEvent(dto.eventCode);
+    if (!event) throw new BadRequestException(EMAIL_EVENT_MESSAGE.UNKNOWN_EVENT);
+    if (event.reserved) throw new BadRequestException(EMAIL_EVENT_MESSAGE.RESERVED);
+    const unsupported = unsupportedPlaceholders(event, content.subject, content.bodyHtml, content.bodyText);
+    if (unsupported.length > 0) throw new BadRequestException(EMAIL_EVENT_MESSAGE.INCOMPATIBLE_PREVIEW(unsupported, event.label, event.code));
+    return sampleValuesFor(event, context);
+  }
+
+  /** Refuses content a template that an event uses may not carry (see EmailEventBindingService.assertContentCompatible). */
+  private async assertCompatibleWithEvents(key: string, content: { subject: string; bodyHtml: string; bodyText: string | null }): Promise<void> {
+    if (!this.bindings) return;
+    await this.bindings.assertContentCompatible(key, [content.subject, content.bodyHtml, content.bodyText]);
   }
 
   /** Cleans the HTML (503 when the sanitizer package is missing), then refuses unknown placeholders in the subject, the cleaned HTML or the text. */
@@ -752,24 +822,6 @@ export class EmailTemplateService implements OnModuleInit {
     const unknown = findUnknownPlaceholders(content.subject, bodyHtml, bodyText);
     if (unknown.length > 0) throw new BadRequestException(EMAIL_TEMPLATE_MESSAGE.UNKNOWN_PLACEHOLDERS(unknown));
     return { subject: content.subject, bodyHtml, bodyText };
-  }
-
-  /** Example values for a preview or a test send. The link is a sample that does not work; nothing real is issued. */
-  private sampleValues(locale: string): Record<string, string> {
-    const arabic = locale === 'ar';
-    const base = this.sampleBaseUrl();
-    return {
-      firstName: arabic ? 'سارة' : 'Sara',
-      lastName: arabic ? 'أحمد' : 'Ahmed',
-      email: 'sara.ahmed@example.com',
-      invitedBy: arabic ? 'مدير النظام' : 'System Administrator',
-      invitationLink: `${base}${INVITATION_WEB_PATH.ACCEPT}?token=SAMPLE-LINK-THAT-DOES-NOT-WORK`,
-      expiryTime: formatExpiryTime(new Date(Date.now() + INVITATION_LIFETIME_HOURS * 60 * 60 * 1000), INVITATION_LIFETIME_HOURS, locale),
-      signInLink: `${base}${INVITATION_WEB_PATH.SIGN_IN}`,
-      // The company name and the button colour are the branding's, supplied by the renderer.
-      customerReference: 'CUST-000123',
-      depositAmount: 'AED 1,000.00',
-    };
   }
 
   private sampleBaseUrl(): string {

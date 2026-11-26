@@ -1,8 +1,10 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Controller, Get, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { ROLES } from '../../common/constants/global';
+import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { Authenticated } from '../../common/decorators/authenticated.decorator';
-import { Roles } from '../../common/decorators/roles.decorator';
+import { BusinessOnly } from '../../common/decorators/business-only.decorator';
+import { Permission } from '../../common/decorators/permission.decorator';
 import { DashboardService } from './dashboard.service';
 import { DashboardConsumptionQueryDto } from './dto/dashboard-query.dto';
 import { PlatformDashboardResponse } from './dto/platform-dashboard-response.dto';
@@ -25,14 +27,19 @@ import { PlatformDashboardService } from './platform-dashboard.service';
  * If a future requirement needs role-scoped dashboard data, that is a product decision (which roles,
  * which widgets) this comment cannot make — add the real `Action` row(s) first, then `@Permission`.
  *
- * ONE exception, `GET dashboard/platform`: the SUPER_ADMIN section (internal-user statistics, recent audit entries,
- * system health) is `@Roles(SUPER_ADMIN)` — it summarises the audit trail and infrastructure, which are the platform
- * administrator's alone (same gate as `GET /audit-logs` and `GET /system-health`). A route-level `@Roles` overrides nothing
- * above: the class-level `@Authenticated()` still admits every other route here to any staff session.
+ * TWO exceptions:
+ *   - `GET dashboard/platform`: the platform section (platform-administrator statistics, live sessions, module catalog, recent PLATFORM audit entries,
+ *     system health) is `@Permission(PLATFORM_OPERATIONS_VIEW)` — it summarises the platform audit trail and infrastructure, which are the platform's alone
+ *     (a platform permission only a platform role can hold, like `GET /system-health`), and holds nothing of the business. A route-level `@Permission` overrides nothing
+ *     above: the class-level `@Authenticated()` still admits every other route here to any staff session.
+ *   - The four BUSINESS figures (`stats`, `unit-occupancy`, `consumption`, `billing-pipeline`) are `@BusinessOnly()`: they summarise the
+ *     business's customers, units, consumption and billing, and a platform-ONLY administrator (SYSTEM_ADMIN) has no access to business data — it
+ *     reads its own `dashboard/platform` instead. The SUPER_ADMIN, authorised for both areas, reads both dashboards. Everyone else is admitted exactly as before.
  */
 @ApiBearerAuth()
 @ApiTags('Dashboard')
 @Authenticated()
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'dashboard', version: '1' })
 export class DashboardController {
   constructor(
@@ -41,32 +48,37 @@ export class DashboardController {
   ) {}
 
   @Get('platform')
-  @Roles(ROLES.SUPER_ADMIN)
-  @ApiOperation({ summary: 'SUPER_ADMIN dashboard: internal-user statistics, access configuration, recent audit entries and system health' })
+  @Permission(ACTION_CODES.PLATFORM_OPERATIONS_VIEW)
+  @ApiOperation({ summary: 'Platform dashboard (PLATFORM_OPERATIONS_VIEW): platform-administrator statistics, live sessions, module catalog, recent platform audit entries and system health' })
+  @RouteScope(ROUTE_SCOPE.SYSTEM)
   getPlatform(): Promise<PlatformDashboardResponse> {
     return this.platformDashboard.getPlatform();
   }
 
   @Get('stats')
-  @ApiOperation({ summary: 'Get platform-wide dashboard stat cards' })
+  @BusinessOnly()
+  @ApiOperation({ summary: 'Get platform-wide dashboard stat cards (business users and the SUPER_ADMIN — never a platform-only administrator)' })
   getStats() {
     return this.dashboard.getStats();
   }
 
   @Get('unit-occupancy')
-  @ApiOperation({ summary: 'Get residential/commercial unit occupancy breakdown' })
+  @BusinessOnly()
+  @ApiOperation({ summary: 'Get residential/commercial unit occupancy breakdown (business users only)' })
   getUnitOccupancy() {
     return this.dashboard.getUnitOccupancy();
   }
 
   @Get('consumption')
-  @ApiOperation({ summary: 'Get community consumption chart data for a given month' })
+  @BusinessOnly()
+  @ApiOperation({ summary: 'Get community consumption chart data for a given month (business users only)' })
   getConsumption(@Query() query: DashboardConsumptionQueryDto) {
     return this.dashboard.getConsumption(query.month);
   }
 
   @Get('billing-pipeline')
-  @ApiOperation({ summary: 'Get billing cycle revenue pipeline chart data for a given month' })
+  @BusinessOnly()
+  @ApiOperation({ summary: 'Get billing cycle revenue pipeline chart data for a given month (business users only)' })
   getBillingPipeline(@Query() query: DashboardConsumptionQueryDto) {
     return this.dashboard.getBillingPipeline(query.month);
   }

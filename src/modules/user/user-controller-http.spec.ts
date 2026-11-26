@@ -198,13 +198,41 @@ describe('UserController over HTTP — role assignment routes and route ordering
   });
 
   describe('the old single-role surface is gone', () => {
-    it('PATCH /v1/users/:id answers a body with the stale `roleId` — or any role field — with a 400, and update is never called', async () => {
-      for (const body of [{ roleId: 2 }, { roleIds: [2] }, { firstName: 'Renamed', roleId: 2 }]) {
+    it('PATCH /v1/users/:id answers a body with the stale single `roleId` — or a role list that breaks the rules — with a 400, and update is never called', async () => {
+      const staleOrInvalid = [
+        { roleId: 2 },
+        { firstName: 'Renamed', roleId: 2 },
+        { roleIds: [] }, // "remove every role" is a lock-out, never a way to clear roles
+        { roleIds: [2, 2] }, // duplicates
+        { roleIds: ['2'] },
+        { roleIds: [0] },
+      ];
+      for (const body of staleOrInvalid) {
         const res = await http('PATCH', '/v1/users/5', body);
 
         expect(res.status).toBe(400);
       }
       expect(users.update).not.toHaveBeenCalled();
+    });
+
+    it('PATCH /v1/users/:id accepts `roleIds` as the COMPLETE set of roles — with or without profile fields — and hands it to the service with the authenticated actor', async () => {
+      users.update.mockResolvedValue({ id: 5, roles: [] });
+
+      const alone = await http('PATCH', '/v1/users/5', { roleIds: [2, 4] });
+      const withDetails = await http('PATCH', '/v1/users/5', { firstName: 'Renamed', roleIds: [3] });
+
+      expect(alone.status).toBe(200);
+      expect(withDetails.status).toBe(200);
+      expect(users.update).toHaveBeenNthCalledWith(1, 5, expect.objectContaining({ roleIds: [2, 4] }), SUPER_ADMIN_ACTOR);
+      expect(users.update).toHaveBeenNthCalledWith(2, 5, expect.objectContaining({ firstName: 'Renamed', roleIds: [3] }), SUPER_ADMIN_ACTOR);
+    });
+
+    it('PATCH /v1/users/:id with no `roleIds` hands the service a body WITHOUT one — an edit of the details alone never names a role', async () => {
+      users.update.mockResolvedValue({ id: 5 });
+
+      await http('PATCH', '/v1/users/5', { firstName: 'Renamed' });
+
+      expect((users.update.mock.calls[0][1] as Record<string, unknown>).roleIds).toBeUndefined();
     });
 
     it('PATCH /v1/users/:id still accepts an ordinary profile edit, with the authenticated actor', async () => {

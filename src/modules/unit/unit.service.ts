@@ -12,7 +12,11 @@ import { validate } from 'class-validator';
 import { AuditService } from '../../audit/audit.service';
 import { Actor } from '../../common/security/actor';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import {
+  codeNameLookup,
+  createImportParentResolver,
   generateImportBatchId,
   ImportColumn,
   ImportFailedRecord,
@@ -25,8 +29,9 @@ import { Property } from '../property/entities/property.entity';
 import { CustomerService } from '../customer/customer.service';
 import {
   CreateUnitDto,
+  UNIT_SEARCH_COLUMNS,
+  UNIT_SORT_COLUMNS,
   UnitQueryDto,
-  UpdateOccupancyDto,
   UpdateUnitDto,
 } from './dto/create-unit.dto';
 import { UnitDetailDto, UnitListDto } from './dto/unit-response.dto';
@@ -35,7 +40,6 @@ import { StatusSource } from '../../common/entities/status-source.enum';
 import { MyMeterDetailDto } from '../meter/dto/my-meter-detail.dto';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
-import { SORT_ORDER } from '../../common/constants/sort.constants';
 
 /** The bulk-import template's column set — a flat, all-string shape (every cell comes back as a trimmed
  *  string or null from `parseImportWorkbook`); coerced into `CreateUnitDto`'s real types via
@@ -149,7 +153,7 @@ export class UnitService {
   }
 
   async findAll(query: UnitQueryDto) {
-    const { propertyId, communityId, unitType, occupancyStatus, status, search, sortBy, sortOrder } = query;
+    const { propertyId, communityId, unitType, occupancyStatus, status, search } = query;
 
     const qb = this.units
       .createQueryBuilder('u')
@@ -157,14 +161,11 @@ export class UnitService {
       .leftJoin('u.property', 'property')
       .addSelect(['property.id', 'property.name'])
       .leftJoin('property.community', 'community')
-      .addSelect(['community.id', 'community.name'])
-      .orderBy(`u.${sortBy ?? 'createdAt'}`, sortOrder ?? SORT_ORDER.DESC);
+      .addSelect(['community.id', 'community.name']);
+    // ORDER BY only ever from the allowlist; every search word is a bound, wildcard-escaped LIKE (common/utils/sort.util.ts, search-text.util.ts).
+    applySort(qb, UNIT_SORT_COLUMNS, query, { key: 'createdAt' });
 
-    if (search) {
-      qb.andWhere('(u.unitNumber LIKE :s OR u.businessCode LIKE :s OR u.ownerId LIKE :s OR u.tenantId LIKE :s)', {
-        s: `%${search}%`,
-      });
-    }
+    applySearch(qb, UNIT_SEARCH_COLUMNS, search);
     if (propertyId) qb.andWhere('u.property = :propertyId', { propertyId });
     if (communityId) qb.andWhere('property.community = :communityId', { communityId });
     if (unitType) qb.andWhere('u.unitType = :unitType', { unitType });
@@ -331,7 +332,7 @@ export class UnitService {
     };
 
     Object.assign(unit, dto);
-    // Unlike Community/Development/Phase/Property, Unit has no dedicated status-update endpoint (verified —
+    // Unlike Community/Property, Unit has no dedicated status-update endpoint (verified —
     // status travels only through this general update() path), so there is no alternative place to record
     // "who manually set this" other than here, and only when the caller actually touched it.
     if (dto.status !== undefined) unit.statusSource = StatusSource.MANUAL;
@@ -355,52 +356,10 @@ export class UnitService {
     return saved;
   }
 
-  async updateOccupancy(id: number, dto: UpdateOccupancyDto, actorId?: number) {
-    const unit = await this.units.findOne({ where: { id } });
-    if (!unit) throw new NotFoundException(ERROR_MESSAGES.UNIT_NOT_FOUND);
-
-    const oldOccupancy = unit.occupancyStatus;
-    unit.occupancyStatus = dto.occupancyStatus;
-    const saved = await this.units.save(unit);
-
-    await this.audit.record({
-      moduleName: AUDIT_MODULE.UNITS,
-      entityId: id,
-      action: AUDIT_ACTION.UPDATE,
-      oldValue: { occupancyStatus: oldOccupancy },
-      newValue: { occupancyStatus: saved.occupancyStatus },
-      performedBy: actorId,
-    });
-
-    return saved;
-  }
-
   async findOneEntity(id: number): Promise<Unit> {
     const unit = await this.units.findOne({ where: { id } });
     if (!unit) throw new NotFoundException(ERROR_MESSAGES.UNIT_NOT_FOUND);
     return unit;
-  }
-
-  async remove(id: number, actorId?: number) {
-    const unit = await this.units.findOne({ where: { id } });
-    if (!unit) throw new NotFoundException(ERROR_MESSAGES.UNIT_NOT_FOUND);
-
-    await this.units.softRemove(unit);
-
-    await this.audit.record({
-      moduleName: AUDIT_MODULE.UNITS,
-      entityId: id,
-      action: AUDIT_ACTION.DELETE,
-      oldValue: {
-        unitNumber: unit.unitNumber,
-        unitType: unit.unitType,
-        occupancyStatus: unit.occupancyStatus,
-        status: unit.status,
-      },
-      performedBy: actorId,
-    });
-
-    return { deleted: true };
   }
 
   /** Phase 4 ("Client Data Management") bulk import — mirrors CommunityService.importCommunities() (see
@@ -412,7 +371,12 @@ export class UnitService {
    *  since a spreadsheet can't carry a numeric FK — to the `propertyId` CreateUnitDto needs; `create()`
    *  itself only ever receives an already-resolved numeric id, same as the single-record form. Each row
    *  is created and audited independently: one bad row (a validation failure, an unresolvable Property,
-   *  a duplicate unit number) never blocks any other row. */
+   *  a duplicate unit number) never blocks any other row.
+   *
+   *  The Property column resolves through the shared createImportParentResolver (bulk-import.util.ts): by
+   *  Property.code first (globally unique), else by Property.name only when exactly one Property carries it.
+   *  Property names repeat across Communities ("Tower A"), so an ambiguous name fails the row and asks for
+   *  the code — a unit is never attached to a guessed Property. */
   async importUnits(fileBuffer: Buffer, fileName: string, mimeType: string | undefined, actorId?: number): Promise<ImportSummary> {
     const batchId = generateImportBatchId('IMP-UNT');
     const columns: ImportColumn<UnitImportRow>[] = [
@@ -439,28 +403,17 @@ export class UnitService {
     const failedRecords: ImportFailedRecord[] = [];
     const importedIds: number[] = [];
 
-    for (const row of rows) {
-      const propertyText = row.values.property ?? null;
-      let propertyId: number | undefined;
+    const resolveProperty = createImportParentResolver(codeNameLookup('Property', this.propertiesRepo));
 
-      if (propertyText) {
-        const property = await this.propertiesRepo.findOne({
-          where: [{ name: propertyText }, { code: propertyText }],
-        });
-        if (!property) {
-          failedRecords.push({
-            rowNumber: row.rowNumber,
-            reason: `Property "${propertyText}" was not found`,
-            reasonType: ImportFailureReason.NOT_FOUND,
-            values: row.values as Record<string, string | null>,
-          });
-          continue;
-        }
-        propertyId = property.id;
+    for (const row of rows) {
+      const property = await resolveProperty(row.values.property);
+      if ('failure' in property) {
+        failedRecords.push({ rowNumber: row.rowNumber, ...property.failure, values: row.values as Record<string, string | null> });
+        continue;
       }
 
       const dto = plainToInstance(CreateUnitDto, {
-        propertyId,
+        propertyId: property.entity.id,
         unitNumber: row.values.unitNumber ?? undefined,
         floorNumber: row.values.floorNumber ?? undefined,
         unitType: row.values.unitType ?? undefined,

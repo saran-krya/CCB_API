@@ -2,11 +2,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { DataSource, In, IsNull, LessThanOrEqual, Repository } from 'typeorm';
-import { MailService } from '../../mail/mail.service';
-import { workflowEscalationTemplate } from '../../mail/templates/workflow-escalation.template';
-import { workflowSlaBreachTemplate } from '../../mail/templates/workflow-sla-breach.template';
-import { NotificationChannel, NotificationPolicyService } from '../settings/notification-policy.service';
-import { NotificationCategory } from '../settings/settings.constants';
+import { EmailDispatchService } from '../email-template/email-dispatch.service';
+import { EMAIL_EVENT, EmailEventCode, findEmailEvent } from '../email-template/email-events';
+import { NotificationPolicyService } from '../settings/notification-policy.service';
 import { User } from '../user/entities/user.entity';
 import { UserRoleService } from '../user-role/user-role.service';
 import { WorkflowDefinitionLevel } from './entities/workflow-definition-level.entity';
@@ -24,14 +22,10 @@ const WORKFLOW_TYPE_LABELS: Record<string, string> = {
   BILLING_CYCLE: 'Billing Cycle',
 };
 
-/** SLA notices to approvers are the "Approvals & workflow" notification category (Settings > Notifications) and go out by e-mail —
- *  the pair NotificationPolicyService is asked about before anything is sent. */
-const SLA_NOTICE_CATEGORY: NotificationCategory = 'approvals';
-const SLA_NOTICE_CHANNEL: NotificationChannel = 'email';
-
-/** Renders and sends one notice to one approver. It receives that approver's own regional choices so the dates in the mail are
- *  written in their time zone and date layout (formatDateTimeForRecipient), never the server's. */
-type ApproverMailSender = (address: string, regional: RecipientRegional) => Promise<{ sent: boolean; error?: string }>;
+/** The values of one notice for one approver. It receives that approver's own regional choices so the dates in the mail are written in
+ *  their time zone and date layout (formatDateTimeForRecipient), never the server's. The notification category and channel the policy is asked
+ *  about ("Approvals & workflow", e-mail) belong to the e-mail event (email-events.ts). */
+type ApproverNoticeValues = (regional: RecipientRegional) => Record<string, string | number>;
 
 /** An approver the policy returned no regional entry for (not expected): dates then fall back to the built-in defaults. */
 const NO_REGIONAL_CHOICE: RecipientRegional = { timeZone: null, dateFormat: null };
@@ -90,7 +84,7 @@ export class WorkflowSlaSchedulerService {
     @InjectRepository(WorkflowDefinitionLevel) private readonly definitionLevels: Repository<WorkflowDefinitionLevel>,
     @InjectRepository(User) private readonly users: Repository<User>,
     private readonly userRoleService: UserRoleService,
-    private readonly mail: MailService,
+    private readonly dispatch: EmailDispatchService,
     private readonly notificationPolicy: NotificationPolicyService,
     private readonly orchestration: WorkflowOrchestrationService,
     private readonly taskRunLog: TaskRunLogService,
@@ -252,14 +246,13 @@ export class WorkflowSlaSchedulerService {
    *  exact. */
   private async notifyBreach(step: WorkflowInstanceStep): Promise<void> {
     const workflowTypeLabel = this.typeLabel(step);
-    await this.notifyApprovers(step, (address, regional) =>
-      this.mail.sendTemplate(address, workflowSlaBreachTemplate, {
-        workflowTypeLabel,
-        businessObjectId: step.instance.businessObjectId,
-        levelOrder: step.levelOrder,
-        slaDueLabel: formatDateTimeForRecipient(step.slaDueAt, regional),
-      }),
-    );
+    await this.notifyApprovers(step, EMAIL_EVENT.WORKFLOW_SLA_BREACHED, (regional) => ({
+      workflowTypeLabel,
+      businessObjectId: step.instance.businessObjectId,
+      // levels are counted from 1 in the message
+      levelNumber: step.levelOrder + 1,
+      slaDueTime: formatDateTimeForRecipient(step.slaDueAt, regional),
+    }));
   }
 
   /** ESCALATE — tells the NEXT level's approvers that an item has reached them because the previous level missed its SLA. Not the
@@ -267,15 +260,13 @@ export class WorkflowSlaSchedulerService {
    *  passed. */
   private async notifyEscalation(breached: WorkflowInstanceStep, next: WorkflowInstanceStep): Promise<void> {
     const workflowTypeLabel = this.typeLabel(next);
-    await this.notifyApprovers(next, (address, regional) =>
-      this.mail.sendTemplate(address, workflowEscalationTemplate, {
-        workflowTypeLabel,
-        businessObjectId: next.instance.businessObjectId,
-        fromLevelOrder: breached.levelOrder,
-        toLevelOrder: next.levelOrder,
-        newSlaDueLabel: formatDateTimeForRecipient(next.slaDueAt, regional),
-      }),
-    );
+    await this.notifyApprovers(next, EMAIL_EVENT.WORKFLOW_ESCALATED, (regional) => ({
+      workflowTypeLabel,
+      businessObjectId: next.instance.businessObjectId,
+      fromLevel: breached.levelOrder + 1,
+      toLevel: next.levelOrder + 1,
+      newSlaDueTime: formatDateTimeForRecipient(next.slaDueAt, regional),
+    }));
   }
 
   private typeLabel(step: WorkflowInstanceStep): string {
@@ -284,9 +275,10 @@ export class WorkflowSlaSchedulerService {
 
   /** Mails one notice to the approvers of `step`'s level: the active holders of its role who could actually act on the item, and
    *  of those only the ones NotificationPolicyService allows (the system e-mail switch AND their own Approvals & workflow e-mail
-   *  preference). `send` renders and sends the notice for one approver. A notice that is not allowed is simply not sent — never
+   *  preference). The event's e-mail (EmailDispatchService) goes to each approver in their own language. A notice that is not allowed is simply not sent — never
    *  queued for later — and customer account e-mails never come through here. */
-  private async notifyApprovers(step: WorkflowInstanceStep, send: ApproverMailSender): Promise<void> {
+  private async notifyApprovers(step: WorkflowInstanceStep, eventCode: EmailEventCode, valuesFor: ApproverNoticeValues): Promise<void> {
+    const policy = findEmailEvent(eventCode)?.notificationPolicy ?? { category: 'approvals' as const, channel: 'email' as const };
     const level = `workflow instance ${step.instanceId}, Level ${step.levelOrder + 1}`;
 
     // Active accounts only: a deactivated approver must not be mailed SLA notices.
@@ -302,7 +294,7 @@ export class WorkflowSlaSchedulerService {
       return;
     }
 
-    const recipientIds = await this.notificationPolicy.allowedRecipients(SLA_NOTICE_CATEGORY, SLA_NOTICE_CHANNEL, approverIds);
+    const recipientIds = await this.notificationPolicy.allowedRecipients(policy.category, policy.channel, approverIds);
     if (recipientIds.length < approverIds.length) {
       this.logger.debug(
         `SLA notice for ${level}: not sent to ${approverIds.length - recipientIds.length} of ${approverIds.length} approver(s) — e-mail notifications are switched off for the system or in their own preferences`,
@@ -311,13 +303,19 @@ export class WorkflowSlaSchedulerService {
     if (recipientIds.length === 0) return;
 
     const [userRows, regionalById] = await Promise.all([
-      this.users.find({ where: { id: In(recipientIds) }, select: ['id', 'email'] }),
+      this.users.find({ where: { id: In(recipientIds) }, select: ['id', 'email', 'preferredLanguageCode'] }),
       this.notificationPolicy.resolveRegional(recipientIds),
     ]);
 
     for (const user of userRows) {
-      const result = await send(user.email, regionalById.get(user.id) ?? NO_REGIONAL_CHOICE);
-      if (!result.sent) {
+      // policyChecked: the whole batch of approvers was filtered through the notification policy above, so the dispatch does not ask again.
+      const result = await this.dispatch.sendForEvent(
+        eventCode,
+        { to: user.email, locale: user.preferredLanguageCode, userId: user.id },
+        valuesFor(regionalById.get(user.id) ?? NO_REGIONAL_CHOICE),
+        { policyChecked: true },
+      );
+      if (!result.sent && !result.skipped) {
         this.logger.error(`SLA notification failed for user ${user.id} (instance ${step.instanceId}): ${result.error}`);
       }
     }

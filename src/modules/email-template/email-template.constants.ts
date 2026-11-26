@@ -7,9 +7,11 @@ export const DEFAULT_EMAIL_LOCALE: EmailLocale = 'en';
 const RTL_LOCALES: ReadonlySet<string> = new Set(['ar']);
 export const isRtlLocale = (locale: string): boolean => RTL_LOCALES.has(locale);
 
-/** The templates the invitation system itself sends. They are "system" templates: they always exist (built-in defaults are written on
- *  first start), their key and language cannot be changed, and an inactive or missing one falls back to the built-in default so that
- *  an invitation can never be blocked by an edited or switched-off template. */
+/** The built-in templates the system itself sends (the invitation messages, password recovery, the customer activation links and the
+ *  workflow notices). They are "system" templates: they always exist (built-in defaults are written on first start), their key and
+ *  language cannot be changed, and an inactive or missing one falls back to the built-in default so that a message can never be blocked
+ *  by an edited or switched-off template. Which BUSINESS EVENT sends which template is not decided here: see email-events.ts (the event
+ *  catalogue) and the email_event_bindings table (the assignment an administrator can change). */
 export const SYSTEM_TEMPLATE_KEY = {
   STAFF_INVITATION: 'STAFF_INVITATION',
   CUSTOMER_INVITATION: 'CUSTOMER_INVITATION',
@@ -21,6 +23,14 @@ export const SYSTEM_TEMPLATE_KEY = {
   /** X2: self-service "forgot password" — a single-use link, requested by the account holder, never by an
    *  administrator (that is ADMIN_RESET_PASSWORD, a different flow with no e-mail of its own). */
   PASSWORD_RECOVERY: 'PASSWORD_RECOVERY',
+  /** The activation link a customer gets when the account-invitation module does not handle that customer (no Security Deposit raised). */
+  CUSTOMER_ACTIVATION: 'CUSTOMER_ACTIVATION',
+  /** The same, when a Security Deposit is raised. */
+  CUSTOMER_SECURITY_DEPOSIT: 'CUSTOMER_SECURITY_DEPOSIT',
+  /** Staff notice: an approval level's SLA deadline has passed. */
+  WORKFLOW_SLA_BREACH: 'WORKFLOW_SLA_BREACH',
+  /** Staff notice: an approval was escalated to the next level. */
+  WORKFLOW_ESCALATION: 'WORKFLOW_ESCALATION',
 } as const;
 export type SystemTemplateKey = (typeof SYSTEM_TEMPLATE_KEY)[keyof typeof SYSTEM_TEMPLATE_KEY];
 export const SYSTEM_TEMPLATE_KEYS: ReadonlySet<string> = new Set<string>(Object.values(SYSTEM_TEMPLATE_KEY));
@@ -42,6 +52,15 @@ export const TEMPLATE_PLACEHOLDER = {
   CUSTOMER_REFERENCE: 'customerReference',
   DEPOSIT_AMOUNT: 'depositAmount',
   RECOVERY_LINK: 'recoveryLink',
+  CUSTOMER_NAME: 'customerName',
+  ACTIVATION_LINK: 'activationLink',
+  WORKFLOW_TYPE_LABEL: 'workflowTypeLabel',
+  BUSINESS_OBJECT_ID: 'businessObjectId',
+  LEVEL_NUMBER: 'levelNumber',
+  FROM_LEVEL: 'fromLevel',
+  TO_LEVEL: 'toLevel',
+  SLA_DUE_TIME: 'slaDueTime',
+  NEW_SLA_DUE_TIME: 'newSlaDueTime',
 } as const;
 export type TemplatePlaceholder = (typeof TEMPLATE_PLACEHOLDER)[keyof typeof TEMPLATE_PLACEHOLDER];
 
@@ -62,8 +81,21 @@ export const TEMPLATE_PLACEHOLDER_INFO: ReadonlyArray<{ name: TemplatePlaceholde
   { name: TEMPLATE_PLACEHOLDER.CUSTOMER_REFERENCE, description: "The customer's reference number (the deposit message)" },
   { name: TEMPLATE_PLACEHOLDER.DEPOSIT_AMOUNT, description: 'The Security Deposit amount, e.g. "AED 1,000.00" (the deposit message)' },
   { name: TEMPLATE_PLACEHOLDER.RECOVERY_LINK, description: 'The single-use link that resets the password (the password-recovery message)' },
+  { name: TEMPLATE_PLACEHOLDER.CUSTOMER_NAME, description: "The customer's full name (the customer activation messages)" },
+  { name: TEMPLATE_PLACEHOLDER.ACTIVATION_LINK, description: 'The single-use link that sets the customer\'s password and activates the account (the customer activation messages)' },
+  { name: TEMPLATE_PLACEHOLDER.WORKFLOW_TYPE_LABEL, description: 'What is waiting for approval, e.g. "Tariff" (the approval notices)' },
+  { name: TEMPLATE_PLACEHOLDER.BUSINESS_OBJECT_ID, description: 'The number of the item waiting for approval (the approval notices)' },
+  { name: TEMPLATE_PLACEHOLDER.LEVEL_NUMBER, description: 'The approval level the item is waiting at, counted from 1 (the overdue notice)' },
+  { name: TEMPLATE_PLACEHOLDER.FROM_LEVEL, description: 'The approval level that missed its deadline, counted from 1 (the escalation notice)' },
+  { name: TEMPLATE_PLACEHOLDER.TO_LEVEL, description: 'The approval level the item moved to, counted from 1 (the escalation notice)' },
+  { name: TEMPLATE_PLACEHOLDER.SLA_DUE_TIME, description: "The level's deadline, in the recipient's own time zone and date format (the overdue notice)" },
+  { name: TEMPLATE_PLACEHOLDER.NEW_SLA_DUE_TIME, description: "The new level's deadline, in the recipient's own time zone and date format (the escalation notice)" },
 ];
 export const TEMPLATE_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>(Object.values(TEMPLATE_PLACEHOLDER));
+
+/** Where the web application receives the single-use links the e-mails carry (appended to STAFF_PORTAL_URL / CUSTOMER_PORTAL_URL). */
+export const RECOVERY_WEB_PATH = '/reset-password';
+export const CUSTOMER_ACTIVATION_WEB_PATH = '/activate';
 
 export const EMAIL_TEMPLATE_LIMITS = {
   NAME_MAX: 120,

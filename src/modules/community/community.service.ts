@@ -10,6 +10,8 @@ import { validate } from 'class-validator';
 import { AuditService } from '../../audit/audit.service';
 import { Actor } from '../../common/security/actor';
 import { paginate } from '../../common/utils/pagination.util';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import {
   generateImportBatchId,
   ImportColumn,
@@ -20,14 +22,14 @@ import {
 } from '../../common/utils/bulk-import.util';
 import { Property } from '../property/entities/property.entity';
 import {
+  COMMUNITY_SEARCH_COLUMNS,
+  COMMUNITY_SORT_COLUMNS,
   CommunityQueryDto,
   CreateCommunityDto,
   UpdateCommunityDto,
-  UpdateCommunityStatusDto,
 } from './dto/create-community.dto';
 import { CommunityDetailDto, CommunityListDto } from './dto/community-response.dto';
 import { Community, CommunityStatus } from './entities/community.entity';
-import { StatusSource } from '../../common/entities/status-source.enum';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
@@ -138,7 +140,7 @@ export class CommunityService {
   }
 
   async findAll(query: CommunityQueryDto) {
-    const { status, city, search, sortBy, sortOrder } = query;
+    const { status, city, search } = query;
 
     const qb = this.communities
       .createQueryBuilder('c')
@@ -148,17 +150,13 @@ export class CommunityService {
       ])
       .loadRelationCountAndMap('c.totalProperties', 'c.properties', 'p', (sub) =>
         sub.where('p.deleted_at IS NULL'),
-      )
-      .orderBy(`c.${sortBy ?? 'createdAt'}`, sortOrder ?? SORT_ORDER.DESC);
-
-    if (search) {
-      qb.andWhere(
-        '(c.name LIKE :s OR c.code LIKE :s OR c.businessCode LIKE :s OR c.city LIKE :s OR c.location LIKE :s)',
-        { s: `%${search}%` },
       );
-    }
+    // ORDER BY only ever from the allowlist; every search word is a bound, wildcard-escaped LIKE (common/utils/sort.util.ts, search-text.util.ts).
+    applySort(qb, COMMUNITY_SORT_COLUMNS, query, { key: 'createdAt' });
+
+    applySearch(qb, COMMUNITY_SEARCH_COLUMNS, search);
     if (status) qb.andWhere('c.status = :status', { status });
-    if (city) qb.andWhere('c.city LIKE :city', { city: `%${city}%` });
+    applySearch(qb, ['c.city'], city, 'city');
 
     const result = await paginate(qb, query);
 
@@ -296,40 +294,6 @@ export class CommunityService {
     }, undefined, actor);
 
     return saved;
-  }
-
-  async updateStatus(id: number, dto: UpdateCommunityStatusDto, actorId?: number) {
-    const community = await this.findOneEntity(id);
-    const oldStatus = community.status;
-    community.status = dto.status;
-    community.statusSource = StatusSource.MANUAL;
-    const saved = await this.communities.save(community);
-
-    await this.audit.record({
-      moduleName: AUDIT_MODULE.COMMUNITIES,
-      entityId: id,
-      action: dto.status === CommunityStatus.ACTIVE ? AUDIT_ACTION.ACTIVATE : AUDIT_ACTION.DEACTIVATE,
-      oldValue: { status: oldStatus },
-      newValue: { status: saved.status },
-      performedBy: actorId,
-    });
-
-    return saved;
-  }
-
-  async remove(id: number, actorId?: number) {
-    const community = await this.findOneEntity(id);
-    await this.communities.softRemove(community);
-
-    await this.audit.record({
-      moduleName: AUDIT_MODULE.COMMUNITIES,
-      entityId: id,
-      action: AUDIT_ACTION.DELETE,
-      oldValue: { name: community.name, code: community.code, status: community.status },
-      performedBy: actorId,
-    });
-
-    return { deleted: true };
   }
 
   async findOneEntity(id: number): Promise<Community> {

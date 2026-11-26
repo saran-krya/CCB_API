@@ -5,6 +5,11 @@ import { Property } from '../../property/entities/property.entity';
 import { Provider } from './provider.entity';
 import { ProviderRole } from './provider-role.entity';
 
+// RETIRED 2026-11-16 — Provider Management was removed from CCB. This entity (table `provider_assignments`, with foreign keys to
+// `communities`, `properties` and `providers`) is kept only as the historical record; nothing reads or writes it. The comments
+// below describe the retired workflow and name services that no longer exist. See provider-archive.module.ts and
+// docs/PROVIDER_MANAGEMENT_RETIREMENT.md.
+
 export enum ProviderAssignmentStatus {
   ACTIVE = 'active',
   INACTIVE = 'inactive',
@@ -14,7 +19,7 @@ export enum ProviderAssignmentStatus {
  * Which Provider plays a given role (CSP or BSP) for a Community, with an OPTIONAL Property-level
  * override — the exact same "mandatory broader scope + optional narrower override" shape already
  * proven in this codebase by `TariffVersion.applicability` (Global/Property/Unit) and
- * `Property.phase` (Community mandatory, Phase optional). `propertyId` NULL = a community-wide
+ * the Community -> Property relationship (Community mandatory, Property optional). `propertyId` NULL = a community-wide
  * assignment; set = an override for that one Property only, which `ProviderAssignmentService`'s
  * resolver always prefers over the community-wide row when both exist. Note that a single Provider
  * holding BOTH CSP and BSP roles (this organization's own record, typically) gets TWO rows here —

@@ -1,3 +1,4 @@
+import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Permission } from '../../common/decorators/permission.decorator';
@@ -20,6 +21,7 @@ const FIELD_INSPECTION_ACCESS = [ACTION_CODES.BILLING_READINESS_VIEW];
 
 @ApiBearerAuth()
 @ApiTags('Field Inspection')
+@RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'field-inspection', version: '1' })
 export class FieldInspectionController {
   constructor(private readonly fieldInspection: FieldInspectionService) {}

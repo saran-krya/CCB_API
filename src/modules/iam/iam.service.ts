@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import { Resource } from './entities/resource.entity';
@@ -10,37 +10,97 @@ import { RoleInlinePolicy } from './entities/role-inline-policy.entity';
 import { Role } from '../role/entities/role.entity';
 import { Action } from '../actions/entities/action.entity';
 import { RESOURCES } from './resource-catalog';
-import { ADMINISTRATION_ACTION_CODES, ADMINISTRATION_RESOURCE_CODES, administrationActionCodesIn, administrationGrantMessage } from './administration-permissions';
+import {
+  ADMINISTRATION_ACTION_CODES,
+  ADMINISTRATION_RESOURCE_CODES,
+  COMMON_RESOURCE_CODES,
+  administrationActionCodesIn,
+  administrationGrantMessage,
+  businessGrantMessage,
+  codesOutsideScope,
+  isSystemScopeRolePermittedActionCode,
+  isSuperAdminPermittedActionCode,
+} from './administration-permissions';
+import { RbacScopeService } from './rbac-scope.service';
+import { RBAC_ENTITY_KIND, RBAC_SCOPE, RbacScope } from '../../common/constants/rbac-scope.constants';
+import { Actor, isSystemScopeActor, workingScope } from '../../common/security/actor';
 import { CreatePolicyDto, UpdatePolicyDto } from './dto/policy.dto';
 import { AuditService } from '../../audit/audit.service';
-import { ADMINISTRATOR_ROLES, AdministratorRole, administratorRolesAmong, isAdministratorRoleName } from '../../common/security/administrator-roles';
-import { paginate } from '../../common/utils/pagination.util';
+import {
+  ADMINISTRATOR_ROLES,
+  AdministratorRole,
+  administratorRolesAmong,
+  isAdministratorRoleName,
+  isBusinessAdministratorRoleName,
+  isOwnerPolicyName,
+  isSystemProtectedRoleName,
+  isSystemAdministratorRoleName,
+  isSystemManagedRoleName,
+} from '../../common/security/administrator-roles';
+import { ACTOR_KIND } from '../../common/constants/auth.constants';
+import { paginate, paginateArray } from '../../common/utils/pagination.util';
+import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { releaseSoftDeletedUnique } from '../../common/utils/release-soft-deleted-unique';
 import { ActionPresentation, describeAction } from './action-presentation';
-import { RolePoliciesQueryDto } from './dto/role-policies-query.dto';
+import { ROLE_POLICY_SORT_EXPRESSIONS, RolePoliciesQueryDto } from './dto/role-policies-query.dto';
+import { POLICY_SEARCH_COLUMNS } from './dto/policy-list-query.dto';
+import { applySearch, matchesSearchTerm } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { APPROVE_ACTION_CODES, BUSINESS_APPROVAL_ACTION_CODES } from './business-approval-actions';
 import { MYSQL_ERROR_CODE } from '../../common/constants/database.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
-import { POLICY_EFFECT } from './iam.constants';
+import { CATALOGUE_SYSTEM_ONLY_MESSAGE, INLINE_POLICY_TYPE_LABEL, POLICY_EFFECT } from './iam.constants';
 
 // Every code that lets a role approve some workflow — what a role must keep while it is a configured approver.
 const WORKFLOW_APPROVE_CODES: ReadonlySet<string> = new Set(Object.values(APPROVE_ACTION_CODES).flat());
 
-// The stored description of the system-managed policy of the administrator role — SUPER_ADMIN, the customer's own highest
-// administrator — (the `policies.description` column holds 500 chars). The text names the stored role.
+// The stored description of the system-managed policy of the administrator role — SUPER_ADMIN, the owner of the installation —
+// (the `policies.description` column holds 500 chars). The text names the stored role.
 const administratorPolicyDescription = (roleName: string): string =>
-  `System policy granting "${roleName}" every active, supported resource and action except business-transaction ` +
-  `approvals: ${roleName} administers the system and does not approve tariffs, billing cycles, bill runs, ` +
-  'registration requests or meter readings. It is kept in sync automatically and is protected: it cannot be ' +
-  'edited, deleted, or detached from any role through the API.';
+  `System policy granting "${roleName}", the owner of the installation, every permission of the permission catalogue — the platform ` +
+  'permissions, the common ones and the business ones — except the business-approval actions, which nobody who administers the installation ' +
+  'performs. It is kept in sync automatically and is protected: it cannot be edited, deleted, or detached from any role through the API.';
 
 // Same MySQL duplicate-key idiom UserRoleService uses for its own unique-index race.
 const isDuplicateKeyError = (err: unknown): boolean =>
   /duplicate entry/i.test(err instanceof Error ? err.message : '') ||
   (err as { code?: string; driverError?: { code?: string } })?.code === MYSQL_ERROR_CODE.DUP_ENTRY ||
   (err as { driverError?: { code?: string } })?.driverError?.code === MYSQL_ERROR_CODE.DUP_ENTRY;
+
+// How many roles hold the policy — a correlated subquery selected as an alias (never joined), so a page still holds one row per policy.
+const ATTACHED_ENTITIES_SQL = `(
+          SELECT COUNT(*)
+          FROM role_policies rp_att
+          WHERE rp_att.policyId = policy.id AND rp_att.deleted_at IS NULL
+        )`;
+
+/** One row of a role's Permissions list: an attached shared policy (`managed`) or one of the role's own inline policies (`inline`). */
+export interface RolePolicyListRow {
+  kind: 'managed' | 'inline';
+  id: number;
+  name: string;
+  description: string | null;
+  isSystem: boolean;
+  typeLabel: string;
+  /** How many roles hold this policy; null for an inline policy (it belongs to one role). */
+  attachedRoleCount: number | null;
+}
+
+const toAttachedPolicyRow = (policy: Policy, countByPolicyId: ReadonlyMap<number, number>): RolePolicyListRow => ({
+  kind: 'managed',
+  id: policy.id,
+  name: policy.name,
+  description: policy.description ?? null,
+  isSystem: policy.isSystem,
+  typeLabel: policy.isSystem ? POLICY_TYPE_LABEL.system : POLICY_TYPE_LABEL.custom,
+  attachedRoleCount: countByPolicyId.get(policy.id) ?? 0,
+});
+
+/** Numbers by value, text the way the database orders it for these lists (case and accents ignored). */
+const compareSortValues = (a: string | number, b: string | number): number =>
+  typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { sensitivity: 'base' });
 
 @Injectable()
 export class IamService {
@@ -57,7 +117,21 @@ export class IamService {
     private readonly audit: AuditService,
     @InjectRepository(UserInlinePolicy) private readonly userInlinePolicies: Repository<UserInlinePolicy>,
     @InjectRepository(RoleInlinePolicy) private readonly roleInlinePolicies: Repository<RoleInlinePolicy>,
+    // The RBAC scope registry (global module, docs/PLATFORM_RBAC.md): which roles and policies are PLATFORM ones. Optional so a unit test can build the service without it — absent, SUPER_ADMIN and
+    // its system policy are the only platform entities (by name) and nobody can create a platform policy, which is how the service behaved before the scopes.
+    @Optional() private readonly rbacScope?: RbacScopeService,
   ) {}
+
+  /** The scope a policy belongs to: PLATFORM when the registry says so, else BUSINESS (every policy that existed before the scopes). */
+  async scopeOfPolicy(policyId: number, manager?: EntityManager): Promise<RbacScope> {
+    return this.rbacScope ? this.rbacScope.scopeOfPolicyId(policyId, manager) : RBAC_SCOPE.BUSINESS;
+  }
+
+  /** The scope a role belongs to: SUPER_ADMIN and SYSTEM_ADMIN by their exact names and any role the registry lists are PLATFORM, every other role BUSINESS. */
+  async scopeOfRole(role: Pick<Role, 'id' | 'roleName'>, manager?: EntityManager): Promise<RbacScope> {
+    if (isSystemProtectedRoleName(role.roleName)) return RBAC_SCOPE.SYSTEM;
+    return this.rbacScope ? this.rbacScope.scopeOfRole(role, manager) : RBAC_SCOPE.BUSINESS;
+  }
 
   // ── Resource catalog bootstrap (idempotent, same pattern as ActionsService.ensureCriticalDefaults) ──
 
@@ -110,7 +184,11 @@ export class IamService {
     }
   }
 
-  async findAllResources(): Promise<Resource[]> {
+  /** The system permission CATALOGUE — every Resource row. It is System Administration's: a signed-in Business administrator (or any Business role) is refused (403) whatever it holds, because
+   *  the permission that guards the route (VIEW_POLICY) is shared by both administration areas; a System administrator (SYSTEM_ADMIN, any other platform role) and the SUPER_ADMIN read it. No
+   *  viewer (an internal caller) is unbounded. */
+  async findAllResources(viewer?: Actor): Promise<Resource[]> {
+    if (viewer !== undefined && viewer.kind === ACTOR_KIND.USER && !isSystemScopeActor(viewer)) throw new ForbiddenException(CATALOGUE_SYSTEM_ONLY_MESSAGE);
     return this.resources.find({ order: { displayOrder: SORT_ORDER.ASC } });
   }
 
@@ -119,15 +197,23 @@ export class IamService {
    *  mapping) — read-only, additive, and the only way a frontend policy editor can know which
    *  actions are valid for a given resource without hardcoding the mapping a second time. Does not
    *  change findAllResources's existing shape or any of its call sites. */
-  async findAllResourcesWithActions(): Promise<
+  async findAllResourcesWithActions(scope: RbacScope = RBAC_SCOPE.BUSINESS): Promise<
     (Resource & { availableActions: ({ code: string; name: string; description: string | null } & ActionPresentation)[]; reservedForSuperAdmin: boolean })[]
   > {
-    const [allResources, allActions] = await Promise.all([
+    const resourceCatalogByCode = new Map(RESOURCES.map((r) => [r.code, r.actionCodes]));
+    const [resourceRows, allActions] = await Promise.all([
       this.resources.find({ order: { displayOrder: SORT_ORDER.ASC } }),
       this.actions.find({ where: { isActive: true } }),
     ]);
+    // Only a resource the catalogue still DEFINES is offered: a row left behind by a retired resource (PLATFORM_ROLE / PLATFORM_POLICY, until migration 1799300000000 retires it) has no actions
+    // and no meaning, and no policy can list it (validateStatements).
+    const everyResource = resourceRows.filter((resource) => resourceCatalogByCode.has(resource.code));
+    // The PLATFORM policy editor is offered the platform and the common resources only — a business resource is not in its picker at all (and validateStatements refuses it anyway). The
+    // BUSINESS editor is offered everything, with the platform resources flagged as reserved so it never offers them (the shape every existing caller relies on).
+    const allResources = scope === RBAC_SCOPE.SYSTEM
+      ? everyResource.filter((resource) => ADMINISTRATION_RESOURCE_CODES.has(resource.code) || COMMON_RESOURCE_CODES.has(resource.code))
+      : everyResource;
     const actionByCode = new Map(allActions.map((a) => [a.code, a]));
-    const resourceCatalogByCode = new Map(RESOURCES.map((r) => [r.code, r.actionCodes]));
 
     return allResources.map((resource) => {
       const codes = resourceCatalogByCode.get(resource.code) ?? [];
@@ -136,9 +222,9 @@ export class IamService {
         .filter((a): a is Action => !!a)
         // `description` is what the editor's per-action "Info" shows (the action's own seeded explanation).
         .map((a) => ({ code: a.code, name: a.name, description: a.description ?? null, ...describeAction(a.code, a.name) }));
-      // `reservedForSuperAdmin`: an administration-console resource (Users, Roles) — shown so an existing statement can still be read,
-      // never offered by the Policy editor's resource picker, and refused by validateStatements (see administration-permissions.ts).
-      return Object.assign(resource, { availableActions, reservedForSuperAdmin: ADMINISTRATION_RESOURCE_CODES.has(resource.code) });
+      // `reservedForSuperAdmin`: a PLATFORM resource seen from the BUSINESS editor — shown so an existing statement can still be read, never offered by that editor's resource picker, and refused by
+      // validateStatements (see administration-permissions.ts). In the PLATFORM editor (System Policies) the platform resources are exactly what is to be chosen, so none is flagged there.
+      return Object.assign(resource, { availableActions, reservedForSuperAdmin: scope !== RBAC_SCOPE.SYSTEM && ADMINISTRATION_RESOURCE_CODES.has(resource.code) });
     });
   }
 
@@ -152,6 +238,7 @@ export class IamService {
    *  service validates against exactly the same catalog rules as shared Policies. */
   async validateStatements(
     dtoStatements: { resourceCode: string; actionCodes: string[] }[],
+    scope: RbacScope = RBAC_SCOPE.BUSINESS,
   ): Promise<{ resourceId: number; actions: string[] }[]> {
     const allResources = await this.resources.find();
     const resourceByCode = new Map(allResources.map((r) => [r.code, r]));
@@ -173,11 +260,20 @@ export class IamService {
       }
       seenResourceCodes.add(statement.resourceCode);
 
-      // The administration console's permissions belong to SUPER_ADMIN alone: no managed, role-inline or user-inline policy may list them.
-      const reservedCodes = administrationActionCodesIn(statement.actionCodes);
-      if (reservedCodes.length > 0) throw new BadRequestException(administrationGrantMessage(reservedCodes));
-      if (ADMINISTRATION_RESOURCE_CODES.has(statement.resourceCode)) {
-        throw new BadRequestException(`Resource "${statement.resourceCode}" belongs to the SUPER_ADMIN Administration Console alone and cannot be granted through a policy.`);
+      if (scope === RBAC_SCOPE.SYSTEM) {
+        // A PLATFORM policy lists platform and common permissions only (docs/PLATFORM_RBAC.md): a business permission — and a business resource — is refused.
+        const businessCodes = codesOutsideScope(statement.actionCodes, RBAC_SCOPE.SYSTEM);
+        if (businessCodes.length > 0) throw new BadRequestException(businessGrantMessage(businessCodes));
+        if (!ADMINISTRATION_RESOURCE_CODES.has(statement.resourceCode) && !COMMON_RESOURCE_CODES.has(statement.resourceCode)) {
+          throw new BadRequestException(`Resource "${statement.resourceCode}" is a business resource and cannot be granted through a platform policy.`);
+        }
+      } else {
+        // The platform permissions belong to the PLATFORM scope alone: no managed, role-inline or user-inline BUSINESS policy may list them.
+        const reservedCodes = administrationActionCodesIn(statement.actionCodes);
+        if (reservedCodes.length > 0) throw new BadRequestException(administrationGrantMessage(reservedCodes));
+        if (ADMINISTRATION_RESOURCE_CODES.has(statement.resourceCode)) {
+          throw new BadRequestException(`Resource "${statement.resourceCode}" belongs to the platform scope alone and cannot be granted through a business policy.`);
+        }
       }
 
       const validActionsForResource = resourceCatalogByCode.get(statement.resourceCode) ?? new Set<string>();
@@ -198,11 +294,20 @@ export class IamService {
     return resolved;
   }
 
-  async createPolicy(dto: CreatePolicyDto, actorId?: number): Promise<Policy> {
+  /**
+   * Creates a policy. The policy is born in the scope the ACTOR works in: a platform-only administrator creates a PLATFORM policy (it can list platform and common permissions only, and is recorded
+   * in the scope registry in the same transaction), a business administrator a BUSINESS policy (business and common permissions only). Nothing in the request body chooses the scope — only the
+   * super administrator, the one cross-scope identity, picks which of the two it is creating (`?scope=`, platform when it names none). A platform policy can be created only once the scope
+   * table exists (503 otherwise).
+   */
+  async createPolicy(dto: CreatePolicyDto, actorId?: number, actor?: Actor): Promise<Policy> {
     const existing = await this.policies.findOne({ where: { name: dto.name } });
     if (existing) throw new ConflictException(ERROR_MESSAGES.POLICY_NAME_ALREADY_EXISTS);
 
-    const resolvedStatements = await this.validateStatements(dto.statements);
+    // The scope the ACTOR works in: a platform-only administrator the PLATFORM, a business administrator the BUSINESS, the super administrator the scope its request names (PLATFORM when it names none).
+    const scope: RbacScope = (actor !== undefined ? workingScope(actor) : undefined) ?? RBAC_SCOPE.BUSINESS;
+    if (scope === RBAC_SCOPE.SYSTEM) await this.rbacScope?.assertInstalled();
+    const resolvedStatements = await this.validateStatements(dto.statements, scope);
 
     return this.dataSource.transaction(async (manager) => {
       const policyRepo = manager.getRepository(Policy);
@@ -218,9 +323,11 @@ export class IamService {
         statementRepo.create({ policyId: policy.id, resourceId: s.resourceId, effect: POLICY_EFFECT.ALLOW, actions: s.actions }),
       );
       await statementRepo.save(statementRows);
+      // A platform policy is recorded as one in the same transaction as the policy itself.
+      if (scope === RBAC_SCOPE.SYSTEM) await this.rbacScope?.markSystemScope(RBAC_ENTITY_KIND.POLICY, policy.id, manager);
 
       await this.audit.record(
-        { moduleName: AUDIT_MODULE.POLICIES, entityId: policy.id, action: AUDIT_ACTION.CREATE, newValue: { name: policy.name, statements: dto.statements }, performedBy: actorId },
+        { moduleName: AUDIT_MODULE.POLICIES, entityId: policy.id, action: AUDIT_ACTION.CREATE, newValue: { name: policy.name, scope, statements: dto.statements }, performedBy: actorId },
         manager,
       );
 
@@ -247,7 +354,8 @@ export class IamService {
     const nameConflict = await this.policies.findOne({ where: { name: dto.name } });
     if (nameConflict && nameConflict.id !== id) throw new ConflictException(ERROR_MESSAGES.POLICY_NAME_ALREADY_EXISTS);
 
-    const resolvedStatements = await this.validateStatements(dto.statements);
+    // The statements are validated against the scope the policy was BORN in: an edit can never turn a platform policy into one that lists business permissions, nor the reverse.
+    const resolvedStatements = await this.validateStatements(dto.statements, await this.scopeOfPolicy(id));
     const oldStatements = await this.statements.find({ where: { policyId: id } });
 
     // An edit must not hand business-approval codes to SUPER_ADMIN through a role this policy is attached to.
@@ -300,8 +408,24 @@ export class IamService {
     });
   }
 
-  async findAllPolicies(): Promise<Policy[]> {
-    return this.policies.find({ relations: { statements: { resource: true } }, order: { name: SORT_ORDER.ASC } });
+  /** Every policy of the scope the viewer works in (all of them when no viewer is given — an internal caller): a platform-only administrator reads the platform policies, a business administrator the
+   *  business policies, and the super administrator the scope its request names (platform when it names none). */
+  async findAllPolicies(viewer?: Actor): Promise<Policy[]> {
+    const all = await this.policies.find({ relations: { statements: { resource: true } }, order: { name: SORT_ORDER.ASC } });
+    // The owner's system policy ("SUPER_ADMIN Policy") is the SUPER_ADMIN's fixed identity, not a policy IAM manages: no signed-in user is listed it, a super administrator included.
+    const policies = viewer !== undefined && viewer.kind === ACTOR_KIND.USER ? all.filter((policy) => !(policy.isSystem && isOwnerPolicyName(policy.name))) : all;
+    if (viewer === undefined || !this.rbacScope) return policies;
+    const scope = workingScope(viewer);
+    if (scope === undefined) return policies;
+    const platformIds = await this.rbacScope.systemPolicyIds();
+    const platformViewer = scope === RBAC_SCOPE.SYSTEM;
+    return policies.filter((policy) => platformIds.has(policy.id) === platformViewer);
+  }
+
+  /** Whether policy `id` is the OWNER's system policy ("SUPER_ADMIN Policy") — the SUPER_ADMIN's fixed identity, which IAM management never lists, opens, attaches or detaches for a signed-in user. */
+  async isOwnerPolicyId(id: number): Promise<boolean> {
+    const policy = await this.policies.findOne({ where: { id }, select: { id: true, name: true, isSystem: true } });
+    return policy !== null && policy !== undefined && policy.isSystem === true && isOwnerPolicyName(policy.name);
   }
 
   async findOnePolicy(id: number, manager = this.dataSource.manager): Promise<Policy> {
@@ -338,6 +462,8 @@ export class IamService {
     await this.dataSource.transaction(async (manager) => {
       await manager.getRepository(PolicyStatement).delete({ policyId: id });
       await manager.getRepository(Policy).softRemove(policy);
+      // A deleted platform policy KEEPS its scope row on purpose: the policy is soft-deleted (its id is never reused), and the audit trail still has to tell the rows about it for the PLATFORM trail only
+      // (audit-scope.ts reads the registry), which it could not once the row was gone.
     });
     await this.audit.record({ moduleName: AUDIT_MODULE.POLICIES, entityId: id, action: AUDIT_ACTION.DELETE, oldValue: policy, performedBy: actorId });
     return { message: 'Policy deleted successfully' };
@@ -355,61 +481,91 @@ export class IamService {
     return policies.map((policy) => Object.assign(policy, { attachedRoleCount: countByPolicyId.get(policy.id) ?? 0 }));
   }
 
-  /** The policies attached to ONE role as a searchable / filterable / sortable / paged list (the Role details
-   *  page's "Permissions policies" table). `isSystem` is the persisted flag — never inferred from a name — and
-   *  the Type filter's options come back in `meta`, so the client hardcodes neither. Attached-entities is a
-   *  correlated subquery exposed as an alias (no join on the many side, so a page holds one row per policy). */
-  async getPoliciesForRolePage(roleId: number, query: RolePoliciesQueryDto) {
+  /** What grants ONE role its permissions, as a searchable / filterable / sortable / paged list (the Role details
+   *  page's "Permissions policies" table): the shared policies attached to it and — for an administrator viewer only, the
+   *  same boundary as RoleInlinePolicyController — the role's own inline policies. `isSystem` is the persisted flag — never
+   *  inferred from a name — and the Type filter's options come back in `meta`, so the client hardcodes neither.
+   *
+   *  With no inline policy to show (every role that has none, and every viewer who may not see them) the attached policies
+   *  alone are searched, sorted and paged by the database; attached-entities is a correlated subquery exposed as an alias
+   *  (no join on the many side, so a page holds one row per policy). A role with inline policies has a handful of them next
+   *  to a handful of attached ones, so both sets are read whole and merged here — one list, one sort, one page — exactly like
+   *  a user's permissions (UserPermissionsService). */
+  async getPoliciesForRolePage(roleId: number, query: RolePoliciesQueryDto, viewer?: Pick<AuthenticatedUser, 'roleName' | 'roleNames'>) {
     if (!(await this.roles.exist({ where: { id: roleId } }))) throw new NotFoundException(ERROR_MESSAGES.ROLE_NOT_FOUND);
 
+    // Inline policies are the business administrator's — and the super administrator's, who administers the business too (RoleInlinePolicyController).
+    const canSeeInline = !!viewer && (viewer.roleNames ?? [viewer.roleName]).some((name) => isBusinessAdministratorRoleName(name) || isAdministratorRoleName(name));
+    const typeOptions = [
+      { value: 'system', label: POLICY_TYPE_LABEL.system },
+      { value: 'custom', label: POLICY_TYPE_LABEL.custom },
+      ...(canSeeInline ? [{ value: 'inline', label: INLINE_POLICY_TYPE_LABEL }] : []),
+    ];
+
+    // A type the viewer can't see is simply an empty list, never an error that reveals it exists.
+    const inlineRows: RolePolicyListRow[] =
+      canSeeInline && query.type !== 'system' && query.type !== 'custom' ? await this.findInlineRowsForRole(roleId, query.search) : [];
+
+    if (query.type !== 'inline' && inlineRows.length === 0) {
+      const qb = this.attachedPoliciesQuery(roleId, query.search).addSelect(ATTACHED_ENTITIES_SQL, 'attached_entities');
+      if (query.type) {
+        qb.andWhere('policy.isSystem = :isSystem', { isSystem: query.type === 'system' });
+      }
+
+      // ORDER BY only ever from the allowlist; ties fall back to the name so the order never jumps between requests.
+      applySort(qb, ROLE_POLICY_SORT_EXPRESSIONS, query, { key: 'name', order: SORT_ORDER.ASC }, 'policy.name');
+
+      const page = await paginate(qb, query);
+      const countByPolicyId = await this.attachedRoleCountsByPolicy();
+      return {
+        items: page.items.map((policy) => toAttachedPolicyRow(policy, countByPolicyId)),
+        pagination: page.pagination,
+        meta: { typeOptions },
+      };
+    }
+
+    const countByPolicyId = await this.attachedRoleCountsByPolicy();
+    const attachedRows: RolePolicyListRow[] =
+      query.type === 'inline' ? [] : (await this.attachedPoliciesQuery(roleId, query.search).getMany()).map((policy) => toAttachedPolicyRow(policy, countByPolicyId));
+
+    const sign = query.sortOrder === SORT_ORDER.DESC ? -1 : 1;
+    const sortValue = (row: RolePolicyListRow): string | number =>
+      query.sortBy === 'type' ? row.typeLabel : query.sortBy === 'attachedEntities' ? (row.attachedRoleCount ?? -1) : row.name;
+    // Ties fall back to the name (then the kind and id) so the order never jumps between requests.
+    const rows = [...attachedRows, ...inlineRows].sort(
+      (a, b) => sign * compareSortValues(sortValue(a), sortValue(b)) || compareSortValues(a.name, b.name) || compareSortValues(`${a.kind}:${a.id}`, `${b.kind}:${b.id}`),
+    );
+    return { ...paginateArray(rows, query), meta: { typeOptions } };
+  }
+
+  /** The policies attached to one role, narrowed by the search — the part of the list the database owns. */
+  private attachedPoliciesQuery(roleId: number, search?: string) {
     const qb = this.policies
       .createQueryBuilder('policy')
-      .innerJoin(RolePolicy, 'rp', 'rp.policyId = policy.id AND rp.roleId = :roleId', { roleId })
-      .addSelect(
-        `(
-          SELECT COUNT(*)
-          FROM role_policies rp_att
-          WHERE rp_att.policyId = policy.id AND rp_att.deleted_at IS NULL
-        )`,
-        'attached_entities',
-      );
+      .innerJoin(RolePolicy, 'rp', 'rp.policyId = policy.id AND rp.roleId = :roleId', { roleId });
+    applySearch(qb, POLICY_SEARCH_COLUMNS, search);
+    return qb;
+  }
 
-    const term = query['search.query']?.trim();
-    if (term) {
-      qb.andWhere('(policy.name LIKE :term OR policy.description LIKE :term)', { term: `%${term}%` });
-    }
-    if (query.type) {
-      qb.andWhere('policy.isSystem = :isSystem', { isSystem: query.type === 'system' });
-    }
+  private async attachedRoleCountsByPolicy(): Promise<Map<number, number>> {
+    return new Map((await this.getRoleCountsByPolicy()).map((row) => [row.policyId, row.count]));
+  }
 
-    const direction = query.sortOrder === SORT_ORDER.DESC ? SORT_ORDER.DESC : SORT_ORDER.ASC;
-    const sortColumn =
-      query.sortBy === 'attachedEntities' ? 'attached_entities' : query.sortBy === 'type' ? 'policy.isSystem' : 'policy.name';
-    qb.orderBy(sortColumn, direction);
-    // Ties fall back to the name so the order never jumps between requests.
-    if (sortColumn !== 'policy.name') qb.addOrderBy('policy.name', SORT_ORDER.ASC);
-
-    const page = await paginate(qb, query);
-    const counts = await this.getRoleCountsByPolicy();
-    const countByPolicyId = new Map(counts.map((row) => [row.policyId, row.count]));
-
-    return {
-      items: page.items.map((policy) => ({
+  /** The role's own inline policies that match the search (name or description, every word), shaped like an attached policy's row. */
+  private async findInlineRowsForRole(roleId: number, search?: string): Promise<RolePolicyListRow[]> {
+    const policies = await this.roleInlinePolicies.find({ where: { roleId }, order: { id: SORT_ORDER.ASC } });
+    return policies
+      .filter((policy) => matchesSearchTerm(search, policy.name, policy.description))
+      .map((policy) => ({
+        kind: 'inline' as const,
         id: policy.id,
         name: policy.name,
         description: policy.description ?? null,
-        isSystem: policy.isSystem,
-        typeLabel: policy.isSystem ? POLICY_TYPE_LABEL.system : POLICY_TYPE_LABEL.custom,
-        attachedRoleCount: countByPolicyId.get(policy.id) ?? 0,
-      })),
-      pagination: page.pagination,
-      meta: {
-        typeOptions: [
-          { value: 'system', label: POLICY_TYPE_LABEL.system },
-          { value: 'custom', label: POLICY_TYPE_LABEL.custom },
-        ],
-      },
-    };
+        isSystem: false,
+        typeLabel: INLINE_POLICY_TYPE_LABEL,
+        // An inline policy belongs to this one role and is never shared, so "how many roles hold it" does not apply.
+        attachedRoleCount: null,
+      }));
   }
 
   /** Reverse of getPoliciesForRole — every Role this one Policy is attached to, with just enough
@@ -423,26 +579,40 @@ export class IamService {
   /** Bulk, one-query variant of getPoliciesForRole's count — lets the Roles list show "N policies
    *  attached" per row without an N+1 request per role. Read-only, additive; does not affect
    *  getPoliciesForRole or any other existing call site. */
-  async getPolicyCountsByRole(): Promise<{ roleId: number; count: number }[]> {
+  async getPolicyCountsByRole(viewer?: Actor): Promise<{ roleId: number; count: number }[]> {
     const rows = await this.rolePolicies
       .createQueryBuilder('rp')
       .select('rp.roleId', 'roleId')
       .addSelect('COUNT(*)', 'count')
       .groupBy('rp.roleId')
       .getRawMany<{ roleId: number; count: string }>();
-    return rows.map((r) => ({ roleId: Number(r.roleId), count: Number(r.count) }));
+    const counts = rows.map((r) => ({ roleId: Number(r.roleId), count: Number(r.count) }));
+    // Only the roles of the scope the viewer works in (all of them when no viewer is given — an internal caller): the other scope's roles are not even counted for it.
+    if (viewer === undefined || !this.rbacScope) return counts;
+    const scope = workingScope(viewer);
+    if (scope === undefined) return counts;
+    const platformIds = await this.rbacScope.systemRoleIds();
+    const platformViewer = scope === RBAC_SCOPE.SYSTEM;
+    return counts.filter((row) => platformIds.has(row.roleId) === platformViewer);
   }
 
   /** Mirror of getPolicyCountsByRole, grouped the other direction — lets the Policies list show
    *  "attached to N role(s)" per row without an N+1 request per policy. Read-only, additive. */
-  async getRoleCountsByPolicy(): Promise<{ policyId: number; count: number }[]> {
+  async getRoleCountsByPolicy(viewer?: Actor): Promise<{ policyId: number; count: number }[]> {
     const rows = await this.rolePolicies
       .createQueryBuilder('rp')
       .select('rp.policyId', 'policyId')
       .addSelect('COUNT(*)', 'count')
       .groupBy('rp.policyId')
       .getRawMany<{ policyId: number; count: string }>();
-    return rows.map((r) => ({ policyId: Number(r.policyId), count: Number(r.count) }));
+    const counts = rows.map((r) => ({ policyId: Number(r.policyId), count: Number(r.count) }));
+    // Only the policies of the scope the viewer works in (see getPolicyCountsByRole).
+    if (viewer === undefined || !this.rbacScope) return counts;
+    const scope = workingScope(viewer);
+    if (scope === undefined) return counts;
+    const platformIds = await this.rbacScope.systemPolicyIds();
+    const platformViewer = scope === RBAC_SCOPE.SYSTEM;
+    return counts.filter((row) => platformIds.has(row.policyId) === platformViewer);
   }
 
   async attachPolicyToRole(roleId: number, policyId: number, actorId?: number): Promise<void> {
@@ -451,14 +621,34 @@ export class IamService {
     const policy = await this.policies.findOne({ where: { id: policyId } });
     if (!policy) throw new NotFoundException(ERROR_MESSAGES.POLICY_NOT_FOUND);
 
-    // SUPER_ADMIN is a system-administration role: a policy that lists business-approval codes can never be attached
-    // to either (the resolver would ignore them anyway — refusing says so instead of pretending the grant works).
-    if (isAdministratorRoleName(role.roleName)) {
-      await this.assertNoBusinessApprovalForSuperAdmin(await this.getPolicyActionCodes(policyId), { roleIds: [roleId] });
+    // The predefined SYSTEM_ADMIN and BUSINESS_ADMIN roles have exactly ONE policy each — their system policy, synced from the catalogue (SystemAdminProvisioningService,
+    // BusinessAdminProvisioningService). Nothing else is ever attached to them, by anyone: their permissions are whatever the catalogue says a system / business administrator holds.
+    if (isSystemManagedRoleName(role.roleName)) {
+      throw new ForbiddenException(`${role.roleName} is a system-managed role: its permissions come from its system policy and cannot be changed.`);
+    }
+
+    // ONE scope per role and per policy (docs/PLATFORM_RBAC.md): a PLATFORM policy attaches to a PLATFORM role only and a BUSINESS policy to a BUSINESS role only — even a policy that lists
+    // common permissions alone, so that a later edit of the policy can never carry a permission of the wrong scope into a role.
+    const roleScope = await this.scopeOfRole(role);
+    const policyScope = await this.scopeOfPolicy(policyId);
+    if (this.rbacScope && roleScope !== policyScope) {
+      throw new BadRequestException(
+        roleScope === RBAC_SCOPE.SYSTEM
+          ? 'A platform role takes platform policies only: this policy belongs to the business.'
+          : 'A business role takes business policies only: this policy belongs to the platform.',
+      );
+    }
+    const policyCodes = await this.getPolicyActionCodes(policyId);
+    // A platform role is the platform administrator: a policy that lists a BUSINESS code (anything outside the platform and common permissions) can never be attached to it
+    // (the resolver would ignore the code anyway — refusing says so instead of pretending the grant works).
+    if (roleScope === RBAC_SCOPE.SYSTEM) {
+      if (isAdministratorRoleName(role.roleName)) await this.assertNoBusinessApprovalForSuperAdmin(policyCodes, { roleIds: [roleId] });
+      const businessCodes = codesOutsideScope(policyCodes, RBAC_SCOPE.SYSTEM);
+      if (businessCodes.length > 0) throw new BadRequestException(businessGrantMessage(businessCodes));
     } else {
-      // ...and every OTHER role is the mirror image: a policy that lists administration-console permissions (Users, Roles) can only ever be
-      // attached to SUPER_ADMIN. The resolver would ignore such a grant on any other role — refusing it says so instead of pretending it works.
-      const reservedCodes = administrationActionCodesIn(await this.getPolicyActionCodes(policyId));
+      // ...and every business role is the mirror image: a policy that lists platform-only permissions (the permission catalogue, the platform administration, the reading-source
+      // connection, the platform e-mail) can only ever be attached to a platform role. The resolver would ignore such a grant on a business role — refusing it says so.
+      const reservedCodes = administrationActionCodesIn(policyCodes);
       if (reservedCodes.length > 0) throw new BadRequestException(administrationGrantMessage(reservedCodes));
     }
 
@@ -487,9 +677,9 @@ export class IamService {
     const existing = await this.rolePolicies.findOne({ where: { roleId, policyId } });
     if (!existing) return; // already detached — idempotent, not an error
 
-    // SUPER_ADMIN must keep every active, supported permission auto-granted at all times
+    // SUPER_ADMIN must keep every permission of its permitted set auto-granted at all times
     // (ensureAdminPolicyGrants reconciles this on every boot — it adds missing grants and strips the
-    // business-approval codes — but it never re-attaches a Policy someone manually detached in between
+    // business codes — but it never re-attaches a Policy someone manually detached in between
     // restarts, unless the role is left with none at all). Detaching ANY
     // policy from this one ROLE, regardless of which policy, is never a safe/supported action.
     //
@@ -503,6 +693,13 @@ export class IamService {
       throw new ForbiddenException(
         `Cannot detach a policy from ${role!.roleName} — it must always retain full access.`,
       );
+    }
+    // The predefined SYSTEM_ADMIN and BUSINESS_ADMIN keep their system policy for good: their essential administrative permissions can never be removed.
+    if (isSystemAdministratorRoleName(role?.roleName)) {
+      throw new ForbiddenException(`Cannot detach a policy from ${role!.roleName} — its system policy is what makes it the system administrator.`);
+    }
+    if (isBusinessAdministratorRoleName(role?.roleName)) {
+      throw new ForbiddenException(`Cannot detach a policy from ${role!.roleName} — its system policy is what makes it the business administrator.`);
     }
 
     // Detaching must not strip a workflow approve code from a role that is the configured approver of an ACTIVE
@@ -553,15 +750,16 @@ export class IamService {
    *   - holding more roles, attached Policies, or inline policies (role- or user-level) can only ever
    *     ADD codes, and only ones some statement lists explicitly (no implicit escalation).
    *
-   *  ONE exception to "holding more roles can only ADD codes": a principal that holds the SUPER_ADMIN role never
-   *  receives a business-approval code (business-approval-actions.ts). Those codes are dropped from the union
-   *  whichever policy, inline policy or OTHER role of the same principal lists them — SUPER_ADMIN is a
-   *  system-administration role, not a business approver, and this is the one place every authorization read
-   *  passes through, so no route, service check or policy edit can get around it. Every other code of every
-   *  other role still unions exactly as described above.
-   *
-   *  The second exception, the mirror image: a principal that does NOT hold SUPER_ADMIN never receives an administration-console code
-   *  (administration-permissions.ts: Users, Roles, Policies, Resources). SUPER_ADMIN is the only holder; for it nothing is dropped here.
+   *  THREE exceptions to "holding more roles can only ADD codes" — one per level of the administrator hierarchy, all decided here and nowhere else:
+   *   1. a principal that holds the exact, protected SUPER_ADMIN role — the OWNER, the one cross-scope identity — keeps every code of the union (platform, common AND business) except the
+   *      business-approval actions (administration-permissions.ts, isSuperAdminPermittedActionCode): it administers both areas but approves no business record. The exception belongs to
+   *      that identity by role name; it is not what "a platform role" means, and no policy, scope-registry row or other role can extend it to anybody else;
+   *   2. any OTHER principal that holds a PLATFORM role (SYSTEM_ADMIN, a Platform Auditor, ...) receives ONLY the platform and common codes: every business code — the business approvals included — is
+   *      dropped from the union whichever policy, inline policy or OTHER role of the same principal lists it. A platform-only administrator has no access to business data or business operations
+   *      and there is no break-glass;
+   *   3. the mirror image: a principal that holds NO platform role never receives a platform-only code (administration-permissions.ts: the platform administration, the permission catalogue, the
+   *      connection of the integrations and reading sources, the platform e-mail) — BUSINESS_ADMIN and every business role keep business ∪ common.
+   *  This is the one place every authorization read passes through, so no route, service check or policy edit can get around it. Every other principal's codes still union exactly as described above.
    *
    *  Never cached. Callers pass the LIVE role ids JwtStrategy re-reads from user_roles on every
    *  request (never a role claim from the JWT) and the authenticated user's id, so a role, Policy, or
@@ -585,7 +783,7 @@ export class IamService {
     const roleInlineRepo = manager ? manager.getRepository(RoleInlinePolicy) : this.roleInlinePolicies;
     const userInlineRepo = manager ? manager.getRepository(UserInlinePolicy) : this.userInlinePolicies;
 
-    const [roleRows, roleInlinePolicies, userInlinePolicies, holdsAdministrator] = await Promise.all([
+    const [roleRows, roleInlinePolicies, userInlinePolicies, roleRefs] = await Promise.all([
       validRoleIds.length > 0
         ? rolePolicyRepo.find({
             where: { roleId: In(validRoleIds) },
@@ -598,8 +796,12 @@ export class IamService {
       validUserId !== undefined
         ? userInlineRepo.find({ where: { userId: validUserId }, relations: { statements: true } })
         : Promise.resolve([] as UserInlinePolicy[]),
-      this.holdsAdministratorRole(validRoleIds, manager),
+      this.roleRefsOf(validRoleIds, manager),
     ]);
+    // WHO the principal is, decided from the stored role rows by EXACT name (never a look-alike): the owner (SUPER_ADMIN — the one cross-scope identity) or a PLATFORM principal (SYSTEM_ADMIN, or any
+    // other role the scope registry lists). The registry answer comes from a small cached set.
+    const holdsSuperAdmin = roleRefs.some((role) => isAdministratorRoleName(role.roleName));
+    const holdsPlatform = holdsSuperAdmin || roleRefs.some((role) => isSystemProtectedRoleName(role.roleName)) || (this.rbacScope ? await this.rbacScope.holdsSystemScopeRole(validRoleIds, manager) : false);
 
     const codes = new Set<string>();
     for (const row of roleRows) {
@@ -620,16 +822,36 @@ export class IamService {
         for (const code of statement.actions) codes.add(code);
       }
     }
-    // An administrator role (SUPER_ADMIN) administers the system; it never decides a business transaction (see the doc comment above).
-    if (holdsAdministrator) {
-      for (const code of BUSINESS_APPROVAL_ACTION_CODES) codes.delete(code);
+    // The OWNER — the principal that holds the exact, protected SUPER_ADMIN role — is the ONE cross-scope identity: it keeps every code its policies list, the platform ones, the common ones AND the
+    // business ones, except the business-approval actions, which nobody who administers the installation performs. The exception is explicit and bound to that identity: it is granted by
+    // role NAME (exact), never by "being a platform role", so SYSTEM_ADMIN and every other platform role stay platform ∪ common, and it cannot be reached through any scope registry row.
+    if (holdsSuperAdmin) {
+      for (const code of [...codes]) {
+        if (!isSuperAdminPermittedActionCode(code)) codes.delete(code);
+      }
+    } else if (holdsPlatform) {
+      // Any OTHER principal that holds a PLATFORM role (SYSTEM_ADMIN, a Platform Auditor, ...) administers the PLATFORM and nothing else: it keeps only the platform and common codes (the platform
+      // administration, its own account settings, system configuration data — administration-permissions.ts). Every business code — business approvals included — is dropped, whichever
+      // policy, inline policy or OTHER role of the same principal lists it: a platform-only role has no access to business data or business operations, and this is the one place every
+      // authorization read passes through (see the doc comment above).
+      for (const code of [...codes]) {
+        if (!isSystemScopeRolePermittedActionCode(code)) codes.delete(code);
+      }
     } else {
-      // ...and the mirror image: the administration console's permissions (Users, Roles, Policies — administration-permissions.ts) belong to
-      // SUPER_ADMIN alone. Whoever does not hold that role never receives them, whichever policy, inline policy or role lists them, so a
+      // ...and the mirror image: the platform-only permissions (the platform administration, the permission catalogue, the reading-source connection, the platform e-mail —
+      // administration-permissions.ts) belong to the PLATFORM scope alone. Whoever does not hold a platform role never receives them, whichever policy, inline policy or role lists them, so a
       // grant that was made before this rule existed is inert, and no route, service check or policy edit can get around it.
       for (const code of ADMINISTRATION_ACTION_CODES) codes.delete(code);
     }
     return codes;
+  }
+
+  /** The id and stored name of the live roles among `roleIds` — one small primary-key query; empty for no valid id. What the resolver decides WHO the principal is from (by exact name). */
+  private async roleRefsOf(roleIds: number[], manager?: EntityManager): Promise<Array<{ id: number; roleName: string }>> {
+    const ids = [...new Set(roleIds.filter((id) => Number.isInteger(id) && id > 0))];
+    if (ids.length === 0) return [];
+    const repo = manager ? manager.getRepository(Role) : this.roles;
+    return (await repo.find({ where: { id: In(ids) }, select: { id: true, roleName: true } })).map((role) => ({ id: role.id, roleName: role.roleName }));
   }
 
   /** The name of the administrator role (SUPER_ADMIN) among the given role ids, or null when none is one. Looked up by id and matched
@@ -647,6 +869,13 @@ export class IamService {
    *  engine and global search ask. `manager`: see getActionCodesGrantedByPoliciesForRoles. */
   async holdsAdministratorRole(roleIds: number[], manager?: EntityManager): Promise<boolean> {
     return (await this.findAdministratorRoleName(roleIds, manager)) !== null;
+  }
+
+  /** True iff ANY of the given role ids is a PLATFORM role — SUPER_ADMIN or SYSTEM_ADMIN (by their exact names) or any other role the scope registry lists (docs/PLATFORM_RBAC.md). What makes a
+   *  principal a PLATFORM principal: it then receives the platform and common permissions only — except the SUPER_ADMIN identity, the one cross-scope exception. */
+  async holdsSystemScopeRole(roleIds: number[], manager?: EntityManager): Promise<boolean> {
+    if ((await this.roleRefsOf(roleIds, manager)).some((role) => isSystemProtectedRoleName(role.roleName))) return true;
+    return this.rbacScope ? this.rbacScope.holdsSystemScopeRole(roleIds, manager) : false;
   }
 
   /** True iff ANY of the given roles (or, when `userId` is given, that user's own inline policies)
@@ -709,12 +938,15 @@ export class IamService {
    *  that happens to be called ADMIN (or FINANCE, ...) is an ordinary role whose access is exactly the Policies an
    *  administrator attached to it.
    *
-   *  SUPER_ADMIN is the application's root/owner account and gets every active action EXCEPT the business-approval codes
-   *  (business-approval-actions.ts): it administers the system, it does not decide business transactions. Those codes are
-   *  never granted to it AND are stripped from its system policy on every boot, so a restart, a reseed or a later
-   *  migration can never restore them. It still gets e.g. WORKFLOW_MANAGE_APPROVERS (system configuration). This is
-   *  scoped to the Policy model only (RolePermissionsService.ensureAdminGrants applies the same SUPER_ADMIN rule to the
-   *  legacy tree), since only Policies decide real authorization.
+   *  SUPER_ADMIN is the OWNER of the installation and the one cross-scope administrator: it gets the active actions of its permitted set
+   *  (administration-permissions.ts) — the platform permissions, the common ones AND the business ones — because it administers both areas.
+   *  It does not decide business transactions: the business-approval actions (BUSINESS_APPROVAL_ACTION_CODES) are never granted to it AND
+   *  are stripped from its system policy on every boot, so a restart, a reseed or a later migration can never restore them (and the
+   *  resolver drops them from the union anyway). Before the three-level hierarchy this sync granted the platform codes only and
+   *  stripped every business code; the first start after it adds the business codes (and nothing else is changed). This is scoped to the
+   *  Policy model only (RolePermissionsService.ensureAdminGrants applies the same rule to the legacy tree), since only Policies decide real
+   *  authorization. SYSTEM_ADMIN's system policy (platform ∪ common) is synced by SystemAdminProvisioningService, BUSINESS_ADMIN's
+   *  (business ∪ common) by BusinessAdminProvisioningService.
    *
    *  Creates SUPER_ADMIN's own Policy (named "SUPER_ADMIN Policy", matching AddIamPolicyBackfill's own naming convention)
    *  and attaches it if one doesn't exist yet — the case on a genuinely fresh install: that migration only backfills a
@@ -725,7 +957,7 @@ export class IamService {
    *
    *  On every boot the SUPER_ADMIN policy is synced: it is system-managed and cannot be edited, so nothing can have been
    *  revoked from it, and it must always cover every active action it may hold (adds a missing action to a resource's
-   *  existing statement, or a new statement for a resource not yet covered, and strips the business approvals).
+   *  existing statement, or a new statement for a resource not yet covered, and strips every business-approval code).
    *  Idempotent and safe to run on every boot, same as ensureResourceCatalog. */
   async ensureAdminPolicyGrants(): Promise<void> {
     // The administrator role of this installation (SUPER_ADMIN). syncAdministratorPolicy returns at once when the role row does not
@@ -733,6 +965,9 @@ export class IamService {
     for (const roleName of ADMINISTRATOR_ROLES) {
       await this.syncAdministratorPolicy(roleName);
     }
+    // SUPER_ADMIN, SYSTEM_ADMIN and their system policies are PLATFORM entities: re-assert their rows in the scope registry now that they exist (idempotent; a database without the scope table stays
+    // in the registry's tolerant mode and this does nothing; SYSTEM_ADMIN's own provisioning re-asserts them again once it has created its role).
+    await this.rbacScope?.ensureProtectedScopes();
   }
 
   /** The body of ensureAdminPolicyGrants for ONE administrator role — everything its doc comment says, applied to `roleName`. */
@@ -750,13 +985,11 @@ export class IamService {
     const activeCodeSet = new Set(activeActions.map((a) => a.code));
     const resourceRowByCode = new Map(allResources.map((r) => [r.code, r]));
 
-    // resourceCode -> every currently-active action code SUPER_ADMIN may hold: the active codes of the catalogue minus the
-    // business approvals it never holds.
+    // resourceCode -> every currently-active action code SUPER_ADMIN may hold: the active codes of its PERMITTED set only
+    // (administration-permissions.ts) — platform, common and business codes, no business approval.
     const grantableByResourceCode = new Map<string, Set<string>>();
     for (const resource of RESOURCES) {
-      const grantable = resource.actionCodes.filter(
-        (code) => activeCodeSet.has(code) && !BUSINESS_APPROVAL_ACTION_CODES.has(code),
-      );
+      const grantable = resource.actionCodes.filter((code) => activeCodeSet.has(code) && isSuperAdminPermittedActionCode(code));
       if (grantable.length > 0) grantableByResourceCode.set(resource.code, new Set(grantable));
     }
 
@@ -850,12 +1083,12 @@ export class IamService {
       }
     }
 
-    // SUPER_ADMIN never holds business-approval codes (business-approval-actions.ts). The grant loop above only ever
-    // ADDS, so also REMOVE any that an earlier version of this sync, a migration or a manual edit left in its system
-    // policy — on every boot, so no restart, reseed or later migration can bring them back.
-    const stripped = await this.stripBusinessApprovalCodes(primaryPolicy);
+    // SUPER_ADMIN never holds a business approval (administration-permissions.ts: it keeps its permitted set — everything else). The grant
+    // loop above only ever ADDS, so also REMOVE every code outside the permitted set that a migration or a manual edit left in its system
+    // policy — on every boot, so no restart, reseed or later migration can bring the approvals back.
+    const stripped = await this.stripCodesOutsidePermittedSet(primaryPolicy);
     if (stripped.length > 0) {
-      this.logger.warn(`ensureAdminPolicyGrants: removed business-approval code(s) from "${primaryPolicy.name}": ${stripped.join(', ')}`);
+      this.logger.warn(`ensureAdminPolicyGrants: removed ${stripped.length} business-approval code(s) from "${primaryPolicy.name}" — SUPER_ADMIN never approves: ${stripped.join(', ')}`);
       changed = true;
     }
 
@@ -868,18 +1101,18 @@ export class IamService {
       await this.policies.update({ id: primaryPolicy.id }, { description: expectedDescription });
     }
 
-    // Another policy attached to SUPER_ADMIN may still list such a code. It is not edited here (only the system
+    // Another policy attached to SUPER_ADMIN may still list an approval code. It is not edited here (only the system
     // policy is ours) and the resolver ignores it — but say so, so an administrator can detach or edit that policy.
     const listedElsewhere = new Set(
       rolePolicyRows
         .filter((row) => row.policy && row.policy.id !== primaryPolicy.id)
         .flatMap((row) => (row.policy!.statements ?? []).flatMap((s) => s.actions ?? []))
-        .filter((code) => BUSINESS_APPROVAL_ACTION_CODES.has(code)),
+        .filter((code) => !isSuperAdminPermittedActionCode(code)),
     );
     if (listedElsewhere.size > 0) {
       this.logger.warn(
         `ensureAdminPolicyGrants: another policy attached to SUPER_ADMIN lists business-approval code(s) ` +
-          `${[...listedElsewhere].join(', ')} — they are ignored (SUPER_ADMIN never holds them); detach or edit that policy.`,
+          `${[...listedElsewhere].join(', ')} — they are ignored (SUPER_ADMIN never approves a business record); detach or edit that policy.`,
       );
     }
 
@@ -901,7 +1134,7 @@ export class IamService {
     // the rule is only really kept if the rows are clean.
     const leftovers = (await this.statements.find({ where: { policyId: primaryPolicy.id } }))
       .flatMap((s) => s.actions ?? [])
-      .filter((code) => BUSINESS_APPROVAL_ACTION_CODES.has(code));
+      .filter((code) => !isSuperAdminPermittedActionCode(code));
     if (leftovers.length > 0) {
       throw new Error(
         `ensureAdminPolicyGrants self-check failed for role "${role.roleName}": business-approval code(s) still in its system policy: ${[...new Set(leftovers)].join(', ')}`,
@@ -910,15 +1143,15 @@ export class IamService {
     this.logger.log(`ensureAdminPolicyGrants: synced "${role.roleName}"'s Policy with the active Resource/Action catalog`);
   }
 
-  /** Removes every business-approval code from a policy's statements (a statement left with no action is deleted)
-   *  and returns the codes it removed. Only ever used on the system-managed SUPER_ADMIN policy. */
-  private async stripBusinessApprovalCodes(policy: Policy): Promise<string[]> {
+  /** Removes every code outside the SUPER_ADMIN permitted set — the business-approval actions — from a policy's statements (a statement
+   *  left with no action is deleted) and returns the codes it removed. Only ever used on the system-managed SUPER_ADMIN policy. */
+  private async stripCodesOutsidePermittedSet(policy: Policy): Promise<string[]> {
     const stripped = new Set<string>();
     for (const statement of [...(policy.statements ?? [])]) {
       const actions = statement.actions ?? [];
-      const kept = actions.filter((code) => !BUSINESS_APPROVAL_ACTION_CODES.has(code));
+      const kept = actions.filter((code) => isSuperAdminPermittedActionCode(code));
       if (kept.length === actions.length) continue;
-      actions.filter((code) => BUSINESS_APPROVAL_ACTION_CODES.has(code)).forEach((code) => stripped.add(code));
+      actions.filter((code) => !isSuperAdminPermittedActionCode(code)).forEach((code) => stripped.add(code));
       if (kept.length === 0) {
         // delete(id) — never delete({ id }): an undefined id would become "no condition" and match every row.
         await this.statements.delete(statement.id);
@@ -933,21 +1166,21 @@ export class IamService {
 
   // ── Business approvals and workflow approvers ─────────────────────────────────────────────────
 
-  /** Every Allow action code a managed policy's statements list. */
-  private async getPolicyActionCodes(policyId: number): Promise<string[]> {
+  /** Every Allow action code a managed policy's statements list. Public: the policy scope rule (PolicyAccessService) reads it. */
+  async getPolicyActionCodes(policyId: number): Promise<string[]> {
     const rows = await this.statements.find({ where: { policyId } });
     return rows.filter((s) => s.effect === POLICY_EFFECT.ALLOW).flatMap((s) => s.actions ?? []);
   }
 
-  /** Rejects (400) a write that would give a business-approval code to SUPER_ADMIN. `owner.roleIds` are the roles the
-   *  grant would land on (a role's own inline policy, the roles a policy is attached to); `owner.userId` is the user
-   *  whose OWN inline policy it is. The resolver would ignore such a grant anyway — refusing it up front means nobody
-   *  is told a grant took effect that never can. */
+  /** Rejects (400) a write that would give a business-approval code — any code outside the SUPER_ADMIN permitted set — to SUPER_ADMIN
+   *  (the method's name is its job: business approvals). `owner.roleIds` are the roles the grant would land on (a role's own inline
+   *  policy, the roles a policy is attached to); `owner.userId` is the user whose OWN inline policy it is. The resolver would ignore such a grant anyway —
+   *  refusing it up front means nobody is told a grant took effect that never can. */
   async assertNoBusinessApprovalForSuperAdmin(
     codes: Iterable<string>,
     owner: { roleIds?: number[]; userId?: number },
   ): Promise<void> {
-    const restricted = [...new Set([...codes].filter((code) => BUSINESS_APPROVAL_ACTION_CODES.has(code)))];
+    const restricted = [...new Set([...codes].filter((code) => !isSuperAdminPermittedActionCode(code)))];
     if (restricted.length === 0) return;
 
     // The administrator role is a system-administration role; the message names the one the owner actually holds.
@@ -965,8 +1198,8 @@ export class IamService {
     }
     if (administratorRole !== null) {
       throw new BadRequestException(
-        `${administratorRole} is a system-administration role and cannot be granted business approval permissions ` +
-          `(${restricted.join(', ')}). Business approvals belong to the designated business roles.`,
+        `${administratorRole} administers the installation and never approves a business record, so it cannot be granted business-approval permissions ` +
+          `(${restricted.join(', ')}). Approving belongs to the business roles.`,
       );
     }
   }

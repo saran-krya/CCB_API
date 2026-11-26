@@ -73,6 +73,66 @@ export function resolveDatabaseBehaviour(env: Env): DatabaseBehaviour {
   };
 }
 
+export interface DatabaseBehaviourReport {
+  /** One boot-log line: the env file, the database, and each setting with its value and where that value came from. */
+  summary: string;
+  /** What an operator should be told at start instead of finding out from a crash. */
+  warnings: string[];
+}
+
+const LOCAL_DATABASE_HOSTS = ['localhost', '127.0.0.1', '::1'];
+
+/**
+ * Where one setting's effective value came from. The process environment (shell, pm2, systemd, a Windows variable) is merged OVER
+ * the env file, so an edit to the file silently does nothing while the process carries its own value — the case this tells apart
+ * from "the file says so". `effective` is what ConfigService returns; `fileValues` is the env file read on its own.
+ */
+function settingOrigin(key: string, effective: Env, fileValues: Env, envFileName: string): string {
+  const value = effective[key]?.trim();
+  if (value === undefined || value === '') return 'not set, the default applies';
+  const fromFile = fileValues[key]?.trim();
+  if (fromFile === undefined) return 'from the process environment';
+  if (fromFile === value) return `from ${envFileName}`;
+  return `from the process environment, overriding "${fromFile}" in ${envFileName}`;
+}
+
+/**
+ * Describes, for the boot log, the database behaviour THIS process resolved — so "is DB_SYNCHRONIZE=false actually in force?"
+ * is answered by reading one line instead of guessing (a crash on `typeorm_metadata` while the env file said false was a
+ * process-environment value of true). Pure: only `NODE_ENV`, the two DB switches, and the (non-secret) host and database name
+ * are read; no credential ever reaches the line.
+ */
+export function describeDatabaseBehaviour(
+  effective: Env,
+  fileValues: Env,
+  envFileName: string,
+  behaviour: DatabaseBehaviour,
+): DatabaseBehaviourReport {
+  const shown = (key: string): string => effective[key]?.trim() || '(unset)';
+  const setting = (key: string, outcome = ''): string =>
+    `${key}=${shown(key)} [${settingOrigin(key, effective, fileValues, envFileName)}]${outcome}`;
+  const host = shown('DB_HOST');
+  const database = shown('DB_DATABASE');
+
+  const summary = [
+    `env file ${envFileName}`,
+    `database ${host}/${database}`,
+    setting('NODE_ENV'),
+    setting('DB_SYNCHRONIZE', ` => schema sync ${behaviour.synchronize ? 'ON' : 'OFF'}`),
+    setting('DB_MIGRATIONS_RUN', ` => migrations at start ${behaviour.migrationsRun ? 'ON' : 'OFF'}`),
+  ].join(' | ');
+
+  const warnings: string[] = [];
+  if (behaviour.synchronize) {
+    const where = LOCAL_DATABASE_HOSTS.includes(host.toLowerCase()) ? 'the local database' : 'a NON-LOCAL database';
+    warnings.push(
+      `Schema sync is ON against ${where} ${host}/${database}: every start compares the entity classes with the tables and rewrites ` +
+        'indexes, foreign keys and columns to match. Set DB_SYNCHRONIZE=false (and check the process environment, which overrides the env file) to turn it off.',
+    );
+  }
+  return { summary, warnings };
+}
+
 /** The browser origins allowed to call the API (CORS_ORIGINS, comma-separated, no wildcard). Nothing is
  *  allowed unless configured — except on a developer machine, where the local web app's two usual
  *  origins are allowed by default. */

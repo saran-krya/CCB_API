@@ -1,4 +1,5 @@
-import { existsSync } from 'fs';
+import { parse } from 'dotenv';
+import { existsSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 
 /**
@@ -24,4 +25,17 @@ export function resolveEnvFilePath(): string {
     throw new Error(`APP_ENV="${name}" selects ${file}, but that file does not exist.`);
   }
   return file;
+}
+
+/**
+ * The KEY=VALUE pairs the env file itself holds ({} when it cannot be read). The process environment wins over the file
+ * (ConfigModule merges `{ ...file, ...process.env }`), so the boot log compares the two to say where each effective database
+ * setting really came from — see describeDatabaseBehaviour in runtime-config.ts.
+ */
+export function readEnvFileValues(file: string): Record<string, string> {
+  try {
+    return parse(readFileSync(file));
+  } catch {
+    return {};
+  }
 }

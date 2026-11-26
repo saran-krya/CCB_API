@@ -6,14 +6,29 @@ import { BillLineItem, BillLineItemType } from './entities/bill-line-item.entity
 import { BillRun, BillRunStatus } from '../bill-run/entities/bill-run.entity';
 import { Unit } from '../unit/entities/unit.entity';
 import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
-import { MeterReading } from '../sftp/entities/meter-reading.entity';
+import { MeterReading, ReadingApprovalStatus } from '../sftp/entities/meter-reading.entity';
+import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
+import { readingNumber } from '../meter/reading-consumption.util';
+import { OpeningReadingService } from '../billing-readiness/opening-reading.service';
+import { OpeningReviewCode } from '../billing-readiness/opening-reading.rules';
+import {
+  MeterReadingGroup,
+  PeriodReadingFact,
+  UnitAssignmentFact,
+  computeChainConsumption,
+  mixedMeterBlock,
+  planMeterChain,
+} from './meter-replacement-consumption.util';
+import { GenerationTrigger, generationAuditValue, parseGenerationAudit } from './bill-generation-audit.util';
 import { TariffService } from '../tariff/tariff.service';
 import { TariffRateType, TariffVersion } from '../tariff/entities/tariff-version.entity';
 import { TariffTier } from '../tariff/entities/tariff-tier.entity';
 import { CustomerService } from '../customer/customer.service';
 import { AuditService } from '../../audit/audit.service';
 import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../../common/utils/business-code.util';
-import { BillQueryDto, CancelBillDto } from './dto/billing-management.dto';
+import { BILL_SEARCH_COLUMNS, BILL_SORT_COLUMNS, BillQueryDto, CancelBillDto } from './dto/billing-management.dto';
+import { applySearch } from '../../common/utils/search-text.util';
+import { applySort } from '../../common/utils/sort.util';
 import { AUDIT_MODULE } from '../../audit/audit.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
@@ -37,11 +52,13 @@ export class BillingManagementService {
     @InjectRepository(BillRun) private readonly billRuns: Repository<BillRun>,
     @InjectRepository(Unit) private readonly units: Repository<Unit>,
     @InjectRepository(MeterReading) private readonly meterReadings: Repository<MeterReading>,
+    @InjectRepository(MeterAssignment) private readonly meterAssignments: Repository<MeterAssignment>,
     @InjectRepository(TariffTier) private readonly tariffTiers: Repository<TariffTier>,
     private readonly tariffService: TariffService,
     private readonly customerService: CustomerService,
     private readonly auditService: AuditService,
     private readonly dataSource: DataSource,
+    private readonly openings: OpeningReadingService,
   ) {}
 
   async findAll(query: BillQueryDto) {
@@ -62,15 +79,11 @@ export class BillingManagementService {
     if (query.communityId) qb.andWhere('community.id = :communityId', { communityId: query.communityId });
     if (query.status) qb.andWhere('b.status = :status', { status: query.status });
     if (query.cycleEndDate) qb.andWhere('b.billingPeriodEnd = :cycleEndDate', { cycleEndDate: query.cycleEndDate });
-    if (query.search) {
-      qb.andWhere('(b.businessCode LIKE :search OR property.name LIKE :search OR unit.unitNumber LIKE :search)', {
-        search: `%${query.search}%`,
-      });
-    }
+    applySearch(qb, BILL_SEARCH_COLUMNS, query.search);
 
-    const sortBy = query.sortBy ?? 'generatedAt';
-    const sortOrder = query.sortOrder ?? SORT_ORDER.DESC;
-    qb.orderBy(`b.${sortBy}`, sortOrder);
+    // ORDER BY only ever from the allowlist (BILL_SORT_COLUMNS). This is also reached from the customer portal, whose query used to skip validation,
+    // so the allowlist must hold here too, not only in the DTO.
+    applySort(qb, BILL_SORT_COLUMNS, query, { key: 'generatedAt' });
 
     const [items, total] = await qb
       .skip((page - 1) * limit)
@@ -151,7 +164,11 @@ export class BillingManagementService {
   // independence precedent from earlier this session, and matches the real operational need: a
   // single unit with e.g. no qualifying reading should not block billing for the other 24 units in
   // the same property.
-  async generateBillsForBillRun(billRunId: number, actorId?: number) {
+  //
+  // `trigger` only labels the audit entry: the approval that flips a bill run to APPROVED calls this once (the default), and "Generate missing bills" calls it again
+  // for the units that still have no Bill. Because every unit that already has a Bill row (issued OR cancelled) is skipped before anything is calculated, a second call
+  // can never duplicate a bill or recalculate an issued one — it only attempts the units that have none.
+  async generateBillsForBillRun(billRunId: number, actorId?: number, trigger: GenerationTrigger = 'approval') {
     const billRun = await this.billRuns.findOne({ where: { id: billRunId } });
     if (!billRun) throw new NotFoundException(ERROR_MESSAGES.BILL_RUN_NOT_FOUND);
     if (billRun.status !== BillRunStatus.APPROVED) {
@@ -214,7 +231,14 @@ export class BillingManagementService {
       moduleName: BILLING_MANAGEMENT_AUDIT_MODULE,
       entityId: billRunId,
       action: 'GENERATE',
-      newValue: { generatedCount: generated.length, failedCount: failed.length, skippedAlreadyBilled: alreadyBilled.length },
+      // The failed units and WHY travel with the counts (bounded; see bill-generation-audit.util.ts): the trail is where "why has this unit no bill?" is answered.
+      newValue: generationAuditValue({
+        trigger,
+        generatedCount: generated.length,
+        failed,
+        skippedAlreadyBilled: alreadyBilled.length,
+        unitNumbers: new Map(pendingUnits.map((u) => [u.id, u.unitNumber])),
+      }),
       performedBy: actorId,
     });
 
@@ -230,6 +254,64 @@ export class BillingManagementService {
       generated: generated.map((b) => this.toResponseShape(b)),
       failed,
       alreadyBilled: alreadyBilled.length,
+    };
+  }
+
+  // Which of a bill run's billable units have NO Bill, and why — read-only, writes nothing. A unit is "missing" when no Bill row of any status (issued or cancelled) exists for
+  // it in this run. The reason a unit was held back is the one the LATEST generation run recorded in the audit trail for it (a unit billed since is no longer listed).
+  async getMissingBillsSummary(billRunId: number) {
+    const billRun = await this.billRuns.findOne({ where: { id: billRunId } });
+    if (!billRun) throw new NotFoundException(ERROR_MESSAGES.BILL_RUN_NOT_FOUND);
+
+    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+      this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: billRun.propertyId }),
+      'u',
+    ).getMany();
+    const unitIds = billableUnits.map((u) => u.id);
+    const billed = unitIds.length ? await this.bills.find({ where: { billRunId, unitId: In(unitIds) } }) : [];
+    const billedUnitIds = new Set(billed.map((b) => b.unitId));
+    const missing = billableUnits
+      .filter((u) => !billedUnitIds.has(u.id))
+      .sort((a, b) => a.unitNumber.localeCompare(b.unitNumber, undefined, { numeric: true, sensitivity: 'base' }));
+
+    const approved = billRun.status === BillRunStatus.APPROVED;
+    const reasons = new Map<number, string>();
+    let lastAttempt: { at: Date; trigger: GenerationTrigger; generatedCount: number; failedCount: number } | null = null;
+    if (approved && missing.length > 0) {
+      const [latest] = await this.auditService.findByModuleAndEntity(BILLING_MANAGEMENT_AUDIT_MODULE, billRunId, 'GENERATE', 1);
+      const parsed = parseGenerationAudit(latest?.newValue);
+      if (latest && parsed) {
+        lastAttempt = { at: latest.createdAt, trigger: parsed.trigger, generatedCount: parsed.generatedCount, failedCount: parsed.failedCount };
+        for (const f of parsed.failed) reasons.set(f.unitId, f.reason);
+      }
+    }
+
+    return {
+      billRunId,
+      status: billRun.status,
+      billableUnits: billableUnits.length,
+      billed: billableUnits.length - missing.length,
+      missingCount: missing.length,
+      missingUnits: missing.map((u) => ({ unitId: u.id, unitNumber: u.unitNumber, lastFailure: reasons.get(u.id) ?? null })),
+      canGenerate: approved && missing.length > 0,
+      lastAttempt,
+    };
+  }
+
+  // "Generate missing bills": runs generation again for an APPROVED bill run, for the billable units that have no Bill. Idempotent and safe to repeat or to run from two
+  // screens at once: units that already have a Bill (issued or cancelled) are skipped before anything is calculated, each unit is created under a row lock and the database
+  // refuses a second Bill for the same (bill run, unit), so no bill is duplicated and no issued bill is ever recalculated. Every attempt is audited with its failures.
+  async generateMissingBills(billRunId: number, actorId?: number) {
+    const before = await this.getMissingBillsSummary(billRunId);
+    if (before.status !== BillRunStatus.APPROVED) throw new BadRequestException('Bills can only be generated for an APPROVED bill run');
+
+    const result = await this.generateBillsForBillRun(billRunId, actorId, 'generate_missing');
+    const unitNumbers = new Map(before.missingUnits.map((u) => [u.unitId, u.unitNumber]));
+    return {
+      generatedCount: result.generated.length,
+      alreadyBilled: result.alreadyBilled,
+      failed: result.failed.map((f) => ({ unitId: f.unitId, unitNumber: unitNumbers.get(f.unitId) ?? null, reason: f.reason })),
+      summary: await this.getMissingBillsSummary(billRunId),
     };
   }
 
@@ -315,6 +397,147 @@ export class BillingManagementService {
     });
   }
 
+  // Consumption of ONE unit for the billing period.
+  //
+  // A unit whose meter was REPLACED inside the period (a hand-over between two of its meter assignments lies within
+  // periodStart..periodEnd) is measured meter by meter and added up: the old meter from the period's opening reading to the final reading
+  // recorded when it came off, the new meter from the opening reading recorded when it took over to the period's closing reading. A
+  // reading of one meter is NEVER subtracted from a reading of another (see meter-replacement-consumption.util.ts for the rules).
+  // When a boundary reading is missing, inconsistent or backwards the unit is BLOCKED with the reason (same per-unit failure channel as
+  // every other generation failure), never billed from a guess.
+  //
+  // Every other unit — no assignment history, one meter, a replacement entirely before or after the period — goes down the ORIGINAL
+  // single-meter path below (calculateSingleMeterConsumption), which is byte-for-byte what it was before meter replacement support.
+  // Bills are only ever created here; nothing in this path writes or deletes a reading.
+  //
+  // One more refusal, for those units: when the unit's readings in the period come from MORE THAN ONE meter and its assignments show no
+  // replacement between them, the original newest-minus-oldest subtraction would mix two registers, so the unit is blocked (the meters are
+  // named). Units whose readings come from one meter are unaffected, and readiness applies the very same rule (meter-replacement-consumption.util.ts).
+  private async calculateConsumption(unitId: number, periodStart: string, periodEnd: string): Promise<number | null> {
+    const period = { start: periodStart, end: periodEnd };
+    const plan = planMeterChain(await this.loadUnitAssignments(unitId), period);
+    if (plan.kind === 'single') {
+      // One meter in the period: the ORIGINAL calculation below applies — provided every reading it will subtract comes from that ONE meter.
+      // Readings of two meters with no replacement recorded between them would be subtracted across two registers (negative, or silently
+      // wrong): the unit is blocked instead, with the meters named. Read-only; no reading or assignment is touched.
+      const mixed = mixedMeterBlock(await this.loadReadingMeterGroups(unitId, periodStart, periodEnd), period);
+      if (mixed) throw new BadRequestException(this.unitBlockedMessage(unitId, period, mixed.reason));
+      return this.calculateSingleMeterConsumption(unitId, periodStart, periodEnd);
+    }
+    if (plan.kind === 'blocked') throw new BadRequestException(this.unitBlockedMessage(unitId, period, plan.reason));
+
+    const readings = await this.loadPeriodReadings(unitId, periodStart, periodEnd);
+    const result = computeChainConsumption(plan.segments, readings, period);
+    if (result.kind === 'blocked') throw new BadRequestException(this.unitBlockedMessage(unitId, period, result.reason));
+
+    const parts = result.segments
+      .map((s) => `${s.subMeterCode ?? `#${s.subMeterId}`}: ${s.opening} (${s.openingFrom}) to ${s.closing} (${s.closingFrom}) = ${s.consumption}`)
+      .join(' + ');
+    this.logger.log(`Unit ${unitId} had a meter change in ${periodStart} to ${periodEnd} — measured per meter: ${parts} = ${result.consumption} kWh`);
+    if (result.ignoredReadings > 0) {
+      this.logger.warn(
+        `Unit ${unitId}: ${result.ignoredReadings} reading(s) dated in ${periodStart} to ${periodEnd} belong to no meter of its meter change (another meter, or outside that meter's dates) and were left out`,
+      );
+    }
+    return result.consumption;
+  }
+
+  // The failure sentence of a unit whose meter data cannot be billed. It reaches the generation audit entry (with the unit) and whoever runs
+  // "Generate missing bills", so it says what is wrong (the rule's own sentence) and what to do once it is fixed.
+  private unitBlockedMessage(unitId: number, period: { start: string; end: string }, reason: string): string {
+    return `Cannot bill unit ${unitId} for ${period.start} to ${period.end} — blocked, not billed: ${reason} Once it is corrected, use "Generate missing bills" on the bill run.`;
+  }
+
+  // The meters behind the unit's readings in the period: the EXACT rows the single-meter query below reads (this unit, reading_date BETWEEN the
+  // period), grouped by meter. Read-only; used only to refuse a subtraction across two registers (mixedMeterBlock).
+  private async loadReadingMeterGroups(unitId: number, periodStart: string, periodEnd: string): Promise<MeterReadingGroup[]> {
+    const rows = await this.meterReadings
+      .createQueryBuilder('r')
+      .leftJoin('r.subMeter', 'sm')
+      .select('r.sub_meter_id', 'subMeterId')
+      .addSelect('sm.business_code', 'subMeterCode')
+      .addSelect('COUNT(*)', 'readings')
+      .addSelect("MIN(DATE_FORMAT(r.reading_date, '%Y-%m-%d'))", 'firstDate')
+      .addSelect("MAX(DATE_FORMAT(r.reading_date, '%Y-%m-%d'))", 'lastDate')
+      .where('r.unit_id = :unitId', { unitId })
+      .andWhere('r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart, periodEnd })
+      .andWhere('r.sub_meter_id IS NOT NULL')
+      .andWhere('r.deleted_at IS NULL')
+      .groupBy('r.sub_meter_id')
+      .addGroupBy('sm.business_code')
+      .getRawMany<{ subMeterId: number | string; subMeterCode: string | null; readings: number | string; firstDate: string; lastDate: string }>();
+    return rows.map((r) => ({
+      subMeterId: Number(r.subMeterId),
+      subMeterCode: r.subMeterCode ?? null,
+      readings: Number(r.readings),
+      firstDate: r.firstDate,
+      lastDate: r.lastDate,
+    }));
+  }
+
+  // Every period a meter measured this unit (history, never edited away). Read-only. `deleted_at` is explicit even though TypeORM adds it.
+  private async loadUnitAssignments(unitId: number): Promise<UnitAssignmentFact[]> {
+    const rows = await this.meterAssignments
+      .createQueryBuilder('a')
+      .leftJoin('a.subMeter', 'sm')
+      .select('a.id', 'id')
+      .addSelect('a.sub_meter_id', 'subMeterId')
+      .addSelect('sm.business_code', 'subMeterCode')
+      .addSelect("DATE_FORMAT(a.effective_from, '%Y-%m-%d')", 'effectiveFrom')
+      .addSelect("DATE_FORMAT(a.effective_to, '%Y-%m-%d')", 'effectiveTo')
+      .addSelect('a.initial_reading', 'initialReading')
+      .addSelect('a.final_reading', 'finalReading')
+      .where('a.unit_id = :unitId', { unitId })
+      .andWhere('a.deleted_at IS NULL')
+      .orderBy('a.effective_from', SORT_ORDER.ASC)
+      .addOrderBy('a.id', SORT_ORDER.ASC)
+      .getRawMany<{
+        id: number | string;
+        subMeterId: number | string;
+        subMeterCode: string | null;
+        effectiveFrom: string;
+        effectiveTo: string | null;
+        initialReading: string | null;
+        finalReading: string | null;
+      }>();
+    return rows.map((r) => ({
+      id: Number(r.id),
+      unitId,
+      subMeterId: Number(r.subMeterId),
+      subMeterCode: r.subMeterCode ?? null,
+      effectiveFrom: r.effectiveFrom,
+      effectiveTo: r.effectiveTo ?? null,
+      initialReading: readingNumber(r.initialReading),
+      finalReading: readingNumber(r.finalReading),
+    }));
+  }
+
+  // The unit's stored readings inside the period, with the meter that sent each (same filter shape as the single-meter query: this unit,
+  // reading_date BETWEEN period start and end). Read-only; which of them count for which meter is decided by the pure calculator.
+  private async loadPeriodReadings(unitId: number, periodStart: string, periodEnd: string): Promise<PeriodReadingFact[]> {
+    const rows = await this.meterReadings
+      .createQueryBuilder('r')
+      .select('r.id', 'id')
+      .addSelect('r.sub_meter_id', 'subMeterId')
+      .addSelect("DATE_FORMAT(r.reading_date, '%Y-%m-%d')", 'readingDate')
+      .addSelect('r.reading_value', 'readingValue')
+      .addSelect('r.approval_status', 'approvalStatus')
+      .where('r.unit_id = :unitId', { unitId })
+      .andWhere('r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart, periodEnd })
+      .andWhere('r.deleted_at IS NULL')
+      .orderBy('r.reading_date', SORT_ORDER.ASC)
+      .getRawMany<{ id: number | string; subMeterId: number | string | null; readingDate: string; readingValue: string | null; approvalStatus: string | null }>();
+    return rows.map((r) => ({
+      id: Number(r.id),
+      subMeterId: r.subMeterId === null || r.subMeterId === undefined ? null : Number(r.subMeterId),
+      readingDate: r.readingDate,
+      readingValue: readingNumber(r.readingValue),
+      rejected: r.approvalStatus === ReadingApprovalStatus.REJECTED,
+    }));
+  }
+
+  // ── The single-meter calculation (calculateConsumption above dispatches here for every unit with no meter hand-over in the period). Two or more readings in the
+  // period: UNCHANGED — newest minus oldest. Exactly one reading: see consumptionFromSingleReading below. ──
   // Real consumption calculation, reusing the SAME rule already used by MeterService
   // (meter.service.ts: consumption = closing - opening) rather than a second, divergent
   // implementation — see this module's design doc, "Negative consumption," for why this is
@@ -322,7 +545,7 @@ export class BillingManagementService {
   // this unit with reading_date inside the billing period, ordered by date (same filter shape as
   // BillingReadinessService.getReadingCountsByUnitId, just returning the actual rows here instead
   // of a count, since the value itself is needed, not just presence).
-  private async calculateConsumption(unitId: number, periodStart: string, periodEnd: string): Promise<number | null> {
+  private async calculateSingleMeterConsumption(unitId: number, periodStart: string, periodEnd: string): Promise<number | null> {
     const readings = await this.meterReadings
       .createQueryBuilder('r')
       .where('r.unit_id = :unitId', { unitId })
@@ -332,9 +555,39 @@ export class BillingManagementService {
 
     if (readings.length === 0) return null;
     const closing = Number(readings[0].readingValue);
-    if (readings.length === 1) return null; // no opening reading to diff against
+    // One reading in the period has no opening INSIDE it: where its opening comes from (the previous valid reading, or a verified commissioning baseline) — and whether it
+    // may be used at all — is decided by the shared opening rules (billing-readiness/opening-reading.rules.ts).
+    if (readings.length === 1) return this.consumptionFromSingleReading(unitId, readings[0], periodStart, periodEnd);
     const opening = Number(readings[readings.length - 1].readingValue);
     return closing - opening;
+  }
+
+  // BILLING_READINESS_BUSINESS_RULES_CONFIRMATION.md item 5 (D6): ONE valid reading in the window satisfies readiness, so generation must be able to bill it. Consumption is
+  // still closing - opening (the approved formula, untouched); only WHERE the opening comes from changes when the window holds a single reading, and it is decided by ONE
+  // shared set of rules that readiness applies as well (billing-readiness/opening-reading.rules.ts, loaded by OpeningReadingService):
+  //   - the previous valid reading of the SAME meter under a CONTINUOUS assignment, no older than the start of the preceding billing window; or
+  //   - a VERIFIED commissioning baseline (the assignment's initial_reading, vouched for by the audit trail) when the meter has no earlier reading;
+  // and otherwise the unit is NOT billed automatically: it fails with "Manual review required (<code>)" and the reason, is listed under "Generate missing bills", and the whole
+  // accumulated difference is never charged to this cycle. Nothing is invented or estimated; no reading is written. A single reading that is itself not accepted (pending /
+  // rejected / no value) is refused exactly as before ("No qualifying meter reading found").
+  private async consumptionFromSingleReading(unitId: number, closingReading: MeterReading, periodStart: string, periodEnd: string): Promise<number | null> {
+    const closing = readingNumber(closingReading.readingValue);
+    if (closing === null) return null;
+    const window = { start: periodStart, end: periodEnd };
+    const verdict = (await this.openings.resolveForUnits([unitId], window)).get(unitId);
+    if (!verdict) return null;
+    if (verdict.kind === 'review') throw new BadRequestException(this.manualReviewMessage(unitId, window, verdict.code, verdict.reason));
+    const source = verdict.source === 'previous_reading' ? 'the previous valid reading of the same meter' : 'the verified commissioning baseline of the meter assignment';
+    this.logger.log(
+      `Unit ${unitId}: one reading in ${periodStart} to ${periodEnd} (${closing}); opening taken from ${source} dated ${verdict.date} (${verdict.value}) = ${closing - verdict.value} kWh`,
+    );
+    return closing - verdict.value;
+  }
+
+  // The failure sentence of a unit whose single reading cannot be billed automatically. Like every other per-unit failure it reaches the generation audit entry (with the
+  // unit) and the "Generate missing bills" list; the code is stable, the rest says what is wrong and what to do once it is corrected.
+  private manualReviewMessage(unitId: number, period: { start: string; end: string }, code: OpeningReviewCode, reason: string): string {
+    return `Manual review required (${code}) for unit ${unitId}, ${period.start} to ${period.end} — not billed automatically: ${reason}. Once it is resolved, use "Generate missing bills" on the bill run.`;
   }
 
   private calculateCharges(consumptionKwh: number, tariffVersion: TariffVersion, tiers: TariffTier[]) {

@@ -1,27 +1,34 @@
 import { Column, CreateDateColumn, Entity, Index, JoinColumn, ManyToOne, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
 import { IntegrationSource } from './integration-source.entity';
 
-/** The Community/Development/Phase/Property/Unit hierarchy entity this mapping row refers to — one string
- *  enum shared by every mapping, not a separate FK per entity, so a 6th entity type needs no migration here
- *  later (just a new value). Matches the spelling AUDIT_MODULE already uses for these five modules
- *  (`communities`/`developments`/`phases`/`properties`/`units`) so the two vocabularies don't drift apart. */
+/** The Community/Property/Unit hierarchy entity this mapping row refers to — one string enum shared by every
+ *  mapping, not a separate FK per entity, so another entity type needs no migration here later (just a new value).
+ *  Matches the spelling AUDIT_MODULE already uses for these modules (`communities`/`properties`/`units`) so the
+ *  two vocabularies don't drift apart. Development and Phase are no longer hierarchy levels (see
+ *  PERSISTED_ENTITY_TYPES below for what the database column still allows). */
 export enum MappedEntityType {
   COMMUNITY = 'communities',
-  DEVELOPMENT = 'developments',
-  PHASE = 'phases',
   PROPERTY = 'properties',
   UNIT = 'units',
 }
 
+/** The values the `entity_type` database ENUM columns (here and on `sync_record_results`) are declared with.
+ *  ARCHIVE ONLY: `developments` and `phases` were hierarchy levels until they were removed (docs/DEVELOPMENT_PHASE_RETIREMENT.md),
+ *  and a database that synced while they existed may hold mapping / result rows with those values. They stay in the column
+ *  definition, in the original order, so TypeORM's metadata equals the database and a schema sync can never shrink the ENUM
+ *  (which would fail on, or silently rewrite, those rows). Nothing in the application produces or accepts them any more:
+ *  every code path is typed on `MappedEntityType`. */
+export const PERSISTED_ENTITY_TYPES = ['communities', 'developments', 'phases', 'properties', 'units'];
+
 /**
  * One (entityType, entityId) record's reference inside one registered IntegrationSource — Phase 1 of the
  * source/status architecture (see docs/SOURCE_REGISTRY_FOUNDATION.md). A single generic table instead of
- * `external_id`/`source_id` columns duplicated across all five entities: avoids five near-identical
+ * `external_id`/`source_id` columns duplicated across every entity: avoids five near-identical
  * migrations now and a sixth whenever another entity needs this later, and lets one record be mapped to
  * MORE THAN ONE external source at once (e.g. both an ERP and a PMS reference the same Property).
  *
  * Absence of a row for a given (entityType, entityId) means "created manually, local" — the state of every
- * Community/Development/Phase/Property/Unit in this database today. Nothing writes a row here yet; Phase 2's
+ * Community/Property/Unit in this database today. Nothing writes a row here yet; Phase 2's
  * sync framework is the first real writer. `syncHash` is unused until then (present now so Phase 2 needs no
  * further migration).
  *
@@ -38,7 +45,7 @@ export class EntitySourceMapping {
   @PrimaryGeneratedColumn()
   id!: number;
 
-  @Column({ name: 'entity_type', type: 'enum', enum: MappedEntityType })
+  @Column({ name: 'entity_type', type: 'enum', enum: PERSISTED_ENTITY_TYPES })
   entityType!: MappedEntityType;
 
   @Column({ name: 'entity_id', type: 'int' })

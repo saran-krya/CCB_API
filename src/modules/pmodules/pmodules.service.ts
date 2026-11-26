@@ -28,6 +28,7 @@ import {
 import { PMODULES } from '../../bootstrap/seed-data';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
+import { matchesSearchTerm } from '../../common/utils/search-text.util';
 
 const MODULE_NAME_CODE_FIXES: Record<string, string> = {
   'System Admin': 'SYSTEM_ADMIN',
@@ -128,13 +129,12 @@ export class PModulesService {
       screens: screensOfModule.get(module.id) ?? [],
     }));
 
-    const term = query.search?.trim().toLowerCase();
-    const matches = (name: string, code: string) => name.toLowerCase().includes(term!) || code.toLowerCase().includes(term!);
+    // the same matching as every list search: every word of the text must be found, in any order, in the name or the code
+    const matches = (name: string, code: string) => matchesSearchTerm(query.search, name, code);
     const statusFilter = query.status ?? MODULE_CATALOG_STATUS_FILTER.ALL;
     const visible = catalog.filter((module) => {
       if (statusFilter === MODULE_CATALOG_STATUS_FILTER.ACTIVE && !module.isActive) return false;
       if (statusFilter === MODULE_CATALOG_STATUS_FILTER.INACTIVE && module.isActive) return false;
-      if (!term) return true;
       return (
         matches(module.moduleName, module.code) ||
         module.screens.some((screen) => matches(screen.name, screen.code)) ||

@@ -21,6 +21,13 @@ export function assignmentBoundaryMessage(offending: ReadonlyArray<{ roleName: s
   );
 }
 
+/** The 403 message when a policy (or a statement of one) is beyond the actor's scope. `what` completes "Cannot …" ("attach this policy"); `excess` are the codes the actor does not hold. */
+export function policyScopeMessage(what: string, excess: readonly string[]): string {
+  const named = excess.slice(0, MAX_NAMED_CODES).join(', ');
+  const more = excess.length > MAX_NAMED_CODES ? ` and ${excess.length - MAX_NAMED_CODES} more` : '';
+  return `Cannot ${what}: it grants permissions you do not hold (${named}${more}). A delegated administrator can only hand out permissions it holds itself.`;
+}
+
 /** The 403 message when an ACCOUNT is beyond the actor's scope. `action` completes "Cannot …" ("reset the password of"). Unlike the role message
  *  it names no permission: what another account holds is not something an error should read out to a delegated administrator. */
 export function accountBoundaryMessage(action: string): string {
@@ -43,11 +50,15 @@ export function accountBoundaryMessage(action: string): string {
  * login for the account — so the account is held to the same rule (assertAccountWithinBoundary): a delegated administrator may take over
  * an account only if every permission the account holds is one the administrator holds itself.
  *
- * The one unbounded actor is the installation's super administrator (and the boot-time system): the role itself, and the right to grant
- * it, are protected by their own rules (UserRoleService), and a super administrator holds every permission anyway. Policy authoring
- * (policies, inline policies, the resource catalogue, role-permission trees) is not delegable at all — those routes are
- * `@Roles(SUPER_ADMIN)` — so assigning roles and taking over accounts are the only paths by which a delegated administrator could ever
- * widen its own or anyone's access.
+ * The unbounded actors are the installation's super administrator (and the boot-time system): the role itself, and the right to grant
+ * it, are protected by their own rules (UserRoleService). The super administrator is the OWNER and the one cross-scope identity — it holds
+ * every permission but the business approvals — so its own reach is the scope rules' business, not this boundary's. A SYSTEM_ADMIN (or any other
+ * platform-ONLY administrator) is bounded like any delegate: it can hand out only roles whose permissions it holds itself, and what keeps it from
+ * touching the business is the platform scoping on top (isSystemOnlyActor: it reaches only the platform administrators' own accounts and
+ * the platform roles and policies, and a business account, role or policy is a 404/403 before this service is asked). The paths by which a delegate
+ * could widen its own or anyone's access are assigning roles, taking over accounts and authoring policies: managed policies (`@Permission(POLICY)`,
+ * bounded below by assertCodesWithinScope) and the inline policies / legacy role-permission trees (`@Roles(BUSINESS_ADMIN, SUPER_ADMIN)`, bounded the
+ * same way); the system permission catalogue is `@Roles(SUPER_ADMIN)`.
  *
  * "Holds" is computed exactly like authorization is: the union of the Allow codes of the policies and inline policies of every role the
  * account currently holds, plus the account's own inline policies — read live on every call, never from a token and never cached
@@ -106,6 +117,20 @@ export class AssignmentBoundaryService {
     );
     const offending = roles.filter((role) => (excess.get(role.id) ?? []).length > 0).map((role) => ({ roleName: role.roleName, codes: excess.get(role.id) ?? [] }));
     if (offending.length > 0) throw new ForbiddenException(assignmentBoundaryMessage(offending));
+  }
+
+  /**
+   * Refuses (403) any of `codes` the actor does not hold itself — the POLICY SCOPE rule: a delegated administrator (the BUSINESS_ADMIN, or any role
+   * holding the Policy permissions) can author a policy, change one, or attach / detach one only within the permissions it holds right now. A
+   * super administrator and the system pass without a lookup. Nothing is written by the caller before this returns.
+   */
+  async assertCodesWithinScope(actor: Actor, codes: Iterable<string>, what: string, manager?: EntityManager): Promise<void> {
+    if (isSuperAdminActor(actor)) return;
+    const wanted = [...new Set(codes)];
+    if (wanted.length === 0) return;
+    const held = await this.codesHeldBy(actor, manager);
+    const excess = wanted.filter((code) => !held.has(code)).sort();
+    if (excess.length > 0) throw new ForbiddenException(policyScopeMessage(what, excess));
   }
 
   /**
