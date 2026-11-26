@@ -133,18 +133,31 @@ export function describeDatabaseBehaviour(
   return { summary, warnings };
 }
 
-/** The browser origins allowed to call the API (CORS_ORIGINS, comma-separated, no wildcard). Nothing is
- *  allowed unless configured — except on a developer machine, where the local web app's two usual
- *  origins are allowed by default. */
+/** The origin (scheme + host + port) of a configured web-app URL, or null when it is blank or not a URL. */
+function originOf(url: string | undefined): string | null {
+  if (!url?.trim()) return null;
+  try {
+    return new URL(url.trim()).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** The browser origins allowed to call the API: CORS_ORIGINS (comma-separated, no wildcard) plus the origin of the
+ *  web app's own configured address (STAFF_PORTAL_URL / CUSTOMER_PORTAL_URL) — the app the API serves is always a
+ *  legitimate caller, so leaving it out of CORS_ORIGINS cannot lock everybody out of sign-in. Nothing else is
+ *  allowed unless configured — except on a developer machine, where the local web app's two usual origins are too. */
 export function resolveCorsOrigins(env: Env): string[] {
   const configured = (env.CORS_ORIGINS ?? '')
     .split(',')
     .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter((origin) => origin !== '' && origin !== '*');
-  if (configured.length > 0) return configured;
-  return resolveAppEnvironment(env.NODE_ENV) === APP_ENVIRONMENT.DEVELOPMENT
-    ? ['http://localhost:3000', 'http://127.0.0.1:3000']
-    : [];
+  const portals = [originOf(env.STAFF_PORTAL_URL), originOf(env.CUSTOMER_PORTAL_URL)].filter((origin): origin is string => origin !== null);
+  const developerDefaults =
+    configured.length === 0 && resolveAppEnvironment(env.NODE_ENV) === APP_ENVIRONMENT.DEVELOPMENT
+      ? ['http://localhost:3000', 'http://127.0.0.1:3000']
+      : [];
+  return [...new Set([...configured, ...portals, ...developerDefaults])];
 }
 
 /** Swagger UI and the OpenAPI JSON list every route, so they are on by default only for a developer

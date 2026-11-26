@@ -18,7 +18,6 @@ import {
 
 import { Permission } from '../../common/decorators/permission.decorator';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
-import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 import { PModulesService } from './pmodules.service';
 import { ModuleCatalogQueryDto } from './dto/module-catalog.dto';

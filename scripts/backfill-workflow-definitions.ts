@@ -25,7 +25,7 @@ import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../src/app.module';
 import { DataSource } from 'typeorm';
 import { WorkflowDefinitionService } from '../src/modules/workflow/workflow-definition.service';
-import { WorkflowDefinition, WorkflowDefinitionStatus } from '../src/modules/workflow/entities/workflow-definition.entity';
+import { WorkflowDefinition } from '../src/modules/workflow/entities/workflow-definition.entity';
 import { WorkflowType } from '../src/modules/workflow/dto/workflow.dto';
 
 interface OldApprovalLevelRow {

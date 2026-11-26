@@ -6,7 +6,7 @@ import { TariffService } from '../tariff/tariff.service';
 import { CustomerService } from '../customer/customer.service';
 import { Property } from '../property/entities/property.entity';
 import { Unit } from '../unit/entities/unit.entity';
-import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
+import { whereUnitIsBillable } from '../unit/unit-billable.util';
 import { SubMeter } from '../meter/entities/sub-meter.entity';
 import { MeterReading } from '../sftp/entities/meter-reading.entity';
 import { UNRESOLVED_SEVERITY_SQL, unresolvedReadingSql } from './unresolved-reading.util';
@@ -110,7 +110,7 @@ export class BillingReadinessService {
   /** D5 — the SAME evaluation getReadiness runs, but for a billing window the caller already fixed (a bill run's own stored period and cycle version) instead of the
    *  property's CURRENT window. getReadingPeriodForProperty is anchored to today and rolls to the next window once the current one has passed, so a bill run that
    *  waits for approval would otherwise be re-checked against a window that is not its own (and reported "cycle not closed"). The window of a run that was submitted
-   *  is closed by construction (submission refuses an open one), so it is evaluated as closed. Every rule — billable units (active cooling-service agreement), tariff,
+   *  is closed by construction (submission refuses an open one), so it is evaluated as closed. Every rule — billable units (active unit status), tariff,
    *  meter mapping, readings in THAT window, unresolved / pending readings in THAT window, replaced-meter checks — is exactly the one the readiness screen and the
    *  submit gate use. Null when the property does not exist. Read-only. */
   async getReadinessForPeriod(propertyId: number, cycle: ReadinessCycleOverride): Promise<BillingReadinessItem | null> {
@@ -127,7 +127,7 @@ export class BillingReadinessService {
   private async evaluateProperty(property: Property, cycleOverride?: ReadinessCycleOverride): Promise<BillingReadinessItem> {
     const reasons: BillingReadinessReason[] = [];
 
-    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+    const billableUnits = await whereUnitIsBillable(
       this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: property.id }),
       'u',
     ).getMany();
@@ -420,7 +420,7 @@ export class BillingReadinessService {
 
     const blockingReasons: string[] = [];
 
-    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+    const billableUnits = await whereUnitIsBillable(
       this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: property.id }),
       'u',
     ).getMany();

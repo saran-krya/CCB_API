@@ -15,7 +15,6 @@ import { durationToMs } from '../../config/runtime-config';
 import { UpdateSecurityPolicyDto } from './dto/update-security-policy.dto';
 import { SECURITY_POLICY_SETTINGS_ROW_ID, SecurityPolicySettings } from './entities/security-policy-settings.entity';
 import {
-  getSecurityPolicyOverrides,
   NO_SECURITY_POLICY_OVERRIDES,
   SecurityPolicyOverrides,
   setSecurityPolicyOverrides,

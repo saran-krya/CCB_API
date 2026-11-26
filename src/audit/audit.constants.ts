@@ -10,7 +10,6 @@ export const AUDIT_MODULE = {
   BILLING_CYCLES: 'billing_cycles',
   BILLING_MANAGEMENT: 'BILLING_MANAGEMENT',
   COMMUNITIES: 'communities',
-  COOLING_SERVICE_AGREEMENTS: 'cooling_service_agreements',
   INTEGRATION_SOURCES: 'integration_sources',
   // Development and Phase (module_name 'developments' / 'phases') were retired and nothing writes them any more; the audit trail is
   // append-only, so the rows they wrote stay readable through the free-text module filter.

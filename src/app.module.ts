@@ -58,7 +58,6 @@ import { AccountInvitationModule } from './modules/account-invitation/account-in
 import { AppBrandingModule } from './modules/app-branding/app-branding.module';
 import { SecurityPolicyModule } from './modules/security-policy/security-policy.module';
 import { IntegrationModule } from './modules/integration/integration.module';
-import { CoolingServiceModule } from './modules/cooling-service/cooling-service.module';
 import { HealthModule } from './health/health.module';
 import { MetricsModule } from './metrics/metrics.module';
 
@@ -120,7 +119,6 @@ import { MetricsModule } from './metrics/metrics.module';
     AppBrandingModule,
     SecurityPolicyModule,
     IntegrationModule,
-    CoolingServiceModule,
     HealthModule,
     MetricsModule,
   ],

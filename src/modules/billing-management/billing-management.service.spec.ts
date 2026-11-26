@@ -47,7 +47,7 @@ function qbStub(readingRows: { readingValue: string }[]) {
   };
 }
 
-/** `whereHasActiveCoolingServiceAgreement` (Phase 3) replaced `this.units.find({where:{..., status:
+/** `whereUnitIsBillable` replaced `this.units.find({where:{..., status:
  *  UnitStatus.ACTIVE}})` with a query-builder `.andWhere(...).getMany()` chain — this stands in for that
  *  chain, resolving to whatever unit list a test configures (mirroring what `.find()` used to return). */
 function unitsQbStub(units: Unit[]) {

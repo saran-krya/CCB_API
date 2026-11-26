@@ -10,7 +10,7 @@ import { CspAssignmentSettings } from './entities/csp-assignment-settings.entity
  *
  * The Provider Management module (a CSP/BSP provider master, Community/Property provider assignments and a runtime
  * CSP-assignment policy) was removed on 2026-11-16: CCB manages meter readings and billing without a CSP, a BSP or any
- * provider module. Nothing in the billing, meter-reading, SFTP, cooling-service-agreement or integration code ever read this
+ * provider module. Nothing in the billing, meter-reading, SFTP or integration code ever read this
  * data (checked before removal), so the controllers, services, DTOs, action codes, menu entries and permissions are gone and
  * `/providers/*` no longer answers.
  *

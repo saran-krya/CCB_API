@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { PRINCIPAL_TYPE } from '../common/constants/auth.constants';
 

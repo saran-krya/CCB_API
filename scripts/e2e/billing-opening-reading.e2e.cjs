@@ -225,7 +225,7 @@ function client(token) {
     const allUnits = await sql('SELECT id FROM units WHERE property_id = ? AND deleted_at IS NULL', [PID])
     const mappedIds = new Set((await sql('SELECT unit_id FROM meter_assignments WHERE effective_to IS NULL AND deleted_at IS NULL AND unit_id IN (' + allUnits.map(() => '?').join(',') + ')', allUnits.map((x) => x.id))).map((r) => r.unit_id))
     const unmapped = allUnits.map((x) => x.id).filter((i) => !mappedIds.has(i))
-    if (unmapped.length) { await sql('UPDATE cooling_service_agreements SET status = ? WHERE unit_id IN (' + unmapped.map(() => '?').join(',') + ')', ['suspended', ...unmapped]); log(`clone only: ${unmapped.length} unit(s) without a meter made non-billable`) }
+    if (unmapped.length) { await sql('UPDATE units SET unit_status = ? WHERE id IN (' + unmapped.map(() => '?').join(',') + ')', ['inactive', ...unmapped]); log(`clone only: ${unmapped.length} unit(s) without a meter made non-billable`) }
     // a bill needs a current customer (owner or tenant) on the unit: property 65 has none registered in the real data, so a minimal owner per unit is added IN THE CLONE ONLY
     const covered = new Set((await sql("SELECT unit_id FROM customers WHERE account_status = 'active' AND deleted_at IS NULL AND unit_id IN (" + allUnits.map(() => '?').join(',') + ')', allUnits.map((x) => x.id))).map((r) => r.unit_id))
     let addedCustomers = 0

@@ -8,7 +8,6 @@ import {
   ParseIntPipe,
   Patch,
   Post,
-  Query,
 } from '@nestjs/common';
 
 import {
@@ -19,7 +18,6 @@ import { Permission } from '../../common/decorators/permission.decorator';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
-import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { ActionsService } from './actions.service';
 
 import {

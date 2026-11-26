@@ -50,7 +50,7 @@ describe('evaluateUnitReadiness', () => {
       expect(e.status).toBe('not_billable');
       expect(e.reasons).toHaveLength(1);
       expect(e.reasons[0]).toMatchObject({ code: 'NOT_BILLABLE', severity: 'info' });
-      expect(e.reasons[0].message).toMatch(/no active cooling service agreement/);
+      expect(e.reasons[0].message).toMatch(/not active/);
     });
   });
 
@@ -134,10 +134,9 @@ describe('evaluateUnitReadiness', () => {
   });
 
   describe('advisories: facts the confirmed rules do not use — they inform, they never change the status', () => {
-    it('an inactive meter, an uncommissioned meter, one single reading, an inactive unit and no customer: still READY, with every one of them listed', () => {
+    it('an inactive meter, an uncommissioned meter, one single reading and no customer: still READY, with every one of them listed', () => {
       const e = evaluateUnitReadiness(
         facts({
-          unit: { id: 10, unitNumber: '101', floorNumber: 1, status: 'inactive' },
           meter: { subMeterId: 77, code: 'SMT-001', serialNumber: null, status: 'inactive', assignedFrom: '2026-01-01', commissionedOn: null, initialReading: null },
           readings: healthyReadings({ total: 1, accepted: 1 }),
           hasCurrentCustomer: false,
@@ -148,7 +147,6 @@ describe('evaluateUnitReadiness', () => {
         ['METER_INACTIVE', 'advisory'],
         ['METER_NOT_COMMISSIONED', 'advisory'],
         ['ONLY_ONE_READING', 'advisory'],
-        ['UNIT_NOT_ACTIVE', 'advisory'],
         ['NO_CURRENT_CUSTOMER', 'info'],
       ]);
     });

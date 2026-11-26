@@ -8,7 +8,6 @@ import {
   ParseIntPipe,
   Patch,
   Post,
-  Query,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -16,7 +15,6 @@ import {
 } from '@nestjs/swagger';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
-import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 import {
   CreateScreenDto,

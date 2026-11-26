@@ -29,7 +29,6 @@ export type UnitReasonCode =
   | 'METER_INACTIVE'
   | 'METER_NOT_COMMISSIONED'
   | 'ONLY_ONE_READING'
-  | 'UNIT_NOT_ACTIVE'
   | 'NO_CURRENT_CUSTOMER';
 
 /** What the operator does about it. The web maps `type` to a route; params carry the ids and the period. */
@@ -105,7 +104,7 @@ export interface UnitReadingFacts {
 export interface UnitReadinessFacts {
   unit: { id: number; unitNumber: string; floorNumber: number | null; status: string };
   propertyId: number;
-  /** Has an ACTIVE cooling service agreement: the only definition of "billable" the property-level readiness uses. */
+  /** The unit's own status is ACTIVE: the only definition of "billable" the property-level readiness uses. */
   billable: boolean;
   cycle: { periodStart: string; periodEnd: string; closed: boolean } | null;
   meter: UnitMeterFacts | null;
@@ -181,7 +180,7 @@ export function evaluateUnitReadiness(facts: UnitReadinessFacts): UnitReadinessE
           severity: 'info',
           scope: 'unit',
           message:
-            'This unit has no active cooling service agreement, so it is not part of billing and the property\'s readiness ignores it. Readings from its meter are still collected.',
+            'This unit is not active, so it is not part of billing and the property\'s readiness ignores it. Readings from its meter are still collected.',
           action: { type: 'open_unit', label: 'Open the unit', params: { unitId: unit.id, propertyId: facts.propertyId } },
         },
       ],
@@ -311,15 +310,6 @@ export function evaluateUnitReadiness(facts: UnitReadinessFacts): UnitReadinessE
         action: { type: 'review_readings', label: 'Review the readings', params: reviewAction.params },
       });
     }
-  }
-  if (unit.status !== 'active') {
-    reasons.push({
-      code: 'UNIT_NOT_ACTIVE',
-      severity: 'advisory',
-      scope: 'unit',
-      message: `The unit's status is ${unit.status}, although it is billable (its cooling service agreement is active).`,
-      action: { type: 'open_unit', label: 'Open the unit', params: { unitId: unit.id, propertyId: facts.propertyId } },
-    });
   }
   if (!facts.hasCurrentCustomer) {
     reasons.push({

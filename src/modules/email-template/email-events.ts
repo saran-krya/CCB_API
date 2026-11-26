@@ -457,8 +457,8 @@ export const EMAIL_EVENTS: readonly EmailEventDefinition[] = [
     reserved: true,
     mailPurpose: 'payment receipt',
   },
-  // Service agreements (the cooling-service agreement of a unit and any later service agreement): the customer is told when its agreement changes state. A contract only — the agreement
-  // lifecycle (CoolingServiceService.activate / suspend / terminate) does not raise these yet; the wording and the template are the BUSINESS administrator's, like every customer message.
+  // Service agreements: the customer is told when its agreement changes state. A contract only — no agreement lifecycle exists in the application to raise these yet; the wording and the
+  // template are the BUSINESS administrator's, like every customer message.
   {
     code: EMAIL_EVENT.SERVICE_AGREEMENT_ACTIVATED,
     owner: EMAIL_EVENT_OWNER.BUSINESS,

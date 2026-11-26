@@ -235,7 +235,8 @@ function client(token) {
       let k = 0
       for (const u of ctx.units) { await insertReading(ctx, u, '2026-11-02', 100 + k); await insertReading(ctx, u, '2026-11-14', 130 + k); k += 1 }
     }
-    const setAgreements = (status, unitIds) => sql(`UPDATE cooling_service_agreements SET status = ? WHERE unit_id IN (${unitIds.map(() => '?').join(',')})`, [status, ...unitIds])
+    // a unit is billable when its own status is active; 'suspended' here means made non-billable (inactive)
+    const setUnitStatus = (status, unitIds) => sql(`UPDATE units SET unit_status = ? WHERE id IN (${unitIds.map(() => '?').join(',')})`, [status === 'active' ? 'active' : 'inactive', ...unitIds])
     const resetRuns = async (pid) => {
       const runs = await sql('SELECT id FROM bill_runs WHERE property_id = ?', [pid])
       const ids = runs.map((r) => r.id)
@@ -247,7 +248,7 @@ function client(token) {
       }
     }
     const resetAll = async () => {
-      await setAgreements('active', [...P41.units, ...P65.units].map((u) => u.unit_id))
+      await setUnitStatus('active', [...P41.units, ...P65.units].map((u) => u.unit_id))
       await resetReadingsOf(P41)
       await resetReadingsOf(P65)
       await resetRuns(PROPERTY)
@@ -271,7 +272,7 @@ function client(token) {
     // property 65 must be READY for the mixed-batch scenario: a billable unit of it with no meter mapped (live-data drift) is made non-billable IN THE CLONE ONLY
     const mappedIds65 = new Set(P65.units.map((u) => u.unit_id))
     const unmapped65 = (await sql('SELECT id FROM units WHERE property_id = ? AND deleted_at IS NULL', [OTHER_PROPERTY])).map((r) => r.id).filter((i) => !mappedIds65.has(i))
-    if (unmapped65.length) { await setAgreements('suspended', unmapped65); log(`clone only: ${unmapped65.length} unmapped unit(s) of property ${OTHER_PROPERTY} made non-billable so it can be READY`) }
+    if (unmapped65.length) { await setUnitStatus('suspended', unmapped65); log(`clone only: ${unmapped65.length} unmapped unit(s) of property ${OTHER_PROPERTY} made non-billable so it can be READY`) }
 
     await resetAll()
 
@@ -335,10 +336,10 @@ function client(token) {
     await resetAll()
     sub = await S.post('/bill-runs', { propertyId: PROPERTY, notes: 'e2e D5 units changed' })
     runId = sub.data && sub.data.id
-    await setAgreements('suspended', [unitZ.unit_id])
+    await setUnitStatus('suspended', [unitZ.unit_id])
     a1 = await F1.patch(`/bill-runs/${runId}/approve`, { notes: 'e2e level 1' })
     check('S12a', 'D5: the number of billable units changed after submit (24 -> 23) -> refused, naming both numbers', { refused: true, numbers: true, status: 'pending_approval' }, { refused: a1.status >= 400, numbers: /\b24\b/.test(String(a1.message)) && /\b23\b/.test(String(a1.message)), status: (await runRow(runId)).status })
-    await setAgreements('active', [unitZ.unit_id])
+    await setUnitStatus('active', [unitZ.unit_id])
     a1 = await F1.patch(`/bill-runs/${runId}/approve`, { notes: 'e2e level 1 again' })
     check('S12b', 'D5: unit count restored -> level 1 approval succeeds', { ok: true }, { ok: a1.status < 300 })
 
@@ -373,14 +374,14 @@ function client(token) {
 
     // ================= D8: no bill run for a property without billable units =================
     await resetAll()
-    await setAgreements('suspended', units.map((u) => u.unit_id))
+    await setUnitStatus('suspended', units.map((u) => u.unit_id))
     p = await readiness()
     const v8 = await S.get(`/bill-runs/validation/${PROPERTY}`)
     check('S14a', 'D8: the validation says why (billable_units fails, not everything passes)', { allPassed: false, billable_units: false }, { allPassed: v8.data && v8.data.allPassed, billable_units: ((v8.data && v8.data.checks) || []).find((c) => c.id === 'billable_units')?.passed })
     const z = await S.post('/bill-runs', { propertyId: PROPERTY, notes: 'e2e zero billable' })
     check('S14b', 'D8: submitting for a property with zero billable units is refused with a clear reason, and NO bill run row is created', { refused: true, clear: true, runs: 0 }, { refused: z.status >= 400, clear: /no billable units/i.test(JSON.stringify(z.raw)), runs: await runCount(PROPERTY) })
     observe('S14b-msg', 'the message', String(z.message || '').slice(0, 300))
-    await setAgreements('active', units.map((u) => u.unit_id))
+    await setUnitStatus('active', units.map((u) => u.unit_id))
     const after = await S.post('/bill-runs', { propertyId: PROPERTY, notes: 'e2e after the refusal' })
     check('S14c', 'D8: the property-cycle slot was not occupied: once units are billable the same property submits normally', { status: 201, runStatus: 'pending_approval' }, { status: after.status, runStatus: after.data && after.data.status })
     await resetRuns(PROPERTY)
@@ -389,7 +390,7 @@ function client(token) {
     await resetAll()
     p = await readiness(OTHER_PROPERTY)
     log(`property ${OTHER_PROPERTY} readiness for the batch: ${JSON.stringify(brief(p))}`)
-    await setAgreements('suspended', units.map((u) => u.unit_id))
+    await setUnitStatus('suspended', units.map((u) => u.unit_id))
     const batches0 = (await sql('SELECT COUNT(*) AS n FROM bill_run_batches'))[0].n
     const batch = await S.post('/bill-runs/batch', { propertyIds: [PROPERTY, OTHER_PROPERTY], notes: 'e2e batch' })
     const submittedIds = ((batch.data && batch.data.submitted) || []).map((r) => r.propertyId)

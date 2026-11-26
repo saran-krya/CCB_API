@@ -49,14 +49,14 @@ describe('audit-scope — which trail a module\'s rows belong to', () => {
       expect(AUDIT_MODULE_AUDIENCE['attributes']).toBe(AUDIT_AUDIENCE.ACTOR);
     });
 
-    it('the rows of the retired Development / Phase / Provider modules stay in the trail as business history', () => {
-      for (const retired of ['developments', 'phases', 'providers']) {
+    it('the rows of the retired Development / Phase / Provider / Cooling Service Agreement modules stay in the trail as business history', () => {
+      for (const retired of ['developments', 'phases', 'providers', 'cooling_service_agreements']) {
         expect(AUDIT_MODULE_AUDIENCE[retired]).toBe(AUDIT_AUDIENCE.BUSINESS);
       }
     });
 
     it('nothing classified is unknown to AUDIT_MODULE except the retired modules (no stale entry for a module that never existed)', () => {
-      const known = new Set<string>([...Object.values(AUDIT_MODULE), 'developments', 'phases', 'providers']);
+      const known = new Set<string>([...Object.values(AUDIT_MODULE), 'developments', 'phases', 'providers', 'cooling_service_agreements']);
 
       for (const moduleName of Object.keys(AUDIT_MODULE_AUDIENCE)) {
         expect(known.has(moduleName)).toBe(true);
@@ -77,7 +77,6 @@ describe('audit-scope — which trail a module\'s rows belong to', () => {
       'customers',
       'registration-requests',
       'registration-document-rules',
-      'cooling_service_agreements',
       'Meter',
       'MeterReading',
       'sftp',
@@ -96,7 +95,7 @@ describe('audit-scope — which trail a module\'s rows belong to', () => {
     });
 
     it('lists the business modules (and the retired ones) for the business trail', () => {
-      expect(auditModulesOf(AUDIT_AUDIENCE.BUSINESS)).toEqual([...businessModules, 'developments', 'phases', 'providers'].sort());
+      expect(auditModulesOf(AUDIT_AUDIENCE.BUSINESS)).toEqual([...businessModules, 'developments', 'phases', 'providers', 'cooling_service_agreements'].sort());
     });
 
     it.each(platformModules)('%s is readable in the platform trail and NOT in the business trail', (moduleName) => {

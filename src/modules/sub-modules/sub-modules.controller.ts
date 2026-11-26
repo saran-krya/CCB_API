@@ -8,7 +8,6 @@ import {
   ParseIntPipe,
   Patch,
   Post,
-  Query,
 } from '@nestjs/common';
 
 import {
@@ -17,7 +16,6 @@ import {
 } from '@nestjs/swagger';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
-import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 import { SubModulesService } from './sub-modules.service';
 import {
   CreateSubModuleDto,

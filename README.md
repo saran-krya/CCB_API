@@ -144,7 +144,7 @@ otherwise changes nothing.
 
 ### Setting it up
 
-1. Copy `.env.example` to `.env`.
+1. Create `.env` for a developer machine (or `.env.<name>` for a server, selected by the `APP_ENV` process variable).
 2. Set a random `JWT_SECRET` of at least 32 characters (do not commit this file) and choose how the first administrator is created:
    * **temporary password in the environment:** `DEFAULT_ADMIN_PASSWORD` = a password that meets the password policy (at least 12
      characters, at most 72 UTF-8 bytes — bcrypt ignores anything longer — and at least 3 of uppercase / lowercase / number / symbol) and
@@ -165,4 +165,4 @@ otherwise changes nothing.
 
 ## Security
 
-How authorization, SUPER_ADMIN protection, sessions and configuration are hardened — and the actions only an operator can take (rotating secrets, database accounts, env files) — is in [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md). Every environment variable is listed in `.env.example`.
+How authorization, SUPER_ADMIN protection, sessions and configuration are hardened — and the actions only an operator can take (rotating secrets, database accounts, env files) — is in [docs/SECURITY_HARDENING.md](docs/SECURITY_HARDENING.md). Every environment variable is read in `src/config/` (`runtime-config.ts`, `env.validation.ts`).

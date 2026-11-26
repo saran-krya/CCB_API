@@ -66,7 +66,6 @@ export const AUDIT_MODULE_AUDIENCE: Readonly<Record<string, AuditAudience>> = Ob
   [AUDIT_MODULE.CUSTOMERS]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.REGISTRATION_REQUESTS]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.REGISTRATION_DOCUMENT_RULES]: AUDIT_AUDIENCE.BUSINESS,
-  [AUDIT_MODULE.COOLING_SERVICE_AGREEMENTS]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.METER]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.METER_READING]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.SFTP]: AUDIT_AUDIENCE.BUSINESS,
@@ -79,10 +78,11 @@ export const AUDIT_MODULE_AUDIENCE: Readonly<Record<string, AuditAudience>> = Ob
   [AUDIT_MODULE.ROLE_INLINE_POLICIES]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.USER_INLINE_POLICIES]: AUDIT_AUDIENCE.BUSINESS,
   [AUDIT_MODULE.ROLE_PERMISSIONS]: AUDIT_AUDIENCE.BUSINESS,
-  // Retired modules (Development, Phase, Provider Management): nothing writes them any more, but the rows they wrote while they existed stay in the append-only trail — business history.
+  // Retired modules (Development, Phase, Provider Management, Cooling Service Agreements): nothing writes them any more, but the rows they wrote while they existed stay in the append-only trail — business history.
   developments: AUDIT_AUDIENCE.BUSINESS,
   phases: AUDIT_AUDIENCE.BUSINESS,
   providers: AUDIT_AUDIENCE.BUSINESS,
+  cooling_service_agreements: AUDIT_AUDIENCE.BUSINESS,
 
   // ── Rows about an account or a role: the trail follows the subject ────────────────────────────────────────────
   [AUDIT_MODULE.USERS]: AUDIT_AUDIENCE.SUBJECT_USER,

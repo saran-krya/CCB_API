@@ -1,6 +1,5 @@
 import * as ExcelJS from 'exceljs';
 import { CommunityService } from './community.service';
-import { Community } from './entities/community.entity';
 import { ImportFailureReason } from '../../common/utils/bulk-import.util';
 
 /**

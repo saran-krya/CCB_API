@@ -23,7 +23,7 @@ export class UnitReadinessItemDto {
   @ApiProperty() unitNumber!: string;
   @ApiPropertyOptional({ nullable: true }) floorNumber!: number | null;
   @ApiProperty() unitStatus!: string;
-  @ApiProperty({ description: 'Has an active cooling service agreement: the only definition of billable the property readiness uses.' }) billable!: boolean;
+  @ApiProperty({ description: 'The unit\'s own status is active: the only definition of billable the property readiness uses.' }) billable!: boolean;
   @ApiProperty({ enum: UNIT_READINESS_STATUSES, description: 'The unit\'s share of the property judgement, by the same strict precedence (not ready > on hold > ready).' }) status!: UnitReadinessStatus;
   @ApiProperty({ description: 'Why — ordered: what stops the unit, what holds it, then advisories and facts that never change the status.' }) reasons!: UnitReason[];
   @ApiPropertyOptional({ nullable: true }) meter!: UnitMeterFacts | null;

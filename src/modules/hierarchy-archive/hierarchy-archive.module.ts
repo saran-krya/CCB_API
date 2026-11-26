@@ -9,7 +9,7 @@ import { Phase } from '../phase/entities/phase.entity';
  * CCB's hierarchy is Community -> Property -> Unit. The Development and Phase modules (the two optional levels that sat between
  * a Community and its Properties) were removed: their controllers, services, DTOs, bulk imports, sync handling, action codes,
  * menu entries and permissions are gone, and `/developments/*` and `/phases/*` no longer answer. Nothing in billing, meter
- * reading, SFTP, cooling-service-agreement or integration code read this data.
+ * reading, SFTP or integration code read this data.
  *
  * What is kept, deliberately: the two entities below and therefore their tables (`developments`, `phases`) and the nullable
  * `properties.phase_id` column with its foreign key (mapped by `Property.phase`). They are the historical record of whatever was

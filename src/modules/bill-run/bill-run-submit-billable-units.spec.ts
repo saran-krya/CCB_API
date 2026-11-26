@@ -16,8 +16,8 @@ import { WorkflowOrchestrationService } from '../workflow/workflow-orchestration
 import { User } from '../user/entities/user.entity';
 
 /**
- * D8 — a property with zero billable units must not become a bill run. "Billable" is the readiness rule's own definition (a unit with an ACTIVE cooling-service
- * agreement; `billableUnits` on the readiness item / the recovery eligibility's units). The refusal happens in submitWithinTransaction — the one place a bill run row is
+ * D8 — a property with zero billable units must not become a bill run. "Billable" is the readiness rule's own definition (a unit whose own status is
+ * ACTIVE; `billableUnits` on the readiness item / the recovery eligibility's units). The refusal happens in submitWithinTransaction — the one place a bill run row is
  * ever created, shared by submit, batch and resubmit — BEFORE the row lock and the insert, so nothing is written and no property-cycle slot is occupied.
  */
 describe('BillRunService — a property with no billable unit cannot submit a bill run (D8)', () => {

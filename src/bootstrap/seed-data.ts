@@ -1224,18 +1224,6 @@ export const ACTIONS: SeedAction[] = [
   },
   {
     screenCode: 'UNIT',
-    name: 'View Cooling Service Agreement',
-    code: ACTION_CODES.VIEW_COOLING_SERVICE,
-    description: 'View a unit\'s cooling service agreement and its history',
-  },
-  {
-    screenCode: 'UNIT',
-    name: 'Manage Cooling Service Agreement',
-    code: ACTION_CODES.MANAGE_COOLING_SERVICE,
-    description: 'Create, activate, suspend, resume or terminate a unit\'s cooling service agreement',
-  },
-  {
-    screenCode: 'UNIT',
     name: 'Bulk Import Units',
     code: ACTION_CODES.IMPORT_UNIT,
     description: 'Bulk-create units from an uploaded Excel file',

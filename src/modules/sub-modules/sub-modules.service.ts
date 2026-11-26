@@ -9,8 +9,6 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 
-import { paginate } from '@app/common/utils/pagination.util';
-import { PaginationQueryDto } from '../../common/dto/pagination-query.dto';
 
 import {
   CreateSubModuleDto,

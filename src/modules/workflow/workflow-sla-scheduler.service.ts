@@ -8,7 +8,7 @@ import { NotificationPolicyService } from '../settings/notification-policy.servi
 import { User } from '../user/entities/user.entity';
 import { UserRoleService } from '../user-role/user-role.service';
 import { WorkflowDefinitionLevel } from './entities/workflow-definition-level.entity';
-import { WorkflowInstance, WorkflowInstanceStatus } from './entities/workflow-instance.entity';
+import { WorkflowInstanceStatus } from './entities/workflow-instance.entity';
 import { WorkflowInstanceStep } from './entities/workflow-instance-step.entity';
 import { WorkflowOnBreach } from './entities/workflow-approval-level.entity';
 import { WorkflowOrchestrationService } from './workflow-orchestration.service';

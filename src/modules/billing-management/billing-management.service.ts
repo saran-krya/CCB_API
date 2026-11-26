@@ -5,7 +5,7 @@ import { Bill, BillStatus } from './entities/bill.entity';
 import { BillLineItem, BillLineItemType } from './entities/bill-line-item.entity';
 import { BillRun, BillRunStatus } from '../bill-run/entities/bill-run.entity';
 import { Unit } from '../unit/entities/unit.entity';
-import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
+import { whereUnitIsBillable } from '../unit/unit-billable.util';
 import { MeterReading, ReadingApprovalStatus } from '../sftp/entities/meter-reading.entity';
 import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
 import { readingNumber } from '../meter/reading-consumption.util';
@@ -175,7 +175,7 @@ export class BillingManagementService {
       throw new BadRequestException('Bills can only be generated for an APPROVED bill run');
     }
 
-    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+    const billableUnits = await whereUnitIsBillable(
       this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: billRun.propertyId }),
       'u',
     ).getMany();
@@ -263,7 +263,7 @@ export class BillingManagementService {
     const billRun = await this.billRuns.findOne({ where: { id: billRunId } });
     if (!billRun) throw new NotFoundException(ERROR_MESSAGES.BILL_RUN_NOT_FOUND);
 
-    const billableUnits = await whereHasActiveCoolingServiceAgreement(
+    const billableUnits = await whereUnitIsBillable(
       this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId: billRun.propertyId }),
       'u',
     ).getMany();

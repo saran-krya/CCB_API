@@ -2,7 +2,7 @@ import { ConflictException, Injectable, NotFoundException } from '@nestjs/common
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { BillingCycleService } from '../billing-cycle/billing-cycle.service';
-import { whereHasActiveCoolingServiceAgreement } from '../cooling-service/cooling-service-eligibility.util';
+import { whereUnitIsBillable } from '../unit/unit-billable.util';
 import { CustomerService } from '../customer/customer.service';
 import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
 import { SubMeter } from '../meter/entities/sub-meter.entity';
@@ -33,7 +33,7 @@ const naturalCompare = (a: string, b: string): number => a.localeCompare(b, unde
  *
  * Strictly additive. The property status is whatever BillingReadinessService.getReadiness says (called here, unchanged, and returned in the response so the
  * page explains the very status it displays); this service reads — through its own queries — the same facts the confirmed rules use, splits them per unit, and adds
- * advisories. It calls the shared helpers read-only (getReadingPeriodForProperty, resolveForUnits, whereHasActiveCoolingServiceAgreement) and changes none of them,
+ * advisories. It calls the shared helpers read-only (getReadingPeriodForProperty, resolveForUnits, whereUnitIsBillable) and changes none of them,
  * so nothing it does can move billing, registration or bill-run behaviour.
  */
 @Injectable()
@@ -65,7 +65,7 @@ export class UnitReadinessService {
     const unitIds = units.map((u) => u.id);
     const billableIds = new Set(
       (
-        await whereHasActiveCoolingServiceAgreement(this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId }), 'u').getMany()
+        await whereUnitIsBillable(this.units.createQueryBuilder('u').where('u.property_id = :propertyId', { propertyId }), 'u').getMany()
       ).map((u) => u.id),
     );
     const cycle = await this.billingCycleService.getReadingPeriodForProperty(propertyId);

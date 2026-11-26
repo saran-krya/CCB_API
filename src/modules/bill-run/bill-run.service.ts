@@ -47,9 +47,9 @@ const BILL_RUN_AUDIT_MODULE = AUDIT_MODULE.BILL_RUN;
 // are exactly the two statuses a fresh correct-and-resubmit is supposed to replace.
 const ACTIVE_BILL_RUN_STATUSES = [BillRunStatus.PENDING_APPROVAL, BillRunStatus.APPROVED];
 
-// D8 — what a submitter is told when the property has nothing to bill. "Billable" is the readiness rule's own definition: a unit with an ACTIVE cooling-service agreement.
+// D8 — what a submitter is told when the property has nothing to bill. "Billable" is the readiness rule's own definition: a unit whose own status is ACTIVE.
 export const BILL_RUN_NO_BILLABLE_UNITS_MESSAGE =
-  'No billable units are available for the selected property and billing cycle — a bill run needs at least one unit with an active cooling-service agreement';
+  'No billable units are available for the selected property and billing cycle — a bill run needs at least one active unit';
 
 // D5 — one readable phrase per readiness reason, for the refusal an approver sees when readiness no longer holds. Counts come from the freshly evaluated item.
 const READINESS_REASON_TEXT: Record<string, (item: BillingReadinessItem) => string> = {
@@ -168,7 +168,7 @@ export class BillRunService {
         })
       : null;
     const noDuplicate = !activeExisting;
-    // D8 — the same count submitWithinTransaction refuses on (readiness.billableUnits = units with an ACTIVE cooling-service agreement).
+    // D8 — the same count submitWithinTransaction refuses on (readiness.billableUnits = units whose status is ACTIVE).
     const hasBillableUnits = readiness.billableUnits > 0;
 
     // Read-only, messaging-only lookup — never consulted by the actual gate above or by
@@ -211,7 +211,7 @@ export class BillRunService {
         id: 'billable_units',
         label: 'Billable units',
         passed: hasBillableUnits,
-        detail: hasBillableUnits ? `${readiness.billableUnits} billable unit(s) with an active cooling-service agreement` : BILL_RUN_NO_BILLABLE_UNITS_MESSAGE,
+        detail: hasBillableUnits ? `${readiness.billableUnits} billable unit(s)` : BILL_RUN_NO_BILLABLE_UNITS_MESSAGE,
       },
       {
         id: 'billing_ready',
@@ -458,7 +458,7 @@ export class BillRunService {
     // D8 — nothing to bill, nothing to submit. Placed after both paths have produced their count and BEFORE the row lock and the insert: a refusal writes nothing, so no empty
     // bill run exists and no property-cycle slot is occupied (the duplicate guard below would otherwise block the real submission once units become billable). Every entry
     // point — submit, submitBatch (which reports the property as skipped with this reason) and resubmit — passes through here. The count is the one each path already
-    // uses: readiness.billableUnits (routine) / the eligibility's units (recovery), i.e. units with an ACTIVE cooling-service agreement.
+    // uses: readiness.billableUnits (routine) / the eligibility's units (recovery), i.e. units whose status is ACTIVE.
     if (billableUnits === 0) {
       throw new BadRequestException(BILL_RUN_NO_BILLABLE_UNITS_MESSAGE);
     }

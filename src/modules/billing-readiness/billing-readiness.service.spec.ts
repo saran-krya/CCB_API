@@ -44,7 +44,7 @@ function qbStub(rows: Array<{ unitId: number; count: string }>) {
   };
 }
 
-/** `whereHasActiveCoolingServiceAgreement` (Phase 3) replaced `this.units.find({where:{..., status:
+/** `whereUnitIsBillable` replaced `this.units.find({where:{..., status:
  *  UnitStatus.ACTIVE}})` with a query-builder `.andWhere(...).getMany()` chain -- this stub stands in for
  *  that chain, chainable the same way `qbStub` already is, but resolving via `getMany()` (an array of full
  *  Unit entities, matching what `.find()` used to return) rather than `getRawMany()`. */

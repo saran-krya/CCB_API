@@ -6,7 +6,7 @@ import { Authenticated } from '../../common/decorators/authenticated.decorator';
 import { BusinessOnly } from '../../common/decorators/business-only.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { DashboardService } from './dashboard.service';
-import { DashboardConsumptionQueryDto } from './dto/dashboard-query.dto';
+import { DashboardQueryDto } from './dto/dashboard-query.dto';
 import { PlatformDashboardResponse } from './dto/platform-dashboard-response.dto';
 import { PlatformDashboardService } from './platform-dashboard.service';
 
@@ -32,7 +32,7 @@ import { PlatformDashboardService } from './platform-dashboard.service';
  *     system health) is `@Permission(PLATFORM_OPERATIONS_VIEW)` — it summarises the platform audit trail and infrastructure, which are the platform's alone
  *     (a platform permission only a platform role can hold, like `GET /system-health`), and holds nothing of the business. A route-level `@Permission` overrides nothing
  *     above: the class-level `@Authenticated()` still admits every other route here to any staff session.
- *   - The four BUSINESS figures (`stats`, `unit-occupancy`, `consumption`, `billing-pipeline`) are `@BusinessOnly()`: they summarise the
+ *   - The BUSINESS figures (`stats`, `unit-occupancy`, `consumption`, `billing-pipeline` and the `communities` the dashboard's filter lists) are `@BusinessOnly()`: they summarise the
  *     business's customers, units, consumption and billing, and a platform-ONLY administrator (SYSTEM_ADMIN) has no access to business data — it
  *     reads its own `dashboard/platform` instead. The SUPER_ADMIN, authorised for both areas, reads both dashboards. Everyone else is admitted exactly as before.
  */
@@ -57,29 +57,36 @@ export class DashboardController {
 
   @Get('stats')
   @BusinessOnly()
-  @ApiOperation({ summary: 'Get platform-wide dashboard stat cards (business users and the SUPER_ADMIN — never a platform-only administrator)' })
-  getStats() {
-    return this.dashboard.getStats();
+  @ApiOperation({ summary: 'Estate counts and the invoices of a billing month, optionally of one community (business users and the SUPER_ADMIN — never a platform-only administrator)' })
+  getStats(@Query() query: DashboardQueryDto) {
+    return this.dashboard.getStats(query);
   }
 
   @Get('unit-occupancy')
   @BusinessOnly()
-  @ApiOperation({ summary: 'Get residential/commercial unit occupancy breakdown (business users only)' })
-  getUnitOccupancy() {
-    return this.dashboard.getUnitOccupancy();
+  @ApiOperation({ summary: 'Get residential/commercial unit occupancy breakdown, optionally of one community (business users only)' })
+  getUnitOccupancy(@Query() query: DashboardQueryDto) {
+    return this.dashboard.getUnitOccupancy(query);
   }
 
   @Get('consumption')
   @BusinessOnly()
-  @ApiOperation({ summary: 'Get community consumption chart data for a given month (business users only)' })
-  getConsumption(@Query() query: DashboardConsumptionQueryDto) {
-    return this.dashboard.getConsumption(query.month);
+  @ApiOperation({ summary: 'Get community consumption chart data for a given month, optionally of one community (business users only)' })
+  getConsumption(@Query() query: DashboardQueryDto) {
+    return this.dashboard.getConsumption(query);
   }
 
   @Get('billing-pipeline')
   @BusinessOnly()
-  @ApiOperation({ summary: 'Get billing cycle revenue pipeline chart data for a given month (business users only)' })
-  getBillingPipeline(@Query() query: DashboardConsumptionQueryDto) {
-    return this.dashboard.getBillingPipeline(query.month);
+  @ApiOperation({ summary: 'Get the billing cycle revenue pipeline for a given month — by community and by stage — optionally of one community (business users only)' })
+  getBillingPipeline(@Query() query: DashboardQueryDto) {
+    return this.dashboard.getBillingPipeline(query);
+  }
+
+  @Get('communities')
+  @BusinessOnly()
+  @ApiOperation({ summary: 'The communities the dashboard\'s community filter lists (business users only)' })
+  getCommunityOptions() {
+    return this.dashboard.getCommunityOptions();
   }
 }
