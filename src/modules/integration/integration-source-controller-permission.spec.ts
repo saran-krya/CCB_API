@@ -6,8 +6,9 @@ import { IntegrationSourceController } from './integration-source.controller';
 
 /**
  * Integration sources, split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md). There is no class-level rule: every route names the permission it needs, so a route added later without
- * one is refused by the permission guard (deny by default) instead of inheriting a broad one. The CONNECTION routes (test, webhook secret) carry the platform permission ALONE — no business code
- * can reach them; the registration routes carry the business permission alone — the platform code cannot register or delete a source.
+ * one is refused by the permission guard (deny by default) instead of inheriting a broad one. The CONNECTION routes (test, webhook secret) take the platform permission OR the business MANAGE code —
+ * full access to the integration part includes its Connection step, and neither VIEW nor SYNC reaches them; the registration routes carry the business permission alone — the platform code
+ * cannot register or delete a source.
  */
 describe('IntegrationSourceController authorization', () => {
   const route = (name: keyof IntegrationSourceController) => IntegrationSourceController.prototype[name] as unknown as () => unknown;
@@ -50,9 +51,12 @@ describe('IntegrationSourceController authorization', () => {
     expect(permissionsOf('update')).toEqual([ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
   });
 
-  it('the connection routes — the connection test and the webhook secret — are the platform administrator\'s alone', () => {
+  it('the connection routes — the connection test and the webhook secret — take the platform permission or full access (MANAGE); neither VIEW nor SYNC reaches them', () => {
     for (const name of ['testConnection', 'regenerateWebhookSecret'] as const) {
-      expect(permissionsOf(name)).toEqual([ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
+      const codes = permissionsOf(name) as string[];
+      expect(codes).toEqual([ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
+      expect(codes).not.toContain(ACTION_CODES.INTEGRATION_SOURCE_VIEW);
+      expect(codes).not.toContain(ACTION_CODES.INTEGRATION_SOURCE_SYNC);
     }
   });
 

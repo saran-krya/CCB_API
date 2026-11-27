@@ -38,7 +38,8 @@ export const PAGE_SIZE_OPTIONS = [5, 10, 25, 50, 100] as const;
 export const BRAND_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
 /** What a freshly installed system starts with — chosen so that nothing changes for existing users: the app already
- *  displayed DD/MM/YYYY, in Dubai time, 10 rows per page, in English, with the sidebar open, in the #0071DF brand blue. */
+ *  displayed DD/MM/YYYY, in Dubai time, 10 rows per page, in English, with the sidebar open. The brand colour is the district-cooling
+ *  chilled-water blue #0B6E99 (the web app's DEFAULT_BRAND_COLOR); an installation that already stored another colour keeps it until it is reset. */
 export const SYSTEM_SETTING_DEFAULTS = {
   language: 'en',
   timezone: 'Asia/Dubai',
@@ -46,7 +47,7 @@ export const SYSTEM_SETTING_DEFAULTS = {
   pageSize: 10,
   tableDensity: 'comfortable' as (typeof TABLE_DENSITIES)[number],
   sidebarState: 'expanded' as (typeof SIDEBAR_STATES)[number],
-  brandColor: '#0071DF',
+  brandColor: '#0B6E99',
 } as const;
 
 export function isValidTimeZone(value: string): boolean {
@@ -70,7 +71,7 @@ const RULES: Record<string, (value: string) => string | null> = {
   [ATTRIBUTE_KEY.DEFAULT_TABLE_DENSITY]: oneOf('Default table density', TABLE_DENSITIES),
   [ATTRIBUTE_KEY.DEFAULT_SIDEBAR_STATE]: oneOf('Default sidebar state', SIDEBAR_STATES),
   [ATTRIBUTE_KEY.BRAND_PRIMARY_COLOR]: (value) =>
-    BRAND_COLOR_PATTERN.test(value) ? null : 'Brand colour must be a hex colour written as #RRGGBB, for example #0071DF',
+    BRAND_COLOR_PATTERN.test(value) ? null : 'Brand colour must be a hex colour written as #RRGGBB, for example #0B6E99',
   [ATTRIBUTE_KEY.DEFAULT_PAGE_SIZE]: (value) =>
     (PAGE_SIZE_OPTIONS as readonly number[]).includes(Number(value))
       ? null

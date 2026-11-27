@@ -5,7 +5,7 @@ import { Role } from '../../role/entities/role.entity';
 import { ACTION_CODES } from '../../../common/constants/action-codes.constants';
 import { applyMultiWordSearch } from '../../../common/utils/search-text.util';
 import { GlobalSearchProvider, GlobalSearchResultItem, SearchAuthContext } from '../interfaces/search-provider.interface';
-import { applyRoleSearchScope, iamScopeOf } from './iam-search-scope.util';
+import { applyRoleSearchScope, iamPageUrl } from './iam-search-scope.util';
 
 @Injectable()
 export class RoleSearchProvider implements GlobalSearchProvider {
@@ -39,8 +39,8 @@ export class RoleSearchProvider implements GlobalSearchProvider {
       module: RoleSearchProvider.MODULE_LABEL,
       title: role.roleName,
       description: role.userCategory?.label,
-      // The SUPER_ADMIN, searching in the BUSINESS context, opens a business role in the business scope (the shared page reads `?scope=`); everybody else's page works in their own scope.
-      url: `/system-admin/roles/view/${role.id}${context?.isSuperAdmin === true && iamScopeOf(context) === 'business' ? '?scope=business' : ''}`,
+      // the page of the caller's own area
+      url: iamPageUrl(context, 'roles', role.id),
     }));
   }
 }

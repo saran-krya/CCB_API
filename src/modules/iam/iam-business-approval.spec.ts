@@ -1037,21 +1037,18 @@ describe('IamService — SUPER_ADMIN holds everything but the business approvals
     });
 
     describe('the resource catalogue', () => {
-      it('flags the platform resources (none today), so the Policy editor can leave them out of its picker (and still read an existing statement)', async () => {
+      it('offers no resource without an active action, and carries no reserved flag (the picker is bounded by scope on the server)', async () => {
         resourcesRepo.find.mockResolvedValue([
           { id: 10, code: 'USER', name: 'Users', displayOrder: 1 },
           { id: 11, code: 'POLICY', name: 'Policies', displayOrder: 26 },
           { id: 12, code: 'CUSTOMER', name: 'Customers', displayOrder: 11 },
         ]);
-        actionsRepo.find.mockResolvedValue([]);
+        actionsRepo.find.mockResolvedValue(['VIEW_USER', 'VIEW_POLICY'].map((code, index) => ({ id: index + 1, code, name: code, isActive: true })));
 
         const resources = await service.findAllResourcesWithActions();
 
-        expect(resources.map((resource) => [resource.code, resource.reservedForSuperAdmin])).toEqual([
-          ['USER', false],
-          ['POLICY', false],
-          ['CUSTOMER', false],
-        ]);
+        expect(resources.map((resource) => resource.code)).toEqual(['USER', 'POLICY']);
+        expect(resources.some((resource) => 'reservedForSuperAdmin' in resource)).toBe(false);
       });
     });
   });

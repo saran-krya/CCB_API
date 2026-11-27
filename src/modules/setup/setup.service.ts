@@ -12,13 +12,12 @@ import { exactRoleName, isAdministratorRoleName } from '../../common/security/ad
 import { releaseSoftDeletedUnique } from '../../common/utils/release-soft-deleted-unique';
 import { passwordPolicyViolations } from '../../common/validators/strong-password.validator';
 import { MailService } from '../../mail/mail.service';
-import { INVITATION_MESSAGE, INVITATION_PRINCIPAL, INVITATION_STATUS } from '../account-invitation/account-invitation.constants';
+import { INVITATION_PRINCIPAL, INVITATION_STATUS } from '../account-invitation/account-invitation.constants';
 import { AccountInvitationService, InvitationView } from '../account-invitation/account-invitation.service';
 import { AccountInvitation } from '../account-invitation/entities/account-invitation.entity';
 import { Attribute, AttributeScope } from '../attribute/entities/attribute.entity';
 import { ATTRIBUTE_KEY } from '../attribute/attribute.constants';
 import { BusinessAdminProvisioningService } from '../iam/business-admin-provisioning.service';
-import { SystemAdminProvisioningService } from '../iam/system-admin-provisioning.service';
 import { Role } from '../role/entities/role.entity';
 import { SecurityPolicySettings } from '../security-policy/entities/security-policy-settings.entity';
 import { SystemHealthService } from '../system-health/system-health.service';
@@ -26,7 +25,7 @@ import { User } from '../user/entities/user.entity';
 import { UserService } from '../user/user.service';
 import { UserRole } from '../user-role/entities/user-role.entity';
 import { UserRoleService } from '../user-role/user-role.service';
-import { ChangeAdministratorEmailDto, CreateBusinessAdminDto, CreateSystemAdminDto, InitialSuperAdminDto } from './dto/setup.dto';
+import { ChangeAdministratorEmailDto, CreateBusinessAdminDto, InitialSuperAdminDto } from './dto/setup.dto';
 import { SETUP_AUDIT_ACTION, SETUP_CHECK_STATUS, SETUP_MESSAGE, SETUP_STEP, SetupCheckStatus, SetupStepKey } from './setup.constants';
 import { SetupTokenService } from './setup-token.service';
 
@@ -47,7 +46,7 @@ export interface SetupStep {
   checks: SetupCheck[];
 }
 
-/** An administrator account of the setup — the system administrator or the business administrator: who they are and whether they can sign in. */
+/** An administrator account of the setup — the business administrator: who they are and whether they can sign in. */
 export interface AdministratorSummary {
   id: number;
   firstName: string;
@@ -56,10 +55,6 @@ export interface AdministratorSummary {
   active: boolean;
 }
 export type BusinessAdministratorSummary = AdministratorSummary;
-export type SystemAdministratorSummary = AdministratorSummary;
-
-/** Which of the two initial administrators a setup action is about. */
-type AdministratorKind = 'system' | 'business';
 
 /** What the Initial setup page shows of an administrator's invitation: its status and dates. Never a token or a link. */
 export type SetupInvitation = Pick<
@@ -73,7 +68,6 @@ export interface AdministratorOverview extends AdministratorSummary {
   invitation: SetupInvitation | null;
 }
 export type BusinessAdministratorOverview = AdministratorOverview;
-export type SystemAdministratorOverview = AdministratorOverview;
 
 const toSetupInvitation = (view: InvitationView | undefined): SetupInvitation | null =>
   view
@@ -96,10 +90,6 @@ export interface SetupOverview {
   completed: boolean;
   canComplete: boolean;
   steps: SetupStep[];
-  /** The platform's own administrators — the accounts that hold the predefined SYSTEM_ADMIN role. */
-  systemAdministrators: SystemAdministratorOverview[];
-  /** A role named SYSTEM_ADMIN exists that is not system-managed: the predefined role cannot be provisioned (nor an account created) until it is renamed. It is never adopted. */
-  systemAdminRoleBlocked: { holderCount: number } | null;
   businessAdministrators: BusinessAdministratorOverview[];
   /** A role named BUSINESS_ADMIN exists that is not system-managed: creating the first business administrator needs `adoptExistingRole`. */
   businessAdminRoleNeedsAdoption: { holderCount: number } | null;
@@ -119,21 +109,19 @@ const worst = (checks: readonly SetupCheck[]): SetupCheckStatus =>
  *     one. It is not open registration: the request must carry the one-time setup token the API printed to its own log (SetupTokenService), the
  *     check and the insert run in one transaction under a lock on the SUPER_ADMIN role (two requests cannot both win), the person chooses their own
  *     password under the usual policy, and once any SUPER_ADMIN exists the door is shut for good. Nothing is hard-coded: no default password exists here.
- *  2. PLATFORM SETUP (SUPER_ADMIN): an overview of what the platform needs — the application and database, security, infrastructure (SMTP, Redis),
- *     global defaults — then the creation of the first SYSTEM_ADMIN and of the first BUSINESS_ADMIN, then completion. Optional pieces (SMTP, Redis) are warnings, never blockers.
- *  2a. THE FIRST SYSTEM_ADMIN — the platform's own administrator (System Administration only): created by the SUPER_ADMIN with NO role and NO policy choice. Before any account is
- *     made the predefined, protected SYSTEM_ADMIN role is VERIFIED through SystemAdminProvisioningService — found or created (never duplicated), its system-managed policy attached,
- *     that policy really carrying the platform permissions — and only then assigned, by the API, as the account's one role. Whatever the request says about roles is ignored: the DTO has
- *     no role field, so no business role (and not SUPER_ADMIN) can ever reach the account through here. A role that already carries the name without being system-managed is refused,
- *     never adopted. Delivery, retry-safety and the completion rule are the business administrator's below: invited by e-mail or given a temporary password, the same address again returns
- *     the account, a different one is refused (further system administrators are created under System Administration → System users, POST /account-invitations/system-administrators).
+ *  2. PLATFORM SETUP (SUPER_ADMIN): an overview of what the setup needs — General Settings (the application and database, security, global defaults), the e-mail server (SMTP — OPTIONAL) and the
+ *     first BUSINESS_ADMIN — then completion. Optional pieces (SMTP, Redis) are warnings, never blockers.
  *  3. THE FIRST BUSINESS_ADMIN: created by the SUPER_ADMIN with NO role choice — the predefined BUSINESS_ADMIN role is found or created
  *     (BusinessAdminProvisioningService, idempotent) and assigned by the API, so the account can run the business at its first sign-in with no
  *     permission picked by hand and none of the platform's. The account is invited by e-mail, or — for an installation with no e-mail — created with a
  *     temporary password that must be replaced at the first sign-in. Retrying with the same address returns the account instead of making a second.
  *     The setup counts this step as done only when the account is ACTIVE — i.e. the invitation was accepted (or the account was created with a password): until
  *     then it cannot be completed, and a setup already marked complete reads as incomplete again if no active business administrator exists (see overview()).
- *     The system administrator's step follows the very same rule, so the setup is complete only when BOTH administrators can sign in.
+ *
+ * SYSTEM ADMINISTRATORS ARE NOT PART OF THE SETUP. The SUPER_ADMIN administers System Administration and Business Administration itself, so no separate system administrator is needed to finish:
+ * none is asked for here, and none changes whether the setup can be completed or how far along it reads. When the super administrator wants to delegate platform work it adds system
+ * administrators at any time under System Administration → System administrators (AccountInvitationService.inviteSystemAdministrator, POST /account-invitations/system-administrators) — that
+ * module is not touched by the setup.
  *
  * Existing installations are never forced through any of it: the first-launch page only exists while there is no SUPER_ADMIN, and the setup overview is
  * a page the SUPER_ADMIN may open (it never redirects anyone). Completing the setup stops nothing: SUPER_ADMIN stays the platform administrator.
@@ -146,7 +134,6 @@ export class SetupService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly tokens: SetupTokenService,
     private readonly provisioning: BusinessAdminProvisioningService,
-    private readonly systemProvisioning: SystemAdminProvisioningService,
     private readonly users: UserService,
     private readonly userRoles: UserRoleService,
     private readonly invitations: AccountInvitationService,
@@ -194,13 +181,6 @@ export class SetupService {
 
   private async businessAdministrators(manager: EntityManager = this.dataSource.manager): Promise<BusinessAdministratorSummary[]> {
     const status = await this.provisioning.status(manager);
-    if (!status.exists || status.roleId === null) return [];
-    return this.administratorsHolding(manager, status.roleId);
-  }
-
-  /** The accounts that hold the predefined SYSTEM_ADMIN role — the platform's own administrators. Matched on the role's EXACT name (SystemAdminProvisioningService), never on a look-alike. */
-  private async systemAdministrators(manager: EntityManager = this.dataSource.manager): Promise<SystemAdministratorSummary[]> {
-    const status = await this.systemProvisioning.status(manager);
     if (!status.exists || status.roleId === null) return [];
     return this.administratorsHolding(manager, status.roleId);
   }
@@ -264,33 +244,26 @@ export class SetupService {
   // ── Platform setup (SUPER_ADMIN) ──────────────────────────────────────────────────────────
 
   async overview(): Promise<SetupOverview> {
-    const [markedComplete, health, securityRows, timeout, adminStatus, admins, systemStatus, systemAdmins] = await Promise.all([
+    const [markedComplete, health, securityRows, timeout, adminStatus, admins] = await Promise.all([
       this.setupCompleted(),
       this.health.check().catch(() => null),
       this.dataSource.getRepository(SecurityPolicySettings).count().catch(() => 0),
       this.dataSource.getRepository(Attribute).findOne({ where: { key: ATTRIBUTE_KEY.SESSION_TIMEOUT_MINUTES, scope: AttributeScope.SYSTEM } }),
       this.provisioning.status(),
       this.businessAdministrators(),
-      this.systemProvisioning.status(),
-      this.systemAdministrators(),
     ]);
-    // Each administrator's invitation (status and dates), so the page can say "invited, waiting" / "expired" / "cancelled" / "active" without a second request. One read for both kinds.
-    const invitationByUser = await this.invitations.viewsForStaff([...admins, ...systemAdmins].map((admin) => admin.id));
-    const withInvitation = (list: AdministratorSummary[]): AdministratorOverview[] => list.map((admin) => ({ ...admin, invitation: toSetupInvitation(invitationByUser.get(admin.id)) }));
-    const administrators = withInvitation(admins);
-    const systemAdministrators = withInvitation(systemAdmins);
+    // Each administrator's invitation (status and dates), so the page can say "invited, waiting" / "expired" / "cancelled" / "active" without a second request.
+    const invitationByUser = await this.invitations.viewsForStaff(admins.map((admin) => admin.id));
+    const administrators: AdministratorOverview[] = admins.map((admin) => ({ ...admin, invitation: toSetupInvitation(invitationByUser.get(admin.id)) }));
 
-    // The setup asks for administrators who can SIGN IN, not merely for ones to be invited: an account that is still waiting to accept its invitation (or whose
-    // invitation expired or was cancelled) cannot run the business (or the platform), so it does not satisfy the setup. This is judged on the account itself — it turns active the moment
-    // the invitation is accepted (or at once, for an account created with a temporary password).
+    // The setup asks for a business administrator who can SIGN IN, not merely for one to be invited: an account that is still waiting to accept its invitation (or whose invitation
+    // expired or was cancelled) cannot run the business, so it does not satisfy the setup. This is judged on the account itself — it turns active the moment the invitation is accepted
+    // (or at once, for an account created with a temporary password).
     const hasActiveAdministrator = admins.some((admin) => admin.active);
-    const hasActiveSystemAdministrator = systemAdmins.some((admin) => admin.active);
-    // The marker is written once, by "Complete setup". The setup only READS as complete while an active system administrator AND an active business administrator exist, so a marker
-    // written while an administrator was still pending (or one set before a cancellation — or before the system administrator step existed) never shows a finished setup the
-    // installation cannot use — and it reads complete again, with no second click, as soon as the administrator accepts.
-    const completed = markedComplete && hasActiveAdministrator && hasActiveSystemAdministrator;
-    // The predefined SYSTEM_ADMIN role, as the setup must find it before it hands it to anyone: it exists, carries its protected system-managed policy, and that policy really grants permissions.
-    const systemRoleReady = systemStatus.exists && systemStatus.systemManaged && systemStatus.permissionCount > 0;
+    // The marker is written once, by "Complete setup". The setup only READS as complete while an active business administrator exists, so a marker written while the administrator was still
+    // pending (or one set before a cancellation) never shows a finished setup the installation cannot use — and it reads complete again, with no second click, as soon as the administrator
+    // accepts. No system administrator is involved: the SUPER_ADMIN covers System Administration, so whether one exists changes neither this nor `canComplete` nor the progress.
+    const completed = markedComplete && hasActiveAdministrator;
 
     const dbUp = health?.database.status === 'up';
     const redisUp = health?.redis.status === 'up';
@@ -307,26 +280,11 @@ export class SetupService {
         { key: 'securityPolicy', status: securityRows > 0 ? SETUP_CHECK_STATUS.OK : SETUP_CHECK_STATUS.WARNING, required: false, detail: securityRows > 0 ? 'customised' : 'defaults' },
       ]),
       this.step(SETUP_STEP.INFRASTRUCTURE, [
+        // OPTIONAL: the e-mail server is never required — a missing one is a warning, and the first business administrator can be given a temporary password instead of an invitation.
         { key: 'smtp', status: smtp ? SETUP_CHECK_STATUS.OK : SETUP_CHECK_STATUS.WARNING, required: false },
         { key: 'redis', status: redisUp ? SETUP_CHECK_STATUS.OK : SETUP_CHECK_STATUS.WARNING, required: false },
       ]),
       this.step(SETUP_STEP.GLOBAL_SETTINGS, [{ key: 'globalDefaults', status: SETUP_CHECK_STATUS.OK, required: false }]),
-      this.step(SETUP_STEP.SYSTEM_ADMIN, [
-        {
-          key: 'systemAdminRole',
-          status: systemRoleReady ? SETUP_CHECK_STATUS.OK : SETUP_CHECK_STATUS.ACTION_REQUIRED,
-          required: true,
-          // why it is not ready, when it exists: another role holds the name (it must be renamed — never adopted), or its policy grants nothing yet (the catalogue has not been synchronised into it)
-          detail: systemStatus.exists && !systemStatus.systemManaged ? 'unmanaged-role' : systemStatus.exists && systemStatus.permissionCount === 0 ? 'no-permissions' : null,
-        },
-        {
-          key: 'systemAdminAccount',
-          status: hasActiveSystemAdministrator ? SETUP_CHECK_STATUS.OK : SETUP_CHECK_STATUS.ACTION_REQUIRED,
-          required: true,
-          // how many system administrators can sign in; `awaiting-acceptance` when there is one but none has accepted yet
-          detail: systemAdmins.length > 0 && !hasActiveSystemAdministrator ? 'awaiting-acceptance' : String(systemAdmins.filter((admin) => admin.active).length),
-        },
-      ]),
       this.step(SETUP_STEP.BUSINESS_ADMIN, [
         {
           key: 'businessAdminRole',
@@ -351,8 +309,6 @@ export class SetupService {
       completed,
       canComplete,
       steps: [...steps, review],
-      systemAdministrators,
-      systemAdminRoleBlocked: systemStatus.exists && !systemStatus.systemManaged ? { holderCount: systemStatus.holderCount } : null,
       businessAdministrators: administrators,
       businessAdminRoleNeedsAdoption: adminStatus.exists && !adminStatus.systemManaged ? { holderCount: adminStatus.holderCount } : null,
     };
@@ -360,76 +316,6 @@ export class SetupService {
 
   private step(key: SetupStepKey, checks: SetupCheck[]): SetupStep {
     return { key, status: worst(checks), checks };
-  }
-
-  // ── The first SYSTEM_ADMIN (SUPER_ADMIN) ──────────────────────────────────────────────────
-
-  /**
-   * The INITIAL system administrator — the platform's own administrator. The route is `@Roles(SUPER_ADMIN)`: a business administrator can neither reach it nor use it, and the account is created
-   * by the SYSTEM on the super administrator's behalf (the role is the API's choice, never the administrator's — the super administrator is still named on the setup audit row).
-   *
-   *  1. VERIFY before anything is written for the person: the predefined SYSTEM_ADMIN role is found or created together with its ONE system-managed policy (idempotent — a role, a policy,
-   *     a statement or an attachment that is there is reused, never duplicated), and the result must say the policy really grants permissions. A role that already carries the exact name
-   *     without being system-managed is refused (its holders would gain the platform permissions) — there is no adoption for this role.
-   *  2. The same address again is a retry (nothing is created twice). Another address is refused: the INITIAL administrator is one account; further ones are the super administrator's work under
-   *     System Administration → System users.
-   *  3. The account holds that ONE role: invited by e-mail, or created active with a temporary password that must be replaced at the first sign-in. Email uniqueness (and mobile / employee code)
-   *     is UserService.create's own check, so a second account with a taken address is a 409.
-   */
-  async createSystemAdmin(dto: CreateSystemAdminDto, principal: AuthenticatedUser) {
-    const actor = SYSTEM_ACTOR;
-
-    // 1. The predefined role, its system policy and the permissions behind it — verified, or provisioned, before an account exists.
-    const provisioned = await this.systemProvisioning.ensureSystemAdminRole({ actorId: principal.sub });
-    if (provisioned.state === 'needs-adoption') {
-      throw new ConflictException({ code: 'SYSTEM_ADMIN_ROLE_UNAVAILABLE', message: INVITATION_MESSAGE.SYSTEM_ADMIN_ROLE_UNAVAILABLE, holderCount: provisioned.holderCount });
-    }
-    if (!provisioned.policy || provisioned.grantedCodeCount === 0) {
-      throw new ConflictException({ code: 'SYSTEM_ADMIN_POLICY_INCOMPLETE', message: SETUP_MESSAGE.SYSTEM_ADMIN_POLICY_INCOMPLETE });
-    }
-    const role = provisioned.role;
-
-    // 2. A retry returns the account; a different address is refused.
-    const existing = await this.systemAdministrators();
-    if (existing.length > 0) {
-      const same = existing.find((admin) => admin.email.toLowerCase() === dto.email.toLowerCase());
-      if (same) return { ...same, created: false as const, invited: false as const, role: role.roleName };
-      throw new ConflictException(SETUP_MESSAGE.SYSTEM_ADMIN_EXISTS);
-    }
-
-    // 3. The account, holding the one role the API chose. `dto` has no role field, and the person's details are picked field by field (not spread from the request), so nothing else a request carries —
-    //    a role, a policy, `active`, a reporting manager — can reach the account through here.
-    const { password, language } = dto;
-    const person = {
-      firstName: dto.firstName,
-      middleName: dto.middleName,
-      lastName: dto.lastName,
-      email: dto.email,
-      mobile: dto.mobile,
-      designation: dto.designation,
-      employeeCode: dto.employeeCode,
-    };
-    let account: { id: number; firstName: string; lastName: string; email: string };
-    let invited = false;
-    let delivery: unknown = null;
-    if (password) {
-      const created = await this.users.create({ ...person, roleIds: [role.id], password, active: true, mustChangePassword: true }, actor);
-      account = { id: created.id, firstName: created.firstName, lastName: created.lastName, email: created.email };
-    } else {
-      const result = await this.invitations.inviteStaff({ ...person, roleIds: [role.id], ...(language ? { language } : {}) }, principal, { provisioning: true });
-      account = result.user;
-      invited = true;
-      delivery = result;
-    }
-
-    await this.audit.record({
-      moduleName: AUDIT_MODULE.SETUP,
-      entityId: account.id,
-      action: SETUP_AUDIT_ACTION.SYSTEM_ADMIN_CREATED,
-      newValue: { email: account.email, roleName: role.roleName, invited, roleState: provisioned.state, permissions: provisioned.grantedCodeCount },
-      performedBy: principal.sub,
-    });
-    return { id: account.id, firstName: account.firstName, lastName: account.lastName, email: account.email, active: !invited, created: true as const, invited, role: role.roleName, delivery };
   }
 
   // ── The first BUSINESS_ADMIN (SUPER_ADMIN) ────────────────────────────────────────────────
@@ -505,20 +391,13 @@ export class SetupService {
   // ── The initial administrators' invitations (SUPER_ADMIN) ────────────────────────────────
 
   /**
-   * Resending, cancelling and re-issuing the invitation of an initial administrator — the business administrator's or the system administrator's — that is still waiting to accept. The
-   * invitation itself — its token, its status rules, its e-mail and its audit — is the one AccountInvitationService owns; this only makes sure the account holds the predefined role of the
-   * kind the route names (these routes reach no other account — a business administrator's id on a system route is a 404, and the other way round) and lets the service apply its own,
-   * stricter rule: the caller must be a super administrator. The route says so too (`@Roles(SUPER_ADMIN)`), so a business administrator can reach none of it.
+   * Resending, cancelling and re-issuing the invitation of a business administrator that is still waiting to accept. The invitation itself — its token, its status rules, its e-mail and its audit — is
+   * the one AccountInvitationService owns; this only makes sure the account holds the predefined BUSINESS_ADMIN role (these routes reach no other account — any other id is a 404) and lets the
+   * service apply its own, stricter rule: the caller must be a super administrator. The route says so too (`@Roles(SUPER_ADMIN)`), so a business administrator can reach none of it.
    */
   private async assertBusinessAdministrator(userId: number): Promise<void> {
     if (!(await this.businessAdministrators()).some((admin) => admin.id === userId)) {
       throw new NotFoundException(SETUP_MESSAGE.NOT_A_BUSINESS_ADMIN);
-    }
-  }
-
-  private async assertSystemAdministrator(userId: number): Promise<void> {
-    if (!(await this.systemAdministrators()).some((admin) => admin.id === userId)) {
-      throw new NotFoundException(SETUP_MESSAGE.NOT_A_SYSTEM_ADMIN);
     }
   }
 
@@ -537,54 +416,26 @@ export class SetupService {
     return this.invitations.reissueForInitialAdministrator(userId, principal);
   }
 
-  async resendSystemAdminInvitation(userId: number, principal: AuthenticatedUser) {
-    await this.assertSystemAdministrator(userId);
-    return this.invitations.resendForInitialAdministrator(userId, principal);
-  }
-
-  async cancelSystemAdminInvitation(userId: number, principal: AuthenticatedUser) {
-    await this.assertSystemAdministrator(userId);
-    return this.invitations.cancelForInitialAdministrator(userId, principal);
-  }
-
-  async reissueSystemAdminInvitation(userId: number, principal: AuthenticatedUser) {
-    await this.assertSystemAdministrator(userId);
-    return this.invitations.reissueForInitialAdministrator(userId, principal);
-  }
-
-  async changeBusinessAdminEmail(userId: number, dto: ChangeAdministratorEmailDto, principal: AuthenticatedUser): Promise<{ id: number; email: string; changed: boolean }> {
-    return this.changeAdministratorEmail('business', userId, dto, principal);
-  }
-
-  async changeSystemAdminEmail(userId: number, dto: ChangeAdministratorEmailDto, principal: AuthenticatedUser): Promise<{ id: number; email: string; changed: boolean }> {
-    return this.changeAdministratorEmail('system', userId, dto, principal);
-  }
-
   /**
-   * Corrects the e-mail address of an initial administrator (business or system) whose invitation was CANCELLED — a mistyped address is the usual reason it was cancelled. Nothing else of the account
+   * Corrects the e-mail address of the initial business administrator whose invitation was CANCELLED — a mistyped address is the usual reason it was cancelled. Nothing else of the account
    * can be changed here, and only while the invitation is cancelled and the account is still waiting to be set up:
    *  - a pending invitation was sent to the old address — cancel it first (the new link then goes to the new address);
-   *  - an account that was set up is the person's own, whose address only the administrator themselves (or, for a business account, the business administrator) changes (the e-mail is where a
+   *  - an account that was set up is the person's own, whose address only the administrator themselves (or the business administrator) changes (the e-mail is where a
    *    password recovery goes).
    * The account row is locked first — the same lock an invitation being sent or accepted takes — so a new invitation or an acceptance cannot slip in between the checks and the
    * change. The address follows the rules of every account's: it must be free (a soft-deleted holder's is released). The invitation row keeps the old address until a new
    * invitation is sent: that one is written from the account, so the link goes to the corrected address and to no other.
    */
-  private async changeAdministratorEmail(
-    kind: AdministratorKind,
-    userId: number,
-    dto: ChangeAdministratorEmailDto,
-    principal: AuthenticatedUser,
-  ): Promise<{ id: number; email: string; changed: boolean }> {
+  async changeBusinessAdminEmail(userId: number, dto: ChangeAdministratorEmailDto, principal: AuthenticatedUser): Promise<{ id: number; email: string; changed: boolean }> {
     if (!isSuperAdminActor(actorFrom(principal))) {
-      throw new ForbiddenException(`Only the platform administrator changes the initial ${kind} administrator's e-mail address.`);
+      throw new ForbiddenException("Only the platform administrator changes the initial business administrator's e-mail address.");
     }
-    await (kind === 'system' ? this.assertSystemAdministrator(userId) : this.assertBusinessAdministrator(userId));
+    await this.assertBusinessAdministrator(userId);
     const email = dto.email.trim();
 
     const outcome = await this.dataSource.transaction(async (manager) => {
       const user = await manager.getRepository(User).createQueryBuilder('user').addSelect('user.passwordHash').where('user.id = :id', { id: userId }).setLock('pessimistic_write').getOne();
-      if (!user) throw new NotFoundException(kind === 'system' ? SETUP_MESSAGE.NOT_A_SYSTEM_ADMIN : SETUP_MESSAGE.NOT_A_BUSINESS_ADMIN);
+      if (!user) throw new NotFoundException(SETUP_MESSAGE.NOT_A_BUSINESS_ADMIN);
       // Waiting for setup, by the same test the invitation uses: inactive and no password yet.
       if (user.active || user.passwordHash) {
         throw new ConflictException('This account has already been set up, so its e-mail address can no longer be changed here.');
@@ -604,8 +455,7 @@ export class SetupService {
       // the user's own history, and the setup's — who changed it, from what to what; no credential or token is involved
       const change = { oldValue: { email: user.email }, newValue: { email }, performedBy: principal.sub };
       await this.audit.record({ moduleName: AUDIT_MODULE.USERS, entityId: userId, action: AUDIT_ACTION.UPDATE, ...change }, manager);
-      const setupAction = kind === 'system' ? SETUP_AUDIT_ACTION.SYSTEM_ADMIN_EMAIL_CHANGED : SETUP_AUDIT_ACTION.BUSINESS_ADMIN_EMAIL_CHANGED;
-      await this.audit.record({ moduleName: AUDIT_MODULE.SETUP, entityId: userId, action: setupAction, ...change }, manager);
+      await this.audit.record({ moduleName: AUDIT_MODULE.SETUP, entityId: userId, action: SETUP_AUDIT_ACTION.BUSINESS_ADMIN_EMAIL_CHANGED, ...change }, manager);
       return { changed: true as const, email };
     });
     return { id: userId, ...outcome };
@@ -628,7 +478,7 @@ export class SetupService {
           moduleName: AUDIT_MODULE.SETUP,
           entityId: principal.sub,
           action: SETUP_AUDIT_ACTION.SETUP_COMPLETED,
-          newValue: { systemAdministrators: overview.systemAdministrators.length, businessAdministrators: overview.businessAdministrators.length },
+          newValue: { businessAdministrators: overview.businessAdministrators.length },
           performedBy: principal.sub,
         },
         manager,

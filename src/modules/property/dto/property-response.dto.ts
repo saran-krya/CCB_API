@@ -16,6 +16,14 @@ export class PropertyListDto {
   @ApiProperty() communityName!: string;
 }
 
+/** The Properties list's statistics: every property, and how many of each type. */
+export class PropertyStatsDto {
+  @ApiProperty() totalProperties!: number;
+  @ApiProperty() residentialProperties!: number;
+  @ApiProperty() commercialProperties!: number;
+  @ApiProperty() mixedProperties!: number;
+}
+
 export class PropertyUnitDto {
   @ApiProperty() id!: number;
   @ApiProperty() unitNumber!: string;

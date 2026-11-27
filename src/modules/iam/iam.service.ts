@@ -23,7 +23,7 @@ import {
 } from './administration-permissions';
 import { RbacScopeService } from './rbac-scope.service';
 import { RBAC_ENTITY_KIND, RBAC_SCOPE, RbacScope } from '../../common/constants/rbac-scope.constants';
-import { Actor, isSystemScopeActor, workingScope } from '../../common/security/actor';
+import { Actor, isSystemScopeActor, withinActiveContext, workingScope } from '../../common/security/actor';
 import { CreatePolicyDto, UpdatePolicyDto } from './dto/policy.dto';
 import { AuditService } from '../../audit/audit.service';
 import {
@@ -38,6 +38,7 @@ import {
   isSystemManagedRoleName,
 } from '../../common/security/administrator-roles';
 import { ACTOR_KIND } from '../../common/constants/auth.constants';
+import { ROLES } from '../../common/constants/global';
 import { paginate, paginateArray } from '../../common/utils/pagination.util';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { releaseSoftDeletedUnique } from '../../common/utils/release-soft-deleted-unique';
@@ -68,6 +69,13 @@ const isDuplicateKeyError = (err: unknown): boolean =>
   /duplicate entry/i.test(err instanceof Error ? err.message : '') ||
   (err as { code?: string; driverError?: { code?: string } })?.code === MYSQL_ERROR_CODE.DUP_ENTRY ||
   (err as { driverError?: { code?: string } })?.driverError?.code === MYSQL_ERROR_CODE.DUP_ENTRY;
+
+/** A concurrent request took the same policy name between the up-front check and the insert: the unique index on `policies.name` is the arbiter, and the loser is told 409 exactly as the check does
+ *  (a repeated or double-clicked submit never creates a second policy, and never answers 500). */
+const rethrowPolicyNameConflict = (err: unknown): never => {
+  if (isDuplicateKeyError(err)) throw new ConflictException(ERROR_MESSAGES.POLICY_NAME_ALREADY_EXISTS);
+  throw err;
+};
 
 // How many roles hold the policy — a correlated subquery selected as an alias (never joined), so a page still holds one row per policy.
 const ATTACHED_ENTITIES_SQL = `(
@@ -101,6 +109,11 @@ const toAttachedPolicyRow = (policy: Policy, countByPolicyId: ReadonlyMap<number
 /** Numbers by value, text the way the database orders it for these lists (case and accents ignored). */
 const compareSortValues = (a: string | number, b: string | number): number =>
   typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), undefined, { sensitivity: 'base' });
+
+/** A catalogue resource with the active actions a policy statement may pair with it (see IamService.findCatalogueWithActions / findAllResourcesWithActions). */
+export type ResourceWithActions = Resource & {
+  availableActions: ({ code: string; name: string; description: string | null } & ActionPresentation)[];
+};
 
 @Injectable()
 export class IamService {
@@ -188,44 +201,49 @@ export class IamService {
    *  the permission that guards the route (VIEW_POLICY) is shared by both administration areas; a System administrator (SYSTEM_ADMIN, any other platform role) and the SUPER_ADMIN read it. No
    *  viewer (an internal caller) is unbounded. */
   async findAllResources(viewer?: Actor): Promise<Resource[]> {
-    if (viewer !== undefined && viewer.kind === ACTOR_KIND.USER && !isSystemScopeActor(viewer)) throw new ForbiddenException(CATALOGUE_SYSTEM_ONLY_MESSAGE);
+    // System-scope callers only — and the SUPER_ADMIN only while it works in the SYSTEM context (it works in one area at a time: in the Business context the System catalogue is not its to read).
+    if (viewer !== undefined && viewer.kind === ACTOR_KIND.USER && (!isSystemScopeActor(viewer) || !withinActiveContext(viewer, RBAC_SCOPE.SYSTEM))) throw new ForbiddenException(CATALOGUE_SYSTEM_ONLY_MESSAGE);
     return this.resources.find({ order: { displayOrder: SORT_ORDER.ASC } });
   }
 
-  /** Same catalog as findAllResources, but each row also carries the {code, name} of every ACTIVE
-   *  Action it may legally be paired with in a PolicyStatement (per resource-catalog.ts's own
-   *  mapping) — read-only, additive, and the only way a frontend policy editor can know which
-   *  actions are valid for a given resource without hardcoding the mapping a second time. Does not
-   *  change findAllResources's existing shape or any of its call sites. */
-  async findAllResourcesWithActions(scope: RbacScope = RBAC_SCOPE.BUSINESS): Promise<
-    (Resource & { availableActions: ({ code: string; name: string; description: string | null } & ActionPresentation)[]; reservedForSuperAdmin: boolean })[]
-  > {
+  /** Every resource the catalogue (resource-catalog.ts) still DEFINES, each with the {code, name, description} of every ACTIVE Action it may legally be paired with in a PolicyStatement — the
+   *  DESCRIPTIVE read, not scope-filtered: it is how a policy's statements are given their names and access levels (PolicyPermissionsService), whichever scope the policy is in. A row left behind by
+   *  a retired resource (PLATFORM_ROLE / PLATFORM_POLICY, until migration 1799300000000 retires it) has no actions and no meaning, so it is not here; a resource appears once (its id is the key).
+   *  The Policy editor's picker does NOT use this — it reads findAllResourcesWithActions, which is bounded by scope. */
+  async findCatalogueWithActions(): Promise<ResourceWithActions[]> {
     const resourceCatalogByCode = new Map(RESOURCES.map((r) => [r.code, r.actionCodes]));
     const [resourceRows, allActions] = await Promise.all([
       this.resources.find({ order: { displayOrder: SORT_ORDER.ASC } }),
       this.actions.find({ where: { isActive: true } }),
     ]);
-    // Only a resource the catalogue still DEFINES is offered: a row left behind by a retired resource (PLATFORM_ROLE / PLATFORM_POLICY, until migration 1799300000000 retires it) has no actions
-    // and no meaning, and no policy can list it (validateStatements).
-    const everyResource = resourceRows.filter((resource) => resourceCatalogByCode.has(resource.code));
-    // The PLATFORM policy editor is offered the platform and the common resources only — a business resource is not in its picker at all (and validateStatements refuses it anyway). The
-    // BUSINESS editor is offered everything, with the platform resources flagged as reserved so it never offers them (the shape every existing caller relies on).
-    const allResources = scope === RBAC_SCOPE.SYSTEM
-      ? everyResource.filter((resource) => ADMINISTRATION_RESOURCE_CODES.has(resource.code) || COMMON_RESOURCE_CODES.has(resource.code))
-      : everyResource;
     const actionByCode = new Map(allActions.map((a) => [a.code, a]));
+    const seenIds = new Set<number>();
 
-    return allResources.map((resource) => {
-      const codes = resourceCatalogByCode.get(resource.code) ?? [];
-      const availableActions = codes
-        .map((code) => actionByCode.get(code))
-        .filter((a): a is Action => !!a)
-        // `description` is what the editor's per-action "Info" shows (the action's own seeded explanation).
-        .map((a) => ({ code: a.code, name: a.name, description: a.description ?? null, ...describeAction(a.code, a.name) }));
-      // `reservedForSuperAdmin`: a PLATFORM resource seen from the BUSINESS editor — shown so an existing statement can still be read, never offered by that editor's resource picker, and refused by
-      // validateStatements (see administration-permissions.ts). In the PLATFORM editor (System Policies) the platform resources are exactly what is to be chosen, so none is flagged there.
-      return Object.assign(resource, { availableActions, reservedForSuperAdmin: scope !== RBAC_SCOPE.SYSTEM && ADMINISTRATION_RESOURCE_CODES.has(resource.code) });
-    });
+    return resourceRows
+      .filter((resource) => resourceCatalogByCode.has(resource.code) && !seenIds.has(resource.id) && !!seenIds.add(resource.id))
+      .map((resource) => {
+        const codes = resourceCatalogByCode.get(resource.code) ?? [];
+        const availableActions = codes
+          .map((code) => actionByCode.get(code))
+          .filter((a): a is Action => !!a)
+          // `description` is what the editor's per-action "Info" shows (the action's own seeded explanation).
+          .map((a) => ({ code: a.code, name: a.name, description: a.description ?? null, ...describeAction(a.code, a.name) }));
+        return Object.assign(resource, { availableActions });
+      });
+  }
+
+  /**
+   * The resources the Policy editor's "Choose a resource" picker offers — BOUNDED BY THE SCOPE the editor works in, here on the server, so a client that skips the web app sees exactly what the
+   * web app does. System: the System (administration) and the common resources. Business: the business and the common resources — a System resource is not in the list at all (it used to be
+   * sent flagged and left out by the browser). A resource with no active action is not offered (a statement needs at least one), and none appears twice. What a policy may actually grant is
+   * decided where it is written (validateStatements), never by this list.
+   */
+  async findAllResourcesWithActions(scope: RbacScope = RBAC_SCOPE.BUSINESS): Promise<ResourceWithActions[]> {
+    const inScope = (resource: Resource): boolean =>
+      scope === RBAC_SCOPE.SYSTEM
+        ? ADMINISTRATION_RESOURCE_CODES.has(resource.code) || COMMON_RESOURCE_CODES.has(resource.code)
+        : !ADMINISTRATION_RESOURCE_CODES.has(resource.code);
+    return (await this.findCatalogueWithActions()).filter((resource) => inScope(resource) && resource.availableActions.length > 0);
   }
 
   // ── Policy validation ──────────────────────────────────────────────────────────────────────────
@@ -332,7 +350,7 @@ export class IamService {
       );
 
       return this.findOnePolicy(policy.id, manager);
-    });
+    }).catch(rethrowPolicyNameConflict);
   }
 
   /**
@@ -369,6 +387,9 @@ export class IamService {
       const policyRepo = manager.getRepository(Policy);
       const statementRepo = manager.getRepository(PolicyStatement);
 
+      // The statements are replaced wholesale (delete, then insert): lock the policy row first, so two edits of the same policy run one after the other and can never interleave into a duplicate
+      // statement for one resource.
+      await policyRepo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
       await releaseSoftDeletedUnique(manager, Policy, 'name', dto.name, { keepChars: 120, exceptId: id });
       policy.name = dto.name;
       policy.description = dto.description;
@@ -405,15 +426,17 @@ export class IamService {
       );
 
       return this.findOnePolicy(id, manager);
-    });
+    }).catch(rethrowPolicyNameConflict);
   }
 
   /** Every policy of the scope the viewer works in (all of them when no viewer is given — an internal caller): a platform-only administrator reads the platform policies, a business administrator the
    *  business policies, and the super administrator the scope its request names (platform when it names none). */
   async findAllPolicies(viewer?: Actor): Promise<Policy[]> {
     const all = await this.policies.find({ relations: { statements: { resource: true } }, order: { name: SORT_ORDER.ASC } });
-    // The owner's system policy ("SUPER_ADMIN Policy") is the SUPER_ADMIN's fixed identity, not a policy IAM manages: no signed-in user is listed it, a super administrator included.
-    const policies = viewer !== undefined && viewer.kind === ACTOR_KIND.USER ? all.filter((policy) => !(policy.isSystem && isOwnerPolicyName(policy.name))) : all;
+    // The owner's system policy ("SUPER_ADMIN Policy", or the old name an installation kept from before the role was renamed — see ownerPolicyIds) is the SUPER_ADMIN's fixed identity, not a policy IAM
+    // manages: no signed-in user is listed it, a super administrator included.
+    const ownerIds = viewer !== undefined && viewer.kind === ACTOR_KIND.USER ? await this.ownerPolicyIds() : new Set<number>();
+    const policies = ownerIds.size > 0 ? all.filter((policy) => !ownerIds.has(policy.id) && !(policy.isSystem && isOwnerPolicyName(policy.name))) : viewer !== undefined && viewer.kind === ACTOR_KIND.USER ? all.filter((policy) => !(policy.isSystem && isOwnerPolicyName(policy.name))) : all;
     if (viewer === undefined || !this.rbacScope) return policies;
     const scope = workingScope(viewer);
     if (scope === undefined) return policies;
@@ -422,10 +445,21 @@ export class IamService {
     return policies.filter((policy) => platformIds.has(policy.id) === platformViewer);
   }
 
-  /** Whether policy `id` is the OWNER's system policy ("SUPER_ADMIN Policy") — the SUPER_ADMIN's fixed identity, which IAM management never lists, opens, attaches or detaches for a signed-in user. */
+  /** The ids of the OWNER's system policy: the system-managed policy named "SUPER_ADMIN Policy" and — recognised by what it IS, not by its name — a system-managed policy attached to the exact SUPER_ADMIN
+   *  role (an installation whose owner role was once called GLOBAL_ADMIN keeps "GLOBAL_ADMIN Policy": a system policy cannot be renamed through the API, and syncAdministratorPolicy works on whatever policy
+   *  the role holds). Read-only; nothing is renamed or rewritten. */
+  async ownerPolicyIds(): Promise<Set<number>> {
+    const owners = (await this.roles.find({ where: { roleName: ROLES.SUPER_ADMIN }, select: { id: true, roleName: true } })).filter((role) => isAdministratorRoleName(role.roleName));
+    if (owners.length === 0) return new Set();
+    const attached = await this.rolePolicies.find({ where: { roleId: In(owners.map((role) => role.id)) }, relations: { policy: true } });
+    return new Set(attached.filter((row) => row.policy?.isSystem === true).map((row) => row.policyId));
+  }
+
+  /** Whether policy `id` is the OWNER's system policy (ownerPolicyIds) — the SUPER_ADMIN's fixed identity, which IAM management never lists, opens, attaches or detaches for a signed-in user. */
   async isOwnerPolicyId(id: number): Promise<boolean> {
     const policy = await this.policies.findOne({ where: { id }, select: { id: true, name: true, isSystem: true } });
-    return policy !== null && policy !== undefined && policy.isSystem === true && isOwnerPolicyName(policy.name);
+    if (policy === null || policy === undefined || policy.isSystem !== true) return false;
+    return isOwnerPolicyName(policy.name) || (await this.ownerPolicyIds()).has(id);
   }
 
   async findOnePolicy(id: number, manager = this.dataSource.manager): Promise<Policy> {

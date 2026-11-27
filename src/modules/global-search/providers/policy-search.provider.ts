@@ -2,11 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ACTION_CODES } from '../../../common/constants/action-codes.constants';
-import { ROLES } from '../../../common/constants/global';
 import { Policy } from '../../iam/entities/policy.entity';
 import { applyMultiWordSearch } from '../../../common/utils/search-text.util';
 import { GlobalSearchProvider, GlobalSearchResultItem, SearchAuthContext } from '../interfaces/search-provider.interface';
-import { applyPolicySearchScope, iamScopeOf } from './iam-search-scope.util';
+import { applyPolicySearchScope, iamPageUrl } from './iam-search-scope.util';
 
 @Injectable()
 export class PolicySearchProvider implements GlobalSearchProvider {
@@ -30,7 +29,6 @@ export class PolicySearchProvider implements GlobalSearchProvider {
       .take(limit)
       .getMany();
 
-    const cross = context?.isSuperAdmin === true && iamScopeOf(context) === 'business'; // the SUPER_ADMIN in the Business context
     return rows.map((policy) => ({
       entityType: 'POLICY',
       id: String(policy.id),
@@ -38,8 +36,8 @@ export class PolicySearchProvider implements GlobalSearchProvider {
       title: policy.name,
       description: policy.description ?? undefined,
       status: policy.isSystem ? 'System managed' : 'Customer managed',
-      // The SUPER_ADMIN, searching in the BUSINESS context, opens a business policy in the business scope (the shared page reads `?scope=`).
-      url: `/system-admin/policies/view/${policy.id}${cross && !(context?.systemPolicyIds?.has(policy.id) ?? false) && policy.name !== `${ROLES.SYSTEM_ADMIN} Policy` ? '?scope=business' : ''}`,
+      // the page of the caller's own area (a System caller finds System policies only, a Business caller business ones only)
+      url: iamPageUrl(context, 'policies', policy.id),
     }));
   }
 }

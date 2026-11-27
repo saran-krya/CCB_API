@@ -303,7 +303,7 @@ describe('SystemAdminProvisioningService', () => {
       expect(status.permissionCount).toBeGreaterThan(0);
     });
 
-    it('a role whose policy grants nothing is system-managed but has permissionCount 0 — the setup does not call it ready', async () => {
+    it('a role whose policy grants nothing is system-managed but has permissionCount 0 — it is not ready to be handed to an account', async () => {
       const { service, tables } = build();
       await service.ensureSystemAdminRole();
       statementRows(tables).length = 0;

@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { IntegrationSourceService, INTERNAL_MANUAL_SOURCE_CODE } from './integration-source.service';
 import { IntegrationSourceType, ProviderKey } from './entities/integration-source.entity';
-import { BUSINESS_ACCESS, PLATFORM_ACCESS } from './integration-source-access';
+import { BUSINESS_ACCESS, BUSINESS_FULL_ACCESS, PLATFORM_ACCESS } from './integration-source-access';
 import * as connectionTestUtil from '../../common/utils/connection-test.util';
 import { decryptSecret, encryptSecret } from '../../common/utils/encryption.util';
 
@@ -429,6 +429,74 @@ describe('IntegrationSourceService (Phase 1)', () => {
         expect(result.authConfigured).toBe(true);
         expect(result.webhookSecretConfigured).toBe(true);
         expect(JSON.stringify(result)).not.toContain('super-secret');
+      });
+    });
+
+    /** Full access to the integration part (INTEGRATION_SOURCE_MANAGE): the Connection step is the business's too — only the test source stays the platform's alone. */
+    describe('a business caller with full access to the integration part works with the connection too', () => {
+      it('registers a source WITH its connection — stored encrypted, audited as "connectionUpdated", and the source can start switched on', async () => {
+        sources.findOne.mockResolvedValue(null);
+
+        const result = await service.create({ name: 'Acme', code: 'ACME', sourceType: IntegrationSourceType.EPMS, authConfig: connection, enabled: true }, 7, BUSINESS_FULL_ACCESS);
+
+        const savedArg = sources.save.mock.calls[0][0];
+        expect(savedArg.enabled).toBe(true);
+        expect(savedArg.authConfigEncrypted).toEqual(expect.any(String));
+        expect(savedArg.authConfigEncrypted).not.toContain('super-secret');
+        expect(audit.record.mock.calls[0][0].newValue.connectionUpdated).toBe(true);
+        expect(JSON.stringify(audit.record.mock.calls[0][0])).not.toContain('super-secret');
+        expect(result.connection).toMatchObject({ configured: true, canManage: true });
+      });
+
+      it('enters or replaces the connection of a registered source, together with its business settings', async () => {
+        sources.findOne.mockResolvedValue(stored());
+
+        await service.update(5, { name: 'Renamed', authConfig: connection }, 7, BUSINESS_FULL_ACCESS);
+
+        const savedArg = sources.save.mock.calls[0][0];
+        expect(savedArg.name).toBe('Renamed');
+        expect(savedArg.authConfigEncrypted).toEqual(expect.any(String));
+      });
+
+      it('is shown whether credentials and a webhook secret are stored (never their values)', async () => {
+        const encrypted = encryptSecret(JSON.stringify(connection));
+        sources.findOne
+          .mockResolvedValueOnce(stored({ createdAt: new Date(), updatedAt: new Date() }))
+          .mockResolvedValueOnce({ id: 5, authConfigEncrypted: encrypted, webhookSecretEncrypted: encryptSecret('whsec') });
+
+        const result = await service.findOne(5, BUSINESS_FULL_ACCESS);
+
+        expect(result.connection).toMatchObject({ configured: true, canManage: true });
+        expect(result.authConfigured).toBe(true);
+        expect(result.webhookSecretConfigured).toBe(true);
+        expect(JSON.stringify(result)).not.toContain('super-secret');
+        expect(JSON.stringify(result)).not.toContain('api.example.com');
+      });
+
+      it('can run a connection test and generate the webhook secret', async () => {
+        const spy = jest.spyOn(connectionTestUtil, 'testHttpConnection').mockResolvedValue({ ok: true } as never);
+        await expect(service.testConnection({ baseUrl: 'https://api.example.com/health' }, BUSINESS_FULL_ACCESS)).resolves.toBeDefined();
+        expect(spy).toHaveBeenCalledTimes(1);
+        spy.mockRestore();
+
+        sources.findOne.mockResolvedValue(stored());
+        const issued = await service.regenerateWebhookSecret(5, 7, BUSINESS_FULL_ACCESS);
+        expect(issued.webhookSecret).toEqual(expect.any(String));
+        expect(JSON.stringify(audit.record.mock.calls[0][0])).not.toContain(issued.webhookSecret);
+      });
+
+      it('still cannot register, or turn a source into, the test source — that is the platform\'s own authority', async () => {
+        await expect(service.create({ name: 'Mock', code: 'MOCK', sourceType: IntegrationSourceType.TEST_MOCK }, 7, BUSINESS_FULL_ACCESS)).rejects.toThrow(ForbiddenException);
+
+        sources.findOne.mockResolvedValue(stored());
+        await expect(service.update(5, { sourceType: IntegrationSourceType.TEST_MOCK }, 7, BUSINESS_FULL_ACCESS)).rejects.toThrow(ForbiddenException);
+        expect(sources.save).not.toHaveBeenCalled();
+      });
+
+      it('the platform administrator, who holds the platform permission, may still register the test source', async () => {
+        sources.findOne.mockResolvedValue(null);
+        // The platform administrator cannot register at all (it holds no business code); the test source takes `platform` AND `business`, as an account given both does.
+        await expect(service.create({ name: 'Mock', code: 'MOCK', sourceType: IntegrationSourceType.TEST_MOCK }, 7, { ...PLATFORM_ACCESS, business: true })).resolves.toBeDefined();
       });
     });
 

@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
 import { IsArray, IsEnum, IsIn, IsObject, IsOptional, IsBoolean, IsString, IsUrl, MaxLength, ValidateIf } from 'class-validator';
 import { IntegrationSourceType, ProviderKey } from '../entities/integration-source.entity';
 import { SYNC_DIRECTION, SyncDirection } from '../integration.constants';
+import { IsSyncFrequency } from './is-sync-frequency.decorator';
 
 export class CreateIntegrationSourceDto {
   @ApiProperty({ example: 'Acme PMS' })
@@ -66,11 +67,13 @@ export class CreateIntegrationSourceDto {
   @IsOptional()
   syncDirection?: SyncDirection;
 
-  /** A cron expression, or the literal 'webhook' — Phase 2 concern, unused today beyond storage. */
-  @ApiPropertyOptional({ example: 'manual' })
+  /** How often the scheduler (SyncSchedulerService) starts a sync of this source while it is switched on: `manual` / `webhook` (no schedule), `every_15_minutes`, `hourly`, `daily`, or a cron
+   *  expression. A value the scheduler cannot compute a next run for is refused here, not stored (it would silently never run). */
+  @ApiPropertyOptional({ example: 'daily', description: 'manual | webhook | every_15_minutes | hourly | daily | a cron expression (e.g. "0 2 * * *")' })
   @IsString()
   @IsOptional()
   @MaxLength(100)
+  @IsSyncFrequency()
   syncFrequency?: string;
 }
 
@@ -88,7 +91,7 @@ export class IntegrationConnectionHealthDto {
  *  and `health` is the platform administrator's. */
 export class IntegrationConnectionDto {
   @ApiProperty({ description: 'The base URL and credentials have been entered (always true for a source that needs no connection).' }) configured!: boolean;
-  @ApiProperty({ description: 'The caller may enter or change the connection (PLATFORM_INTEGRATION_MANAGE).' }) canManage!: boolean;
+  @ApiProperty({ description: 'The caller may enter or change the connection (PLATFORM_INTEGRATION_MANAGE, or INTEGRATION_SOURCE_MANAGE — full access to the integration part).' }) canManage!: boolean;
   @ApiPropertyOptional({ type: IntegrationConnectionHealthDto, description: 'Platform administrator only.' }) health!: IntegrationConnectionHealthDto | null;
 }
 
@@ -108,9 +111,9 @@ export class IntegrationSourceResponseDto {
   @ApiPropertyOptional({ description: 'When SyncSchedulerService will next attempt this source.' }) nextScheduledSyncAt!: string | null;
   @ApiProperty({ type: IntegrationConnectionDto })
   connection!: IntegrationConnectionDto;
-  @ApiPropertyOptional({ description: 'Whether a webhook secret is currently stored, never the secret itself. Omitted for a caller without PLATFORM_INTEGRATION_MANAGE.' })
+  @ApiPropertyOptional({ description: 'Whether a webhook secret is currently stored, never the secret itself. Omitted for a caller without the connection access.' })
   webhookSecretConfigured?: boolean;
-  @ApiPropertyOptional({ description: 'Whether an authConfig secret is currently stored, never the secret itself. Omitted for a caller without PLATFORM_INTEGRATION_MANAGE.' })
+  @ApiPropertyOptional({ description: 'Whether an authConfig secret is currently stored, never the secret itself. Omitted for a caller without the connection access.' })
   authConfigured?: boolean;
   @ApiProperty() isSystem!: boolean;
   @ApiPropertyOptional() updatedBy!: number | null;

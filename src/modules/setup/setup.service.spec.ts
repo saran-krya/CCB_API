@@ -5,7 +5,7 @@ import { AccountInvitation } from '../account-invitation/entities/account-invita
 import { Attribute } from '../attribute/entities/attribute.entity';
 import { Role } from '../role/entities/role.entity';
 import { User } from '../user/entities/user.entity';
-import { ChangeAdministratorEmailDto, CreateBusinessAdminDto, CreateSystemAdminDto, InitialSuperAdminDto } from './dto/setup.dto';
+import { ChangeAdministratorEmailDto, CreateBusinessAdminDto, InitialSuperAdminDto } from './dto/setup.dto';
 import { SetupService } from './setup.service';
 
 // The released-holder rename needs the real metadata of a database connection; here it is just recorded.
@@ -21,18 +21,11 @@ interface World {
   emailTaken: boolean;
   setupMarker: boolean;
   businessAdminRole: { exists: boolean; systemManaged: boolean; roleId: number | null; holderCount: number };
-  /** The predefined SYSTEM_ADMIN role as the provisioning reports it (`permissionCount`: how many permissions its system policy grants). */
-  systemAdminRole: { exists: boolean; systemManaged: boolean; roleId: number | null; holderCount: number; permissionCount: number };
   /** The account row the e-mail change locks and reads: whether it is still waiting to be set up. */
   account: { id: number; email: string; active: boolean; passwordHash: string | null } | null;
   /** The invitation row of that account. */
   invitation: { status: string } | null;
 }
-
-/** The system administrator every world starts with — ready and able to sign in — so a test about the BUSINESS administrator is about that alone; the system administrator's own tests replace it. */
-const SYSTEM_ROLE_ID = 70;
-const READY_SYSTEM_ROLE = { exists: true, systemManaged: true, roleId: SYSTEM_ROLE_ID, holderCount: 1, permissionCount: 120 };
-const ACTIVE_SYSTEM_ADMIN = { id: 71, firstName: 'Sara', lastName: 'Haddad', email: 'sara@example.com', active: true };
 
 function build(overrides: Partial<World> = {}) {
   const world: World = {
@@ -40,12 +33,10 @@ function build(overrides: Partial<World> = {}) {
     emailTaken: false,
     setupMarker: false,
     businessAdminRole: { exists: false, systemManaged: false, roleId: null, holderCount: 0 },
-    systemAdminRole: READY_SYSTEM_ROLE,
     account: { id: 61, email: 'omar@example.com', active: false, passwordHash: null },
     invitation: null,
     ...overrides,
-    // merged, not replaced: a test that names the business administrator's holders keeps the ready system administrator
-    holders: { [SYSTEM_ROLE_ID]: [ACTIVE_SYSTEM_ADMIN], ...overrides.holders },
+    holders: { ...overrides.holders },
   };
   const userUpdate = jest.fn(async (_id: number, _values: object) => ({ affected: 1 }));
   const saved: any[] = [];
@@ -109,17 +100,6 @@ function build(overrides: Partial<World> = {}) {
     status: jest.fn(async () => world.businessAdminRole),
     ensureBusinessAdminRole: jest.fn(async () => ({ state: 'created', role: { id: 50, roleName: 'BUSINESS_ADMIN' }, holderCount: 0 })),
   };
-  const systemProvisioning = {
-    status: jest.fn(async () => world.systemAdminRole),
-    ensureSystemAdminRole: jest.fn(async () => ({
-      state: 'synced',
-      role: { id: SYSTEM_ROLE_ID, roleName: 'SYSTEM_ADMIN' },
-      policy: { id: 72, name: 'SYSTEM_ADMIN Policy', isSystem: true },
-      holderCount: 0,
-      grantedCodeCount: 120,
-      changed: false,
-    })),
-  };
   const users = { create: jest.fn(async (dto: any) => ({ id: 60, firstName: dto.firstName, lastName: dto.lastName, email: dto.email })) };
   const userRoles = { addRolesToUser: jest.fn().mockResolvedValue([]) };
   const invitations = {
@@ -137,7 +117,6 @@ function build(overrides: Partial<World> = {}) {
     dataSource as never,
     tokens as never,
     provisioning as never,
-    systemProvisioning as never,
     users as never,
     userRoles as never,
     invitations as never,
@@ -145,7 +124,7 @@ function build(overrides: Partial<World> = {}) {
     health as never,
     audit as never,
   );
-  return { service, world, tokens, provisioning, systemProvisioning, users, userRoles, invitations, audit, saved, attributeRepo, health, mail, userUpdate };
+  return { service, world, tokens, provisioning, users, userRoles, invitations, audit, saved, attributeRepo, health, mail, userUpdate };
 }
 
 const firstAdmin = (over: Partial<InitialSuperAdminDto> = {}) =>
@@ -324,6 +303,77 @@ describe('SetupService — overview and completion', () => {
     expect(attributeRepo.update).not.toHaveBeenCalled();
   });
 
+  /** General Settings are in place (the database is up) and the business administrator can sign in — the whole of what the setup requires. */
+  const readyBusiness = () => ({
+    businessAdminRole: { exists: true, systemManaged: true, roleId: 50, holderCount: 1 },
+    holders: { 50: [{ id: 60, firstName: 'Omar', lastName: 'Nasser', email: 'omar@example.com', active: true }] },
+  });
+
+  describe('system administrators are not part of the setup', () => {
+    it('the overview has no system-administrator step, list or role warning — only the platform checks, the e-mail check and the business administrator', async () => {
+      const { service } = build(readyBusiness());
+
+      const overview = await service.overview();
+
+      expect(overview.steps.map((step) => step.key)).toEqual(['application', 'security', 'infrastructure', 'global-settings', 'business-admin', 'review']);
+      expect(overview).not.toHaveProperty('systemAdministrators');
+      expect(overview).not.toHaveProperty('systemAdminRoleBlocked');
+      const checkKeys = overview.steps.flatMap((step) => step.checks.map((check) => check.key));
+      expect(checkKeys.filter((key) => /system/i.test(key))).toEqual([]);
+    });
+
+    it('completes with an active business administrator and NO system administrator at all: the marker is written and the setup then reads complete', async () => {
+      const { service, world, attributeRepo, audit } = build(readyBusiness());
+      expect((await service.overview()).canComplete).toBe(true);
+
+      await service.complete(principal);
+
+      expect(attributeRepo.update).toHaveBeenCalledWith({ key: 'INITIAL_SETUP_COMPLETED' }, { value: 'true' });
+      // what the audit row records of the administrators: the business administrators only
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'SETUP_COMPLETED', newValue: { businessAdministrators: 1 } }), expect.anything());
+      world.setupMarker = true;
+      expect((await service.overview()).completed).toBe(true);
+    });
+
+    it('a marker written earlier reads complete again once an active business administrator exists — an installation the old system-administrator step held open is released', async () => {
+      const { service } = build({ ...readyBusiness(), setupMarker: true });
+
+      expect((await service.overview()).completed).toBe(true);
+    });
+
+    it('the one requirement left is still enforced: without an active business administrator the setup is open, marker or not', async () => {
+      const { service } = build({ setupMarker: true });
+
+      const overview = await service.overview();
+
+      expect(overview.completed).toBe(false);
+      expect(overview.canComplete).toBe(false);
+    });
+  });
+
+  describe('the e-mail server is optional', () => {
+    it('a missing SMTP server is a warning on a check that is not required', async () => {
+      const { service, mail } = build(readyBusiness());
+      mail.isConfigured.mockReturnValue(false);
+
+      const smtp = (await service.overview()).steps.find((step) => step.key === 'infrastructure')!.checks.find((check) => check.key === 'smtp')!;
+
+      expect(smtp).toMatchObject({ status: 'warning', required: false });
+    });
+
+    it('completes, and then reads complete, with no e-mail server configured', async () => {
+      const { service, world, mail, attributeRepo } = build(readyBusiness());
+      mail.isConfigured.mockReturnValue(false);
+
+      await expect(service.complete(principal)).resolves.toBeDefined();
+      expect(attributeRepo.update).toHaveBeenCalledWith({ key: 'INITIAL_SETUP_COMPLETED' }, { value: 'true' });
+
+      world.setupMarker = true;
+      const overview = await service.overview();
+      expect(overview.completed).toBe(true);
+      expect(overview.steps.find((step) => step.key === 'infrastructure')!.status).toBe('warning');
+    });
+  });
 });
 
 describe('SetupService — the first BUSINESS_ADMIN\'s invitation', () => {
@@ -357,8 +407,8 @@ describe('SetupService — the first BUSINESS_ADMIN\'s invitation', () => {
 
     const overview = await service.overview();
 
-    // one read for both kinds of administrator: the business administrator's id, then the (ready, active) system administrator's
-    expect(invitations.viewsForStaff).toHaveBeenCalledWith([61, ACTIVE_SYSTEM_ADMIN.id]);
+    // one read for the administrators the page lists — the business administrator's id, and no one else's
+    expect(invitations.viewsForStaff).toHaveBeenCalledWith([61]);
     expect(overview.businessAdministrators).toEqual([
       expect.objectContaining({
         id: 61,
@@ -523,382 +573,5 @@ describe('SetupService — the first BUSINESS_ADMIN\'s invitation', () => {
     expect(invitations.resendForInitialAdministrator).toHaveBeenCalledWith(61, principal);
     expect(invitations.cancelForInitialAdministrator).toHaveBeenCalledWith(61, principal);
     expect(invitations.reissueForInitialAdministrator).toHaveBeenCalledWith(61, principal);
-  });
-});
-
-// ── the initial SYSTEM_ADMIN ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-
-const systemAdminDto = (over: Partial<CreateSystemAdminDto> = {}) => ({ firstName: 'Sara', lastName: 'Haddad', email: 'sara@example.com', ...over }) as CreateSystemAdminDto;
-
-/** The state the initial setup starts from: the role is provisioned (the boot does it) and nobody holds it yet. */
-const noSystemAdminYet = (over: Partial<World> = {}) =>
-  build({ systemAdminRole: { ...READY_SYSTEM_ROLE, holderCount: 0 }, ...over, holders: { [SYSTEM_ROLE_ID]: [], ...over.holders } });
-
-describe('SetupService — the first SYSTEM_ADMIN (SUPER_ADMIN)', () => {
-  it('verifies the predefined role BEFORE the account exists, and gives the account THAT role — the request has no role field and none is trusted', async () => {
-    const { service, systemProvisioning, invitations, users } = noSystemAdminYet();
-
-    const result = await service.createSystemAdmin({ ...systemAdminDto(), roleIds: [1, 50], roleId: 50, policyIds: [9] } as never, principal);
-
-    expect(systemProvisioning.ensureSystemAdminRole).toHaveBeenCalledWith({ actorId: 1 });
-    const call = invitations.inviteStaff.mock.calls[0] as unknown as [Record<string, unknown>, unknown, { provisioning: boolean }];
-    expect(call[0].roleIds).toEqual([SYSTEM_ROLE_ID]);
-    expect(call[0]).not.toHaveProperty('roleId');
-    expect(call[0]).not.toHaveProperty('policyIds');
-    expect(call[2]).toEqual({ provisioning: true });
-    expect(users.create).not.toHaveBeenCalled();
-    // the role was checked first, the account made second
-    expect(systemProvisioning.ensureSystemAdminRole.mock.invocationCallOrder[0]).toBeLessThan(invitations.inviteStaff.mock.invocationCallOrder[0]);
-    expect(result).toMatchObject({ created: true, invited: true, role: 'SYSTEM_ADMIN', email: 'sara@example.com' });
-  });
-
-  it('with a temporary password: creates the account active with that ONE role, handed out by the system, and forces a change at the first sign-in (an installation with no e-mail)', async () => {
-    const { service, users, invitations, audit } = noSystemAdminYet();
-
-    const result = await service.createSystemAdmin(systemAdminDto({ password: STRONG }), principal);
-
-    expect(invitations.inviteStaff).not.toHaveBeenCalled();
-    expect(users.create).toHaveBeenCalledWith(
-      expect.objectContaining({ roleIds: [SYSTEM_ROLE_ID], password: STRONG, active: true, mustChangePassword: true }),
-      expect.objectContaining({ kind: 'system' }),
-    );
-    expect(result).toMatchObject({ created: true, invited: false, active: true, role: 'SYSTEM_ADMIN' });
-    // the audit row names who did what — and never the password
-    const entry = audit.record.mock.calls[0][0] as { moduleName: string; action: string; performedBy: number; newValue: Record<string, unknown> };
-    expect(entry).toMatchObject({ moduleName: 'setup', action: 'SYSTEM_ADMIN_CREATED', performedBy: 1, newValue: expect.objectContaining({ email: 'sara@example.com', roleName: 'SYSTEM_ADMIN', invited: false }) });
-    expect(JSON.stringify(entry)).not.toContain(STRONG);
-    expect(JSON.stringify(entry)).not.toMatch(/password|token/i);
-  });
-
-  it('picks the person\'s details field by field — nothing else a request carries (active, a reporting manager, a role) reaches the account', async () => {
-    const { service, users } = noSystemAdminYet();
-
-    await service.createSystemAdmin({ ...systemAdminDto({ password: STRONG }), active: false, mustChangePassword: false, reportingManagerId: 4, roleIds: [1] } as never, principal);
-
-    const payload = users.create.mock.calls[0][0] as Record<string, unknown>;
-    expect(payload).toMatchObject({ firstName: 'Sara', lastName: 'Haddad', email: 'sara@example.com', roleIds: [SYSTEM_ROLE_ID], active: true, mustChangePassword: true });
-    expect(payload).not.toHaveProperty('reportingManagerId');
-  });
-
-  it('never asks the business provisioning for anything — the system administrator\'s role and the business administrator\'s are separate records', async () => {
-    const { service, provisioning } = noSystemAdminYet();
-
-    await service.createSystemAdmin(systemAdminDto(), principal);
-
-    expect(provisioning.ensureBusinessAdminRole).not.toHaveBeenCalled();
-  });
-
-  it('is refused — and creates nothing — while a role of that name exists that is not system-managed: the role is never adopted', async () => {
-    const { service, systemProvisioning, users, invitations, audit } = noSystemAdminYet();
-    systemProvisioning.ensureSystemAdminRole.mockResolvedValueOnce({ state: 'needs-adoption', role: { id: 7, roleName: 'SYSTEM_ADMIN' }, policy: null, holderCount: 3, grantedCodeCount: 0, changed: false } as never);
-
-    await expect(service.createSystemAdmin(systemAdminDto(), principal)).rejects.toMatchObject({ response: { code: 'SYSTEM_ADMIN_ROLE_UNAVAILABLE', holderCount: 3 } });
-    expect(users.create).not.toHaveBeenCalled();
-    expect(invitations.inviteStaff).not.toHaveBeenCalled();
-    expect(audit.record).not.toHaveBeenCalled();
-  });
-
-  it('has no way to ask for adoption: the provisioning is never told to adopt, whatever the request says', async () => {
-    const { service, systemProvisioning } = noSystemAdminYet();
-
-    await service.createSystemAdmin({ ...systemAdminDto(), adoptExistingRole: true } as never, principal);
-
-    expect(systemProvisioning.ensureSystemAdminRole).toHaveBeenCalledWith({ actorId: 1 });
-  });
-
-  it.each([
-    ['grants no permission yet', { state: 'synced', role: { id: SYSTEM_ROLE_ID, roleName: 'SYSTEM_ADMIN' }, policy: { id: 72 }, holderCount: 0, grantedCodeCount: 0, changed: false }],
-    ['is missing altogether', { state: 'synced', role: { id: SYSTEM_ROLE_ID, roleName: 'SYSTEM_ADMIN' }, policy: null, holderCount: 0, grantedCodeCount: 0, changed: false }],
-  ])('is refused — and creates nothing — while the system policy %s', async (_case, provisioned) => {
-    const { service, systemProvisioning, users, invitations, audit } = noSystemAdminYet();
-    systemProvisioning.ensureSystemAdminRole.mockResolvedValueOnce(provisioned as never);
-
-    await expect(service.createSystemAdmin(systemAdminDto(), principal)).rejects.toMatchObject({ response: { code: 'SYSTEM_ADMIN_POLICY_INCOMPLETE' } });
-    expect(users.create).not.toHaveBeenCalled();
-    expect(invitations.inviteStaff).not.toHaveBeenCalled();
-    expect(audit.record).not.toHaveBeenCalled();
-  });
-
-  it('is retry-safe: the same address again (any letter case) returns the account and creates nothing twice', async () => {
-    const { service, users, invitations, audit } = build({
-      systemAdminRole: READY_SYSTEM_ROLE,
-      holders: { [SYSTEM_ROLE_ID]: [{ id: 71, firstName: 'Sara', lastName: 'Haddad', email: 'Sara@Example.com', active: false }] },
-    });
-
-    const result = await service.createSystemAdmin(systemAdminDto(), principal);
-
-    expect(result).toMatchObject({ id: 71, created: false, role: 'SYSTEM_ADMIN' });
-    expect(users.create).not.toHaveBeenCalled();
-    expect(invitations.inviteStaff).not.toHaveBeenCalled();
-    expect(audit.record).not.toHaveBeenCalled();
-  });
-
-  it('refuses a second, different system administrator through the setup — further ones are the super administrator\'s work under System users', async () => {
-    const { service, users, invitations } = build();
-
-    await expect(service.createSystemAdmin(systemAdminDto({ email: 'someone.else@example.com' }), principal)).rejects.toThrow(/already has a system administrator/);
-    expect(users.create).not.toHaveBeenCalled();
-    expect(invitations.inviteStaff).not.toHaveBeenCalled();
-  });
-
-  it('a taken e-mail address is refused by the account creation itself (409) — no audit row, nothing else written', async () => {
-    const { service, users, audit } = noSystemAdminYet();
-    users.create.mockRejectedValueOnce(new ConflictException('Email already exists'));
-
-    await expect(service.createSystemAdmin(systemAdminDto({ password: STRONG }), principal)).rejects.toThrow('Email already exists');
-    expect(audit.record).not.toHaveBeenCalled();
-  });
-
-  it('a failed invitation e-mail is not a failed creation: the account and its invitation exist and the result says how the delivery went', async () => {
-    const { service, invitations } = noSystemAdminYet();
-    invitations.inviteStaff.mockResolvedValueOnce({ sent: false, error: 'SMTP is not configured', user: { id: 71, firstName: 'Sara', lastName: 'Haddad', email: 'sara@example.com' } } as never);
-
-    const result = await service.createSystemAdmin(systemAdminDto(), principal);
-
-    expect(result).toMatchObject({ created: true, invited: true, active: false, delivery: expect.objectContaining({ sent: false }) });
-  });
-});
-
-describe('SetupService — the system administrator in the overview and in the completion', () => {
-  const READY_BUSINESS = {
-    businessAdminRole: { exists: true, systemManaged: true, roleId: 50, holderCount: 1 },
-    holders: { 50: [{ id: 60, firstName: 'Omar', lastName: 'Nasser', email: 'omar@example.com', active: true }] },
-  };
-  const systemAdmin = (active: boolean) => ({ id: 71, firstName: 'Sara', lastName: 'Haddad', email: 'sara@example.com', active });
-  /** A ready business administrator and one system administrator, active or still waiting. */
-  const withSystemAdmin = (active: boolean, over: Partial<World> = {}) =>
-    build({ ...READY_BUSINESS, ...over, holders: { ...READY_BUSINESS.holders, [SYSTEM_ROLE_ID]: [systemAdmin(active)], ...over.holders } });
-  /** A ready business administrator and no system administrator. */
-  const withoutSystemAdmin = (over: Partial<World> = {}) =>
-    build({ ...READY_BUSINESS, systemAdminRole: { ...READY_SYSTEM_ROLE, holderCount: 0 }, ...over, holders: { ...READY_BUSINESS.holders, [SYSTEM_ROLE_ID]: [], ...over.holders } });
-  const sent = new Date('2026-11-20T08:00:00Z');
-  const invitationOf = (status: string) => ({
-    id: 6,
-    principalType: 'staff',
-    principalId: 71,
-    email: 'sara@example.com',
-    recipientName: 'Sara Haddad',
-    status,
-    expiresAt: new Date('2026-11-21T08:00:00Z'),
-    createdAt: sent,
-    lastSentAt: sent,
-    sentCount: 1,
-    sendStatus: 'SENT',
-    lastSendError: null,
-    invitedBy: 'Root Admin',
-    acceptedAt: null,
-    cancelledAt: null,
-    cancelReason: null,
-  });
-  const stepOf = (overview: Awaited<ReturnType<SetupService['overview']>>) => overview.steps.find((entry) => entry.key === 'system-admin')!;
-
-  it('a fresh installation: the system administrator step is open — the role is ready (the boot provisions it), the account is missing — and the setup cannot be completed', async () => {
-    const { service } = withoutSystemAdmin();
-
-    const overview = await service.overview();
-
-    expect(stepOf(overview).status).toBe('action-required');
-    expect(stepOf(overview).checks.map((check) => [check.key, check.status, check.required])).toEqual([
-      ['systemAdminRole', 'ok', true],
-      ['systemAdminAccount', 'action-required', true],
-    ]);
-    expect(overview.systemAdministrators).toEqual([]);
-    expect(overview.canComplete).toBe(false);
-    await expect(service.complete(principal)).rejects.toThrow(/cannot be completed yet/);
-  });
-
-  it('the steps run in order — the system administrator before the business administrator', async () => {
-    const { service } = withSystemAdmin(true);
-    expect((await service.overview()).steps.map((entry) => entry.key)).toEqual(['application', 'security', 'infrastructure', 'global-settings', 'system-admin', 'business-admin', 'review']);
-  });
-
-  it('an invitation that has not been accepted leaves the system administrator step open and the setup incomplete — pending, expired or cancelled alike', async () => {
-    for (const status of ['PENDING', 'EXPIRED', 'CANCELLED']) {
-      const { service, invitations } = withSystemAdmin(false, { setupMarker: true });
-      invitations.viewsForStaff.mockResolvedValue(new Map([[71, invitationOf(status)]]));
-
-      const overview = await service.overview();
-
-      expect(stepOf(overview).status).toBe('action-required');
-      expect(stepOf(overview).checks.find((check) => check.key === 'systemAdminAccount')).toMatchObject({ status: 'action-required', required: true, detail: 'awaiting-acceptance' });
-      expect(overview.canComplete).toBe(false);
-      // even a marker written earlier does not read as a finished setup
-      expect(overview.completed).toBe(false);
-    }
-  });
-
-  it('an active system administrator — accepted the invitation, or created with a temporary password — satisfies the step', async () => {
-    const { service } = withSystemAdmin(true);
-
-    const overview = await service.overview();
-
-    expect(stepOf(overview).status).toBe('ok');
-    expect(stepOf(overview).checks.find((check) => check.key === 'systemAdminAccount')).toMatchObject({ status: 'ok', detail: '1' });
-    expect(overview.canComplete).toBe(true);
-  });
-
-  it.each([
-    ['another role holds the name and is not system-managed', { exists: true, systemManaged: false, roleId: SYSTEM_ROLE_ID, holderCount: 2, permissionCount: 0 }, 'unmanaged-role', { holderCount: 2 }],
-    ['the role\'s system policy grants nothing', { exists: true, systemManaged: true, roleId: SYSTEM_ROLE_ID, holderCount: 1, permissionCount: 0 }, 'no-permissions', null],
-    ['the role does not exist yet', { exists: false, systemManaged: false, roleId: null, holderCount: 0, permissionCount: 0 }, null, null],
-  ])('the role check is not satisfied when %s — the setup cannot be completed, whoever holds an account', async (_case, role, detail, blocked) => {
-    const { service } = withSystemAdmin(true, { systemAdminRole: role });
-
-    const overview = await service.overview();
-
-    expect(stepOf(overview).checks.find((check) => check.key === 'systemAdminRole')).toMatchObject({ status: 'action-required', required: true, detail });
-    expect(overview.systemAdminRoleBlocked).toEqual(blocked);
-    expect(overview.canComplete).toBe(false);
-  });
-
-  it('a marker written before the system administrator step existed reads as incomplete until a system administrator can sign in — and complete again, with no second click, once one can', async () => {
-    const legacy = withoutSystemAdmin({ setupMarker: true });
-    expect((await legacy.service.overview()).completed).toBe(false);
-    await expect(legacy.service.complete(principal)).rejects.toThrow(/cannot be completed yet/);
-
-    const accepted = withSystemAdmin(true, { setupMarker: true });
-    const overview = await accepted.service.overview();
-    expect(overview.completed).toBe(true);
-    expect(overview.systemAdministrators[0].active).toBe(true);
-  });
-
-  it('is complete only when BOTH administrators can sign in: an active business administrator alone is not enough, nor is an active system administrator alone', async () => {
-    const onlySystem = build({ setupMarker: true });
-    expect((await onlySystem.service.overview()).completed).toBe(false);
-
-    const onlyBusiness = withoutSystemAdmin({ setupMarker: true });
-    expect((await onlyBusiness.service.overview()).completed).toBe(false);
-
-    const both = withSystemAdmin(true, { setupMarker: true });
-    expect((await both.service.overview()).completed).toBe(true);
-  });
-
-  it('completes once both are done: writes the marker and audits how many of each', async () => {
-    const { service, attributeRepo, audit } = withSystemAdmin(true);
-
-    await service.complete(principal);
-
-    expect(attributeRepo.update).toHaveBeenCalledWith({ key: 'INITIAL_SETUP_COMPLETED' }, { value: 'true' });
-    expect(audit.record).toHaveBeenCalledWith(
-      expect.objectContaining({ action: 'SETUP_COMPLETED', performedBy: 1, newValue: { systemAdministrators: 1, businessAdministrators: 1 } }),
-      expect.anything(),
-    );
-  });
-
-  it('the overview lists the system administrators apart from the business administrators — each with its invitation (status and dates) and no token', async () => {
-    const { service, invitations } = withSystemAdmin(false);
-    invitations.viewsForStaff.mockResolvedValue(new Map([[71, invitationOf('PENDING')]]));
-
-    const overview = await service.overview();
-
-    expect(overview.systemAdministrators).toEqual([
-      expect.objectContaining({ id: 71, active: false, invitation: expect.objectContaining({ status: 'PENDING', createdAt: sent, lastSentAt: sent, acceptedAt: null, invitedBy: 'Root Admin' }) }),
-    ]);
-    expect(overview.businessAdministrators.map((admin) => admin.id)).toEqual([60]);
-    expect(JSON.stringify(overview)).not.toMatch(/token/i);
-    expect(overview.systemAdministrators[0].invitation).not.toHaveProperty('principalId');
-  });
-
-  it('the business administrator\'s own check is untouched by the new step', async () => {
-    const { service } = withSystemAdmin(true);
-    const business = (await service.overview()).steps.find((entry) => entry.key === 'business-admin')!;
-    expect(business.checks.map((check) => [check.key, check.status])).toEqual([
-      ['businessAdminRole', 'ok'],
-      ['businessAdminAccount', 'ok'],
-    ]);
-  });
-});
-
-describe('SetupService — the system administrator\'s invitation', () => {
-  const pendingSystemAdmin = { id: 71, firstName: 'Sara', lastName: 'Haddad', email: 'sara@example.com', active: false };
-  const businessAdmin = { id: 61, firstName: 'Omar', lastName: 'Nasser', email: 'omar@example.com', active: false };
-  const world = () =>
-    build({
-      businessAdminRole: { exists: true, systemManaged: true, roleId: 50, holderCount: 1 },
-      holders: { 50: [businessAdmin], [SYSTEM_ROLE_ID]: [pendingSystemAdmin] },
-    });
-
-  it('resend, cancel and re-issue reach only an account that holds SYSTEM_ADMIN — any other account, a business administrator\'s included, is a 404 and the invitation service is never asked', async () => {
-    const { service, invitations } = world();
-    for (const userId of [999, businessAdmin.id]) {
-      await expect(service.resendSystemAdminInvitation(userId, principal)).rejects.toThrow(/not a system administrator/);
-      await expect(service.cancelSystemAdminInvitation(userId, principal)).rejects.toThrow(/not a system administrator/);
-      await expect(service.reissueSystemAdminInvitation(userId, principal)).rejects.toThrow(/not a system administrator/);
-    }
-    expect(invitations.resendForInitialAdministrator).not.toHaveBeenCalled();
-    expect(invitations.cancelForInitialAdministrator).not.toHaveBeenCalled();
-    expect(invitations.reissueForInitialAdministrator).not.toHaveBeenCalled();
-  });
-
-  it('and the other way round: the business routes refuse a system administrator\'s id', async () => {
-    const { service, invitations } = world();
-    await expect(service.resendBusinessAdminInvitation(pendingSystemAdmin.id, principal)).rejects.toThrow(/not a business administrator/);
-    await expect(service.cancelBusinessAdminInvitation(pendingSystemAdmin.id, principal)).rejects.toThrow(/not a business administrator/);
-    await expect(service.reissueBusinessAdminInvitation(pendingSystemAdmin.id, principal)).rejects.toThrow(/not a business administrator/);
-    expect(invitations.resendForInitialAdministrator).not.toHaveBeenCalled();
-  });
-
-  it('hands the system administrator\'s own invitation to the invitation service, with the caller (who is checked there again)', async () => {
-    const { service, invitations } = world();
-
-    await service.resendSystemAdminInvitation(71, principal);
-    await service.cancelSystemAdminInvitation(71, principal);
-    await service.reissueSystemAdminInvitation(71, principal);
-
-    expect(invitations.resendForInitialAdministrator).toHaveBeenCalledWith(71, principal);
-    expect(invitations.cancelForInitialAdministrator).toHaveBeenCalledWith(71, principal);
-    expect(invitations.reissueForInitialAdministrator).toHaveBeenCalledWith(71, principal);
-  });
-
-  describe('correcting the e-mail address after a cancellation', () => {
-    const dto = (email: string) => ({ email }) as ChangeAdministratorEmailDto;
-    const cancelled = () => {
-      const state = world();
-      state.world.account = { id: 71, email: 'sara@example.com', active: false, passwordHash: null };
-      state.world.invitation = { status: 'CANCELLED' };
-      return state;
-    };
-
-    it('changes only the address, and audits it under the system administrator\'s own setup action — who changed it, from what to what', async () => {
-      const { service, userUpdate, audit } = cancelled();
-
-      const result = await service.changeSystemAdminEmail(71, dto('sara.haddad@example.com'), principal);
-
-      expect(result).toEqual({ id: 71, email: 'sara.haddad@example.com', changed: true });
-      expect(userUpdate).toHaveBeenCalledTimes(1);
-      expect(userUpdate).toHaveBeenCalledWith(71, { email: 'sara.haddad@example.com' });
-      const entries = audit.record.mock.calls.map(([entry]) => entry as { moduleName: string; action: string; oldValue: unknown; newValue: unknown; performedBy: number });
-      expect(entries).toEqual([
-        expect.objectContaining({ moduleName: 'users', action: 'UPDATE', oldValue: { email: 'sara@example.com' }, newValue: { email: 'sara.haddad@example.com' }, performedBy: 1 }),
-        expect.objectContaining({ moduleName: 'setup', action: 'SYSTEM_ADMIN_EMAIL_CHANGED', oldValue: { email: 'sara@example.com' }, newValue: { email: 'sara.haddad@example.com' }, performedBy: 1 }),
-      ]);
-      expect(JSON.stringify(entries)).not.toMatch(/password|token/i);
-    });
-
-    it.each(['PENDING', 'EXPIRED', 'ACCEPTED'])('refuses while the invitation is %s — only a cancelled one lets the address change', async (status) => {
-      const { service, world: state, userUpdate } = cancelled();
-      state.invitation = { status };
-      await expect(service.changeSystemAdminEmail(71, dto('new@example.com'), principal)).rejects.toThrow(/after the invitation has been cancelled/);
-      expect(userUpdate).not.toHaveBeenCalled();
-    });
-
-    it('refuses an address another account already holds', async () => {
-      const { service, world: state, userUpdate } = cancelled();
-      state.emailTaken = true;
-      await expect(service.changeSystemAdminEmail(71, dto('taken@example.com'), principal)).rejects.toThrow('Email already exists');
-      expect(userUpdate).not.toHaveBeenCalled();
-    });
-
-    it('reaches only a system administrator, and only for a super administrator', async () => {
-      const { service, userUpdate } = cancelled();
-      // a business administrator's account is not a system administrator's
-      await expect(service.changeSystemAdminEmail(businessAdmin.id, dto('new@example.com'), principal)).rejects.toThrow(/not a system administrator/);
-      // neither a business administrator nor a system administrator may change it
-      for (const roleName of ['BUSINESS_ADMIN', 'SYSTEM_ADMIN']) {
-        const caller: AuthenticatedUser = { ...principal, roleName, roleNames: [roleName] };
-        await expect(service.changeSystemAdminEmail(71, dto('new@example.com'), caller)).rejects.toBeInstanceOf(ForbiddenException);
-      }
-      expect(userUpdate).not.toHaveBeenCalled();
-    });
   });
 });

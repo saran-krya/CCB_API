@@ -36,8 +36,8 @@ interface SecretState {
  * The registry of integration sources, split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md). Every method that reads or writes a source takes the caller's `access`
  * (integration-source-access.ts), worked out once per request by the controller from the live permission set; it defaults to FULL_ACCESS only for internal callers that did their own
  * check. The rules, enforced here and not only on the route:
- *   - the CONNECTION (`authConfig`: base URL and credentials, one encrypted blob; the webhook secret; connection tests) is the platform administrator's — a caller without it is refused
- *     (403, naming the setting, never a value) and is never shown it;
+ *   - the CONNECTION (`authConfig`: base URL and credentials, one encrypted blob; the webhook secret; connection tests) is the platform administrator's and, with it, that of whoever has
+ *     full access to the integration part (INTEGRATION_SOURCE_MANAGE) — any other caller is refused (403, naming the setting, never a value) and is never shown it;
  *   - everything else is the business administrator's — a platform-only caller changes none of it (403), except switching a source OFF, and is shown the registered list only;
  *   - a source is switched ON only once its connection is complete, and only by the business.
  */
@@ -92,8 +92,9 @@ export class IntegrationSourceService implements OnModuleInit {
     if (dto.authConfig !== undefined && !access.connection) {
       throw new ForbiddenException(`${INTEGRATION_ACCESS_MESSAGE.CONNECTION_REFUSAL} (authConfig)`);
     }
-    // The test source feeds invented records into Community / Property / Unit: it is not something the business registers (it holds the connection permission too, or it does not).
-    if (dto.sourceType === IntegrationSourceType.TEST_MOCK && !access.connection) {
+    // The test source feeds invented records into Community / Property / Unit: it is not something the business registers, however much of the connection it may enter — it takes the
+    // platform's own permission (`platform`), not the connection access the business holds.
+    if (dto.sourceType === IntegrationSourceType.TEST_MOCK && !access.platform) {
       throw new ForbiddenException(INTEGRATION_ACCESS_MESSAGE.TEST_SOURCE_PLATFORM_ONLY);
     }
 
@@ -156,7 +157,7 @@ export class IntegrationSourceService implements OnModuleInit {
       const refused = changedBusinessFields(source, rest as Record<string, unknown>).filter((field) => !(field === 'enabled' && rest.enabled === false));
       if (refused.length > 0) throw new ForbiddenException(`${INTEGRATION_ACCESS_MESSAGE.BUSINESS_REFUSAL} (${refused.join(', ')})`);
     }
-    if (rest.sourceType === IntegrationSourceType.TEST_MOCK && source.sourceType !== IntegrationSourceType.TEST_MOCK && !access.connection) {
+    if (rest.sourceType === IntegrationSourceType.TEST_MOCK && source.sourceType !== IntegrationSourceType.TEST_MOCK && !access.platform) {
       throw new ForbiddenException(INTEGRATION_ACCESS_MESSAGE.TEST_SOURCE_PLATFORM_ONLY);
     }
 
@@ -216,8 +217,8 @@ export class IntegrationSourceService implements OnModuleInit {
 
   /** Stateless — tests connection details directly (never a saved source's own secret), so the catalog's
    *  configure form can offer "Test connection" before Save. A real outbound HTTP call (SSRF-guarded —
-   *  see connection-test.util.ts); never reports success without one. The platform administrator's: it is refused
-   *  below the route too. */
+   *  see connection-test.util.ts); never reports success without one. For the connection access (the platform
+   *  administrator, or full access to the integration part): refused below the route too. */
   async testConnection(dto: TestConnectionDto, access: IntegrationAccess = FULL_ACCESS): Promise<TestConnectionResultDto> {
     if (!access.connection) throw new ForbiddenException(INTEGRATION_ACCESS_MESSAGE.CONNECTION_REFUSAL);
     return testHttpConnection(dto);
@@ -227,7 +228,7 @@ export class IntegrationSourceService implements OnModuleInit {
    *  `authConfigEncrypted` is. Returned in PLAIN TEXT exactly once, in this response only — never logged,
    *  never retrievable again afterward (same one-time-reveal discipline every secret in this codebase
    *  follows). The caller must copy it into the external system's own webhook configuration immediately.
-   *  The platform administrator's: refused without the connection permission even if a route let it through. */
+   *  For the connection access only: refused without it even if a route let it through. */
   async regenerateWebhookSecret(id: number, actorId?: number, access: IntegrationAccess = FULL_ACCESS): Promise<RegenerateWebhookSecretResponseDto> {
     if (!access.connection) throw new ForbiddenException(INTEGRATION_ACCESS_MESSAGE.CONNECTION_REFUSAL);
     const source = await this.findOneEntity(id);

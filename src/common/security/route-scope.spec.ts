@@ -40,6 +40,19 @@ describe('the active context a request names', () => {
     expect(activeContextOf({ query: { scope: 'system' } })).toEqual(SYSTEM_CTX);
     expect(activeContextOf({})).toEqual(NO_CTX);
   });
+
+  it('on a header-only route — its own ?scope= is something else, like the attribute list — the query is never read: not as the context, not as a conflict with the header', () => {
+    // GET /attributes?scope=module|system filters the attributes themselves; it names no administration area
+    for (const scope of ['module', 'system', 'business', 'anything']) {
+      expect(activeContextOf({ headers: { 'x-ccb-scope': 'business' }, query: { scope } }, true)).toEqual(BUSINESS_CTX);
+    }
+    // the header is still the carrier and is still checked; a query cannot stand in for it
+    expect(activeContextOf({ headers: { 'x-ccb-scope': 'tenant' }, query: { scope: 'system' } }, true)).toEqual(BAD_CTX);
+    expect(activeContextOf({ query: { scope: 'system' } }, true)).toEqual(NO_CTX);
+    // every other route reads both carriers, and they must agree
+    expect(activeContextOf({ headers: { 'x-ccb-scope': 'business' }, query: { scope: 'module' } })).toEqual(BAD_CTX);
+    expect(activeContextOf({ headers: { 'x-ccb-scope': 'business' }, query: { scope: 'system' } })).toEqual(BAD_CTX);
+  });
 });
 
 describe('decideRouteScope', () => {

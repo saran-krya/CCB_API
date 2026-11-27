@@ -13,8 +13,6 @@ export const SETUP_STEP = {
   SECURITY: 'security',
   INFRASTRUCTURE: 'infrastructure',
   GLOBAL_SETTINGS: 'global-settings',
-  /** The platform's own administrator (SYSTEM_ADMIN) — created by the SUPER_ADMIN, before the business administrator. */
-  SYSTEM_ADMIN: 'system-admin',
   BUSINESS_ADMIN: 'business-admin',
   REVIEW: 'review',
 } as const;
@@ -34,17 +32,10 @@ export const SETUP_AUDIT_ACTION = {
   INITIAL_SUPER_ADMIN_REFUSED: 'INITIAL_SUPER_ADMIN_REFUSED',
   BUSINESS_ADMIN_CREATED: 'BUSINESS_ADMIN_CREATED',
   BUSINESS_ADMIN_EMAIL_CHANGED: 'BUSINESS_ADMIN_EMAIL_CHANGED',
-  SYSTEM_ADMIN_CREATED: 'SYSTEM_ADMIN_CREATED',
-  SYSTEM_ADMIN_EMAIL_CHANGED: 'SYSTEM_ADMIN_EMAIL_CHANGED',
   SETUP_COMPLETED: 'SETUP_COMPLETED',
 } as const;
 
-/** Refusals of the system administrator part of the setup (the words an administrator reads). */
+/** Refusals of the setup's administrator routes (the words an administrator reads). */
 export const SETUP_MESSAGE = {
-  SYSTEM_ADMIN_EXISTS:
-    'This installation already has a system administrator. Further system administrators are added by the super administrator under System Administration → System users.',
-  SYSTEM_ADMIN_POLICY_INCOMPLETE:
-    'The SYSTEM_ADMIN role is not ready: its system policy grants no permission yet, because the permission catalogue has not been synchronised into it. Restart the API once so that it is, then try again.',
-  NOT_A_SYSTEM_ADMIN: 'This account is not a system administrator.',
   NOT_A_BUSINESS_ADMIN: 'This account is not a business administrator.',
 } as const;

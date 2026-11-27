@@ -252,6 +252,29 @@ describe('IamService', () => {
       expect(dataSource.transaction).toHaveBeenCalled();
     });
 
+    it('a concurrent edit or double-click that loses the unique-name race is told 409 (the same as the up-front check), never 500 — no second policy, no duplicate statement', async () => {
+      policiesRepo.findOne.mockResolvedValueOnce({ id: 100, name: 'Custom Policy', isSystem: false }).mockResolvedValueOnce(null);
+      statementsRepo.find.mockResolvedValue([]);
+      dataSource.transaction.mockRejectedValueOnce(Object.assign(new Error("Duplicate entry 'Custom Policy' for key 'IDX_policies_name'"), { code: 'ER_DUP_ENTRY' }));
+
+      await expect(
+        service.updatePolicy(100, { name: 'Custom Policy', statements: [{ resourceCode: 'CUSTOMER', actionCodes: ['VIEW_CUSTOMER'] }] }, 7),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('a statement that lists the same resource twice is refused before anything is written (one statement per resource)', async () => {
+      policiesRepo.findOne.mockResolvedValueOnce({ id: 100, name: 'Custom Policy', isSystem: false }).mockResolvedValueOnce(null);
+
+      await expect(
+        service.updatePolicy(
+          100,
+          { name: 'Custom Policy', statements: [{ resourceCode: 'CUSTOMER', actionCodes: ['VIEW_CUSTOMER'] }, { resourceCode: 'CUSTOMER', actionCodes: ['EDIT_CUSTOMER'] }] },
+          7,
+        ),
+      ).rejects.toThrow(/appears in more than one statement/);
+      expect(dataSource.transaction).not.toHaveBeenCalled();
+    });
+
     it("frees a soft-deleted holder of the new name but never the policy being edited (exceptId)", async () => {
       policiesRepo.findOne.mockResolvedValueOnce({ id: 100, name: 'Old Name', isSystem: false }).mockResolvedValueOnce(null);
 

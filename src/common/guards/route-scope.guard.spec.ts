@@ -1,7 +1,7 @@
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { RouteScopeGuard } from './route-scope.guard';
-import { ROUTE_SCOPE, RouteScope } from '../decorators/route-scope.decorator';
+import { ContextFromHeaderOnly, ROUTE_SCOPE, RouteScope } from '../decorators/route-scope.decorator';
 import { Public } from '../decorators/public.decorator';
 import { ROLES } from '../constants/global';
 import { PRINCIPAL_TYPE } from '../constants/auth.constants';
@@ -29,6 +29,29 @@ class ProbeController {
 
 class ForgottenController {
   forgotten() {}
+}
+
+/** A shared list whose own `?scope=` is not an administration area — the shape of GET /attributes (`scope=system|module` filters the attributes). */
+@RouteScope(ROUTE_SCOPE.SHARED)
+@ContextFromHeaderOnly()
+class HeaderOnlyController {
+  list() {}
+}
+
+/** The marker on ONE handler of a controller that does not carry it. */
+@RouteScope(ROUTE_SCOPE.SHARED)
+class MixedController {
+  @ContextFromHeaderOnly()
+  filtered() {}
+
+  ordinary() {}
+}
+
+/** The marker changes what is read, never which area the route belongs to. */
+@RouteScope(ROUTE_SCOPE.SYSTEM)
+@ContextFromHeaderOnly()
+class HeaderOnlySystemController {
+  system() {}
 }
 
 const staff = (roleName: string, extra: Record<string, unknown> = {}) => ({ type: 'staff', sub: 1, email: 'a@b.c', roleId: 1, roleName, roleNames: [roleName], ...extra });
@@ -144,6 +167,45 @@ describe('RouteScopeGuard', () => {
     it('needs no context of its own on a shared route', () => {
       expect(call('shared', BUSINESS_ADMIN)).toBe(true);
       expect(call('shared', SYSTEM_ADMIN)).toBe(true);
+    });
+  });
+
+  describe('a route whose own ?scope= is not an administration area (@ContextFromHeaderOnly — GET /attributes?scope=module)', () => {
+    it('the SUPER_ADMIN is admitted on the header alone, whatever ?scope= says — the attribute list is not refused for naming its own scope', () => {
+      for (const area of ['system', 'business']) {
+        for (const scope of ['module', 'system', 'business']) {
+          expect(call('list', SUPER_ADMIN, { 'x-ccb-scope': area }, { scope }, HeaderOnlyController)).toBe(true);
+        }
+      }
+    });
+
+    it('the same request on an ordinary route is the 403 this removes: the query is read there, and `module` is no administration area', () => {
+      expect(refusal(() => call('shared', SUPER_ADMIN, { 'x-ccb-scope': 'business' }, { scope: 'module' }))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.CONTEXT_INVALID });
+      expect(refusal(() => call('shared', SUPER_ADMIN, { 'x-ccb-scope': 'business' }, { scope: 'system' }))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.CONTEXT_INVALID });
+    });
+
+    it('the SUPER_ADMIN still has to NAME its area, in the header — a ?scope= does not stand in for it, and an invalid header is still refused', () => {
+      expect(refusal(() => call('list', SUPER_ADMIN, {}, { scope: 'system' }, HeaderOnlyController))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.CONTEXT_REQUIRED });
+      expect(refusal(() => call('list', SUPER_ADMIN, {}, { scope: 'module' }, HeaderOnlyController))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.CONTEXT_REQUIRED });
+      expect(refusal(() => call('list', SUPER_ADMIN, { 'x-ccb-scope': 'tenant' }, { scope: 'module' }, HeaderOnlyController))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.CONTEXT_INVALID });
+    });
+
+    it('every other caller is unchanged — admitted on a shared route with or without a header, whatever ?scope= says', () => {
+      for (const user of [SYSTEM_ADMIN, BUSINESS_ADMIN, BILLING_USER]) {
+        expect(call('list', user, {}, { scope: 'module' }, HeaderOnlyController)).toBe(true);
+        expect(call('list', user, { 'x-ccb-scope': 'business' }, { scope: 'system' }, HeaderOnlyController)).toBe(true);
+      }
+    });
+
+    it('the marker on one handler leaves the controller\'s other handlers reading the query', () => {
+      expect(call('filtered', SUPER_ADMIN, { 'x-ccb-scope': 'business' }, { scope: 'module' }, MixedController)).toBe(true);
+      expect(refusal(() => call('ordinary', SUPER_ADMIN, { 'x-ccb-scope': 'business' }, { scope: 'module' }, MixedController))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.CONTEXT_INVALID });
+    });
+
+    it('it widens nobody: the route\'s own area still decides — a System route is closed to a business user and to a SUPER_ADMIN in the Business context, whatever ?scope= says', () => {
+      expect(refusal(() => call('system', BUSINESS_ADMIN, { 'x-ccb-scope': 'system' }, { scope: 'system' }, HeaderOnlySystemController))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.MISMATCH });
+      expect(refusal(() => call('system', SUPER_ADMIN, { 'x-ccb-scope': 'business' }, { scope: 'system' }, HeaderOnlySystemController))).toMatchObject({ code: ROUTE_SCOPE_DENIAL.MISMATCH });
+      expect(call('system', SUPER_ADMIN, { 'x-ccb-scope': 'system' }, { scope: 'business' }, HeaderOnlySystemController)).toBe(true);
     });
   });
 

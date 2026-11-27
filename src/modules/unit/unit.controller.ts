@@ -30,7 +30,7 @@ import {
   CreateUnitDto,
   UnitQueryDto,
 } from './dto/create-unit.dto';
-import { UnitDetailDto, UnitListDto } from './dto/unit-response.dto';
+import { UnitDetailDto, UnitListDto, UnitStatsDto } from './dto/unit-response.dto';
 import { UnitService } from './unit.service';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
@@ -61,6 +61,16 @@ export class UnitController {
   importUnits(@UploadedFile() file: Express.Multer.File, @CurrentUser() user?: AuthenticatedUser) {
     if (!file) throw new BadRequestException(ERROR_MESSAGES.NO_FILE_UPLOADED);
     return this.units.importUnits(file.buffer, file.originalname, file.mimetype, user?.sub);
+  }
+
+  // The Units list's statistics cards. VIEW_UNIT alone: they describe the Units module, so they are not opened to the cross-module reference-data codes the list below accepts.
+  // Declared before `:id`, so "stats" is never read as an id.
+  @Get('stats')
+  @Permission(ACTION_CODES.VIEW_UNIT)
+  @ApiOperation({ summary: 'Unit statistics: the total, and how many are occupied and vacant' })
+  @ApiOkResponse({ type: UnitStatsDto })
+  getStats() {
+    return this.units.getStats();
   }
 
   // Also CREATE_REGISTRATION_REQUEST/EDIT_REGISTRATION_REQUEST and TARIFF_CREATE/TARIFF_EDIT: same

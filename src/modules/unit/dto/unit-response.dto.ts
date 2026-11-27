@@ -18,6 +18,13 @@ export class UnitListDto {
   @ApiProperty() communityName!: string;
 }
 
+/** The Units list's statistics: every unit, and how many are occupied and vacant. */
+export class UnitStatsDto {
+  @ApiProperty() totalUnits!: number;
+  @ApiProperty() occupiedUnits!: number;
+  @ApiProperty() vacantUnits!: number;
+}
+
 export class UnitDetailDto {
   @ApiProperty() id!: number;
   @ApiProperty() unitNumber!: string;

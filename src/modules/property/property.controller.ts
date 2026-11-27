@@ -30,7 +30,7 @@ import {
   CreatePropertyDto,
   PropertyQueryDto,
 } from './dto/create-property.dto';
-import { PropertyDetailDto, PropertyListDto } from './dto/property-response.dto';
+import { PropertyDetailDto, PropertyListDto, PropertyStatsDto } from './dto/property-response.dto';
 import { PropertyService } from './property.service';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 
@@ -61,6 +61,16 @@ export class PropertyController {
   importProperties(@UploadedFile() file: Express.Multer.File, @CurrentUser() user?: AuthenticatedUser) {
     if (!file) throw new BadRequestException(ERROR_MESSAGES.NO_FILE_UPLOADED);
     return this.properties.importProperties(file.buffer, file.originalname, file.mimetype, user?.sub);
+  }
+
+  // The Properties list's statistics cards. VIEW_PROPERTY alone: they describe the Properties module, so they are not opened to the cross-module reference-data codes the list below accepts.
+  // Declared before `:id`, so "stats" is never read as an id.
+  @Get('stats')
+  @Permission(ACTION_CODES.VIEW_PROPERTY)
+  @ApiOperation({ summary: 'Property statistics: the total and the count of each type' })
+  @ApiOkResponse({ type: PropertyStatsDto })
+  getStats() {
+    return this.properties.getStats();
   }
 
   // Also CREATE_REGISTRATION_REQUEST/EDIT_REGISTRATION_REQUEST and TARIFF_CREATE/TARIFF_EDIT: same

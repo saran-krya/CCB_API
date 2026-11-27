@@ -7,7 +7,7 @@ import { parseRequestedScope } from './actor';
  *
  * THE ACTIVE CONTEXT is the administration area a SUPER_ADMIN's request says it is working in — the one cross-scope identity chooses per request, everybody else works in its own area and the
  * request cannot change that. It is carried by the `X-CCB-Scope: system|business` header (any route) or by the `?scope=system|business` query parameter (the few routes whose DTO declares it);
- * a request may use either, and if it uses both they must agree.
+ * a request may use either, and if it uses both they must agree. A route whose own `scope` query parameter is something else (the attribute list) opts out of the query with @ContextFromHeaderOnly.
  */
 
 /** The request header that carries the active context. Lower-case: Node lower-cases incoming header names. */
@@ -41,9 +41,12 @@ export function resolveActiveContext(headerValue: unknown, queryValue: unknown):
   return fromHeader.status === 'ok' ? fromHeader : fromQuery;
 }
 
-/** The active context of an Express-shaped request. */
-export function activeContextOf(request: { headers?: Record<string, unknown>; query?: Record<string, unknown> }): ActiveContext {
-  return resolveActiveContext(request.headers?.[ACTIVE_CONTEXT_HEADER], request.query?.scope);
+/**
+ * The active context of an Express-shaped request. `headerOnly` is for a route whose own `?scope=` means something else (@ContextFromHeaderOnly — the attribute list's `scope=system|module`): the
+ * query is not read at all there, so a value that is no administration area can neither be refused as one nor disagree with the header.
+ */
+export function activeContextOf(request: { headers?: Record<string, unknown>; query?: Record<string, unknown> }, headerOnly = false): ActiveContext {
+  return resolveActiveContext(request.headers?.[ACTIVE_CONTEXT_HEADER], headerOnly ? undefined : request.query?.scope);
 }
 
 /** Machine-readable codes of the 403s this check raises, so a client can tell a scope refusal from a missing permission. */

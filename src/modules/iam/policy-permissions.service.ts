@@ -58,7 +58,7 @@ export class PolicyPermissionsService {
     await this.assertPolicyExists(policyId);
     const [statements, catalog] = await Promise.all([
       this.statements.find({ where: { policyId }, relations: { resource: true }, order: { id: SORT_ORDER.ASC } }),
-      this.iam.findAllResourcesWithActions(),
+      this.iam.findCatalogueWithActions(),
     ]);
     const catalogById = new Map(catalog.map((resource) => [resource.id, resource]));
 
@@ -112,7 +112,7 @@ export class PolicyPermissionsService {
     await this.assertPolicyExists(policyId);
     const [statement, catalog] = await Promise.all([
       this.statements.findOne({ where: { policyId, resourceId }, relations: { resource: true } }),
-      this.iam.findAllResourcesWithActions(),
+      this.iam.findCatalogueWithActions(),
     ]);
     if (!statement) throw new NotFoundException(NOT_GRANTED_MESSAGE);
 

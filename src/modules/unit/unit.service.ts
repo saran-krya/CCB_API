@@ -34,7 +34,7 @@ import {
   UnitQueryDto,
   UpdateUnitDto,
 } from './dto/create-unit.dto';
-import { UnitDetailDto, UnitListDto } from './dto/unit-response.dto';
+import { UnitDetailDto, UnitListDto, UnitStatsDto } from './dto/unit-response.dto';
 import { OccupancyStatus, Unit, UnitStatus } from './entities/unit.entity';
 import { StatusSource } from '../../common/entities/status-source.enum';
 import { MyMeterDetailDto } from '../meter/dto/my-meter-detail.dto';
@@ -150,6 +150,23 @@ export class UnitService {
 
       return saved;
     });
+  }
+
+  /** The Units list's statistics: every unit, and how many are occupied and vacant. Plain counts — no business rule — of the same rows GET /units lists (the repository leaves soft-deleted ones
+   *  out), so a figure on the cards can never disagree with the list. */
+  async getStats(): Promise<UnitStatsDto> {
+    const row = await this.units
+      .createQueryBuilder('u')
+      .select('COUNT(*)', 'total')
+      .addSelect('SUM(CASE WHEN u.occupancy_status = :occupied THEN 1 ELSE 0 END)', 'occupied')
+      .addSelect('SUM(CASE WHEN u.occupancy_status = :vacant THEN 1 ELSE 0 END)', 'vacant')
+      .setParameters({ occupied: OccupancyStatus.OCCUPIED, vacant: OccupancyStatus.VACANT })
+      .getRawOne<{ total: string; occupied: string | null; vacant: string | null }>();
+    return {
+      totalUnits: Number(row?.total ?? 0),
+      occupiedUnits: Number(row?.occupied ?? 0),
+      vacantUnits: Number(row?.vacant ?? 0),
+    };
   }
 
   async findAll(query: UnitQueryDto) {

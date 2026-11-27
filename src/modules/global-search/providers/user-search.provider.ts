@@ -5,7 +5,7 @@ import { User } from '../../user/entities/user.entity';
 import { ACTION_CODES } from '../../../common/constants/action-codes.constants';
 import { applyMultiWordSearch } from '../../../common/utils/search-text.util';
 import { GlobalSearchProvider, GlobalSearchResultItem, SearchAuthContext } from '../interfaces/search-provider.interface';
-import { applyUserSearchScope, iamScopeOf } from './iam-search-scope.util';
+import { applyUserSearchScope, iamPageUrl } from './iam-search-scope.util';
 
 @Injectable()
 export class UserSearchProvider implements GlobalSearchProvider {
@@ -41,7 +41,8 @@ export class UserSearchProvider implements GlobalSearchProvider {
       title: [user.firstName, user.middleName, user.lastName].filter(Boolean).join(' '),
       description: user.email,
       status: user.active ? 'Active' : 'Inactive',
-      url: `/system-admin/users/view/${user.id}${context?.isSuperAdmin === true && iamScopeOf(context) === 'business' ? '?scope=business' : ''}`,
+      // the page of the caller's own area
+      url: iamPageUrl(context, 'users', user.id),
     }));
   }
 }

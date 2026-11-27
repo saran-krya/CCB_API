@@ -130,3 +130,13 @@ export const exactRoleName = (name: string): FindOperator<string> => Raw((alias)
  */
 export const OWNER_POLICY_NAME = `${ROLES.SUPER_ADMIN} Policy`;
 export const isOwnerPolicyName = (name: string | null | undefined): boolean => name === OWNER_POLICY_NAME;
+
+/**
+ * SQL for "the policy aliased `alias` is the OWNER's system policy" — for the places that filter in the database (the Policies list page, Global Search). It is the owner's policy when it carries the
+ * exact name above, OR when it is a SYSTEM-MANAGED policy ATTACHED TO THE EXACT SUPER_ADMIN ROLE: an installation whose owner role was once called GLOBAL_ADMIN keeps its system policy under the old
+ * name ("GLOBAL_ADMIN Policy" — a system policy cannot be renamed through the API, and the boot-time sync works on whatever policy the role holds, IamService.syncAdministratorPolicy), and a check by
+ * name alone would list that policy — with every permission it grants — to the business administrator. Binds `:ownerPolicyName` and `:ownerPolicyRoleName` (ownerPolicyParams). Use as `NOT (${sql})`.
+ */
+export const ownerPolicySql = (alias: string): string =>
+  `(BINARY ${alias}.name = :ownerPolicyName OR (${alias}.is_system = 1 AND EXISTS (SELECT 1 FROM role_policies owner_rp INNER JOIN roles owner_r ON owner_r.id = owner_rp.roleId AND owner_r.deleted_at IS NULL WHERE owner_rp.policyId = ${alias}.id AND owner_rp.deleted_at IS NULL AND BINARY owner_r.role_name = :ownerPolicyRoleName)))`;
+export const ownerPolicyParams = (): { ownerPolicyName: string; ownerPolicyRoleName: string } => ({ ownerPolicyName: OWNER_POLICY_NAME, ownerPolicyRoleName: ROLES.SUPER_ADMIN });

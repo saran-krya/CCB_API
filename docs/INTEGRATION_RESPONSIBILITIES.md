@@ -33,6 +33,14 @@ platform's part (the **connection**) and the business's part (**how the system i
 Before this work **every** integration-source route — registering, field mapping, ownership rules, schedule, sync runs, history, conflict resolution — was `@Permission(PLATFORM_INTEGRATION_MANAGE)`: all of it was
 the platform administrator's and the business administrator had no access.
 
+> **Amendment (2026-11-27) — full access to the integration part includes the connection.** The business Integrations screens must not hide the *Connection* step (base URL + credentials, connection
+> test, webhook secret) behind a "managed by the platform administrator" notice. So **`INTEGRATION_SOURCE_MANAGE` now also carries the connection access of the INTEGRATION sources**: a holder enters and replaces
+> the connection of the sources it registers, runs a connection test, generates the webhook secret, sees whether credentials / a webhook secret are stored (never a value) and the connection health with the
+> technical error text. **`PLATFORM_INTEGRATION_MANAGE` is unchanged** (still a platform code no business policy can hold, still the way a platform-only administrator completes a connection), and the **`test_mock`
+> source stays the platform's own authority** (`IntegrationAccess.platform`). `INTEGRATION_SOURCE_VIEW` and `_SYNC` still reach no connection route. Where the table below says the business "never sees / cannot
+> set" the connection, read it as "unless it holds `INTEGRATION_SOURCE_MANAGE`". **Meter reading sources are NOT changed** (`READING_SOURCE_CONNECTION_MANAGE` / `READING_SOURCE_TEST` stay platform-only). No
+> migration, no seed change (the BUSINESS_ADMIN already holds `INTEGRATION_SOURCE_MANAGE`). Web: `useIntegrationAccess().canConnect` = either code, so the wizard / edit form / Connection tab open for it.
+
 ## 2. The line
 
 | | PLATFORM (`PLATFORM_INTEGRATION_MANAGE`) — SYSTEM_ADMIN, SUPER_ADMIN, or a platform role that holds it | BUSINESS (`INTEGRATION_SOURCE_VIEW / _MANAGE / _SYNC`) — BUSINESS_ADMIN, the SUPER_ADMIN (cross-scope), and the roles the BUSINESS_ADMIN delegates to |
@@ -64,15 +72,15 @@ The three codes were added because no existing code fits (the reading-source cod
   | `GET integration-sources`, `GET integration-sources/:id` | `INTEGRATION_SOURCE_VIEW`, `PLATFORM_INTEGRATION_MANAGE` (the service decides what each is shown) |
   | `POST integration-sources` (register), `DELETE :id` | `INTEGRATION_SOURCE_MANAGE` |
   | `PATCH :id` | `INTEGRATION_SOURCE_MANAGE`, `PLATFORM_INTEGRATION_MANAGE` (the service lets each change only its own fields) |
-  | `POST test-connection`, `POST :id/webhook-secret` | `PLATFORM_INTEGRATION_MANAGE` alone |
+  | `POST test-connection`, `POST :id/webhook-secret` | `INTEGRATION_SOURCE_MANAGE`, `PLATFORM_INTEGRATION_MANAGE` (amended 2026-11-27 — was `PLATFORM_INTEGRATION_MANAGE` alone; both routes are `SHARED` scope now, not `SYSTEM`) |
   | `POST :id/sync`, `POST sync-executions/:id/retry-failed`, `POST sync-records/:id/resolve-conflict` | `INTEGRATION_SOURCE_SYNC` alone |
   | `GET :id/sync-executions`, `GET sync-executions/:id`, `GET sync-executions/:id/records` | `INTEGRATION_SOURCE_VIEW` alone |
   | `POST :id/webhook/:entityType` (the sender's) | public — authenticated by its HMAC signature, unchanged |
 
-* **Access** is worked out once per request from the **live** permission set (`IntegrationAccessService` → `{ connection, business, businessRead }`; a role revoked a moment ago stops counting on the next request)
-  and passed to `IntegrationSourceService` / `SyncQueryService`, which enforce the field rules.
+* **Access** is worked out once per request from the **live** permission set (`IntegrationAccessService` → `{ connection, platform, business, businessRead }`; `platform` = `PLATFORM_INTEGRATION_MANAGE`, `business` = `INTEGRATION_SOURCE_MANAGE`, `connection` = either of those two; a role
+  revoked a moment ago stops counting on the next request) and passed to `IntegrationSourceService` / `SyncQueryService`, which enforce the field rules.
 * **Create** needs the business side. A connection (`authConfig`) from a caller without the connection permission → **403**; `enabled: true` while the connection is missing → **400** ("register it now, enable it
-  afterwards"); a source registered without a connection starts **switched off**. The `test_mock` source type cannot be registered or selected by a business-only caller (it feeds invented records into the master data).
+  afterwards"); a source registered without a connection starts **switched off**. The `test_mock` source type cannot be registered or selected without `PLATFORM_INTEGRATION_MANAGE` itself (it feeds invented records into the master data) — connection access through `INTEGRATION_SOURCE_MANAGE` does not unlock it.
 * **Update**: a caller without the connection permission cannot send `authConfig` (403); a caller without the business permission cannot change any business field (403, **naming the settings**, never a value) — only
   **resending the stored value** or a blank over a blank is not a change, and `enabled: false` is allowed (the stop), `enabled: true` is not. Switching a source **on** needs a complete connection (a stored base URL,
   or one supplied in the same request) — otherwise 400.

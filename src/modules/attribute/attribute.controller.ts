@@ -1,4 +1,4 @@
-import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
+import { ContextFromHeaderOnly, ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
 import { Body, Controller, Get, Param, ParseIntPipe, Patch, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
@@ -10,6 +10,8 @@ import { AttributeQueryDto, UpdateAttributeDto } from './dto/attribute.dto';
 @ApiBearerAuth()
 @ApiTags('Attributes')
 @RouteScope(ROUTE_SCOPE.SHARED)
+// `scope` in this controller's query is the ATTRIBUTE's scope (system | module), not an administration area: the guards read the active context from the X-CCB-Scope header alone.
+@ContextFromHeaderOnly()
 @Controller({ path: 'attributes', version: '1' })
 export class AttributeController {
   constructor(private readonly attributes: AttributeService) {}

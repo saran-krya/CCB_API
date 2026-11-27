@@ -264,52 +264,57 @@ describe('IamService — the PLATFORM and BUSINESS scopes', () => {
   });
 
   // ─────────────────────────────────────────────────────────────────────────────────────────────
-  describe('findAllResourcesWithActions — the policy editor is offered its own scope\'s resources', () => {
+  describe('findAllResourcesWithActions — the policy editor is offered its own scope\'s resources, bounded on the server', () => {
     const catalogue = [
       { id: 1, code: 'PLATFORM_ADMIN', name: 'Platform Administrators', displayOrder: 31 },
       { id: 2, code: 'LOV', name: 'Lookup Values', displayOrder: 9 },
       { id: 3, code: 'CUSTOMER', name: 'Customers', displayOrder: 11 },
       { id: 4, code: 'ROLE', name: 'Roles', displayOrder: 2 },
     ];
-
-    it('a platform policy editor lists the platform and common resources only — Roles included (a common resource), a business resource not', async () => {
+    // one active action per resource (a resource with no active action is not offered by either editor)
+    const activeActions = ['PLATFORM_ADMIN_VIEW', 'LOV_VIEW', 'VIEW_CUSTOMER', 'VIEW_ROLE'].map((code, index) => ({ id: index + 1, code, name: code, isActive: true }));
+    beforeEach(() => {
       resourcesRepo.find.mockResolvedValue(catalogue.map((resource) => ({ ...resource })));
+      actionsRepo.find.mockResolvedValue(activeActions);
+    });
 
+    it('a System policy editor lists the System and common resources only — Roles included (a common resource), a business resource not', async () => {
       const resources = await service.findAllResourcesWithActions(RBAC_SCOPE.SYSTEM);
 
       expect(resources.map((resource) => resource.code)).toEqual(['PLATFORM_ADMIN', 'LOV', 'ROLE']);
     });
 
-    it('a platform policy editor is NOT told its own platform resources are reserved — they are exactly what it offers', async () => {
-      resourcesRepo.find.mockResolvedValue(catalogue.map((resource) => ({ ...resource })));
+    it('a Business policy editor lists the business and common resources only — a System resource is NOT in the response at all (it is not left to the browser to hide it)', async () => {
+      const resources = await service.findAllResourcesWithActions(RBAC_SCOPE.BUSINESS);
 
-      const resources = await service.findAllResourcesWithActions(RBAC_SCOPE.SYSTEM);
-
-      expect(resources.map((resource) => [resource.code, resource.reservedForSuperAdmin])).toEqual([
-        ['PLATFORM_ADMIN', false],
-        ['LOV', false],
-        ['ROLE', false],
-      ]);
+      expect(resources.map((resource) => resource.code)).toEqual(['LOV', 'CUSTOMER', 'ROLE']);
+      expect(JSON.stringify(resources)).not.toContain('PLATFORM_ADMIN');
     });
 
-    it('a business policy editor lists everything and flags the platform resources as reserved, so it never offers them — Roles is not one of them', async () => {
-      resourcesRepo.find.mockResolvedValue(catalogue.map((resource) => ({ ...resource })));
-
-      const resources = await service.findAllResourcesWithActions();
-
-      expect(resources.map((resource) => [resource.code, resource.reservedForSuperAdmin])).toEqual([
-        ['PLATFORM_ADMIN', true],
-        ['LOV', false],
-        ['CUSTOMER', false],
-        ['ROLE', false],
-      ]);
+    it('the default (no scope named) is the Business list', async () => {
+      expect((await service.findAllResourcesWithActions()).map((resource) => resource.code)).toEqual(['LOV', 'CUSTOMER', 'ROLE']);
     });
 
     it('a resource row the catalogue no longer defines (the retired PLATFORM_ROLE / PLATFORM_POLICY twins, until the staged migration retires them) is offered to NO editor', async () => {
       resourcesRepo.find.mockResolvedValue([...catalogue, { id: 9, code: 'PLATFORM_ROLE', name: 'Platform Roles', displayOrder: 32 }, { id: 10, code: 'PLATFORM_POLICY', name: 'Platform Policies', displayOrder: 33 }].map((resource) => ({ ...resource })));
 
       expect((await service.findAllResourcesWithActions(RBAC_SCOPE.SYSTEM)).map((resource) => resource.code)).toEqual(['PLATFORM_ADMIN', 'LOV', 'ROLE']);
-      expect((await service.findAllResourcesWithActions(RBAC_SCOPE.BUSINESS)).map((resource) => resource.code)).toEqual(['PLATFORM_ADMIN', 'LOV', 'CUSTOMER', 'ROLE']);
+      expect((await service.findAllResourcesWithActions(RBAC_SCOPE.BUSINESS)).map((resource) => resource.code)).toEqual(['LOV', 'CUSTOMER', 'ROLE']);
+    });
+
+    it('a resource with no ACTIVE action is not offered (a statement needs at least one), and a resource id never appears twice', async () => {
+      actionsRepo.find.mockResolvedValue(activeActions.filter((action) => action.code !== 'VIEW_CUSTOMER'));
+      resourcesRepo.find.mockResolvedValue([...catalogue, { id: 4, code: 'ROLE', name: 'Roles', displayOrder: 2 }].map((resource) => ({ ...resource })));
+
+      expect((await service.findAllResourcesWithActions(RBAC_SCOPE.BUSINESS)).map((resource) => resource.code)).toEqual(['LOV', 'ROLE']);
+    });
+
+    it('every offered resource carries the actions it may be paired with — and the descriptive catalogue (what a policy\'s statements are named from) is not scope-filtered', async () => {
+      const offered = await service.findAllResourcesWithActions(RBAC_SCOPE.BUSINESS);
+      expect(offered.find((resource) => resource.code === 'CUSTOMER')?.availableActions.map((action) => action.code)).toEqual(['VIEW_CUSTOMER']);
+
+      const everything = await service.findCatalogueWithActions();
+      expect(everything.map((resource) => resource.code)).toEqual(['PLATFORM_ADMIN', 'LOV', 'CUSTOMER', 'ROLE']);
     });
   });
 
@@ -338,8 +343,15 @@ describe('IamService — the PLATFORM and BUSINESS scopes', () => {
       await expect(service.findAllResources(systemAdministrator())).resolves.toEqual(rows);
     });
 
-    it('serves the SUPER_ADMIN, which reaches both areas through its fixed role', async () => {
+    it('serves the SUPER_ADMIN while it works in the SYSTEM context (the context its request names, System when it names none)', async () => {
       await expect(service.findAllResources(superAdministrator())).resolves.toEqual(rows);
+      await expect(service.findAllResources(actorFrom({ sub: 1, roleName: 'SUPER_ADMIN', roleNames: ['SUPER_ADMIN'], roleIds: [SUPER_ADMIN], type: 'staff' } as never, RBAC_SCOPE.SYSTEM))).resolves.toEqual(rows);
+    });
+
+    it('refuses the SUPER_ADMIN in the BUSINESS context: it works in one area at a time, and the System permission catalogue is not the business area\'s to read', async () => {
+      const inBusiness = actorFrom({ sub: 1, roleName: 'SUPER_ADMIN', roleNames: ['SUPER_ADMIN'], roleIds: [SUPER_ADMIN], type: 'staff' } as never, RBAC_SCOPE.BUSINESS);
+      await expect(service.findAllResources(inBusiness)).rejects.toThrow(new ForbiddenException(CATALOGUE_SYSTEM_ONLY_MESSAGE));
+      expect(resourcesRepo.find).not.toHaveBeenCalled();
     });
 
     it('serves the system itself and an internal caller with no viewer (unbounded)', async () => {

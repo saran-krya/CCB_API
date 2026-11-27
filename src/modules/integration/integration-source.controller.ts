@@ -15,10 +15,11 @@ import { SyncQueryService } from './sync/sync-query.service';
  * Registered external data sources (EPMS / PMS / ERP / CRM) for Community / Property / Unit master data, split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md). There is no
  * class-level rule: EVERY route names the permission it needs, so access follows the permission and nothing else.
  *   - INTEGRATION_SOURCE_VIEW / _MANAGE (and _SYNC, on the sync routes) — the BUSINESS side (BUSINESS_ADMIN and the roles it creates): register a source and own how it is used — entities,
- *     field mapping, ownership rules, direction, schedule, enabling, deleting.
+ *     field mapping, ownership rules, direction, schedule, enabling, deleting. INTEGRATION_SOURCE_MANAGE is full access to the integration part, so it ALSO reaches the connection routes
+ *     (connection test, webhook secret) and enters the connection of its sources — the Connection step is not hidden from it.
  *   - PLATFORM_INTEGRATION_MANAGE — the PLATFORM side (SUPER_ADMIN, or a platform role that holds it): the CONNECTION — base URL and credentials, the webhook secret, connection tests, connection
  *     health. A platform caller reads the registered list (name, type, state, whether a connection is entered) and completes the connection of a source the business registered; it registers
- *     nothing and changes no business setting (except switching a source off).
+ *     nothing and changes no business setting (except switching a source off). Only the test source is the platform's alone.
  * Which field belongs to whom is decided by IntegrationSourceService from the caller's `access`, worked out here once per request from the live permission set. Nothing here ever returns
  * a credential: `authConfig` is write-only, and a caller without the connection permission is not even told whether credentials exist (only whether a connection has been entered).
  */
@@ -50,9 +51,8 @@ export class IntegrationSourceController {
   }
 
   @Post('test-connection')
-  @Permission(ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
-  @ApiOperation({ summary: 'Real reachability check against the given connection details (not a saved source). SSRF-guarded. Platform administrator only.' })
-  @RouteScope(ROUTE_SCOPE.SYSTEM)
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({ summary: 'Real reachability check against the given connection details (not a saved source). SSRF-guarded. The platform administrator, or full access to the integration part.' })
   async testConnection(@Body() dto: TestConnectionDto, @CurrentUser() user?: AuthenticatedUser) {
     return this.sources.testConnection(dto, await this.access.of(user));
   }
@@ -68,7 +68,7 @@ export class IntegrationSourceController {
 
   @Post()
   @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE)
-  @ApiOperation({ summary: 'Register a new data source (business). The connection is completed by the platform administrator.' })
+  @ApiOperation({ summary: 'Register a new data source (business). The connection can be entered with it (full access to the integration part) or completed later by the platform administrator.' })
   @RouteScope(ROUTE_SCOPE.BUSINESS)
   async create(@Body() dto: CreateIntegrationSourceDto, @CurrentUser() user?: AuthenticatedUser) {
     return this.sources.create(dto, user?.sub, await this.access.of(user));
@@ -76,7 +76,7 @@ export class IntegrationSourceController {
 
   @Patch(':id')
   @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
-  @ApiOperation({ summary: 'Update a data source: the business settings (business) or the connection (platform administrator). The built-in Manual source can never be disabled.' })
+  @ApiOperation({ summary: 'Update a data source: the business settings (business) and the connection (full access to the integration part, or the platform administrator). The built-in Manual source can never be disabled.' })
   async update(@Param('id', ParseIntPipe) id: number, @Body() dto: UpdateIntegrationSourceDto, @CurrentUser() user?: AuthenticatedUser) {
     const access = await this.access.of(user);
     const [view] = await this.withHealth([await this.sources.update(id, dto, user?.sub, access)], access);
@@ -92,9 +92,8 @@ export class IntegrationSourceController {
   }
 
   @Post(':id/webhook-secret')
-  @Permission(ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
-  @ApiOperation({ summary: 'Issue a brand-new webhook secret for this source, returned in plain text exactly once. Platform administrator only.' })
-  @RouteScope(ROUTE_SCOPE.SYSTEM)
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({ summary: 'Issue a brand-new webhook secret for this source, returned in plain text exactly once. The platform administrator, or full access to the integration part.' })
   async regenerateWebhookSecret(@Param('id', ParseIntPipe) id: number, @CurrentUser() user?: AuthenticatedUser) {
     return this.sources.regenerateWebhookSecret(id, user?.sub, await this.access.of(user));
   }

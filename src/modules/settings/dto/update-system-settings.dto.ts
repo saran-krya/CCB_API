@@ -20,10 +20,10 @@ export class GeneralSettingsDto {
   @IsIn(SIDEBAR_STATES)
   defaultSidebarState?: string;
 
-  @ApiPropertyOptional({ description: 'The primary brand colour as #RRGGBB; the web app derives every hover, pressed and light / dark shade from it', example: '#0071DF' })
+  @ApiPropertyOptional({ description: 'The primary brand colour as #RRGGBB; the web app derives every hover, pressed and light / dark shade from it', example: '#0B6E99' })
   @IsOptional()
   @IsString()
-  @Matches(BRAND_COLOR_PATTERN, { message: 'brandColor must be a hex colour written as #RRGGBB, for example #0071DF' })
+  @Matches(BRAND_COLOR_PATTERN, { message: 'brandColor must be a hex colour written as #RRGGBB, for example #0B6E99' })
   brandColor?: string;
 }
 

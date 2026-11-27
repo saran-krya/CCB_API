@@ -7,6 +7,7 @@ import { AUTHENTICATED_KEY } from '../decorators/authenticated.decorator';
 import { BUSINESS_ONLY_KEY } from '../decorators/business-only.decorator';
 import { isAdministratorRoleName, isSystemProtectedRoleName } from '../security/administrator-roles';
 import { activeContextOf } from '../security/route-scope';
+import { CONTEXT_FROM_HEADER_ONLY_KEY } from '../decorators/route-scope.decorator';
 import { ALLOW_PENDING_PASSWORD_CHANGE_KEY } from '../decorators/allow-pending-password-change.decorator';
 import { STAFF_PERMISSION_KEY } from '../decorators/staff-permission.decorator';
 import { AuthenticatedUser, AuthPrincipal } from '../../auth/interfaces/authenticated-user.interface';
@@ -51,9 +52,10 @@ export class PermissionGuard implements CanActivate {
 
     // The active context this request names (`X-CCB-Scope` header or `?scope=system|business`) is recorded on a STAFF principal so actorFrom() can hand it to the one identity allowed to choose — the
     // SUPER_ADMIN, which works in both scopes. For anybody else actorFrom() drops it, and it grants nothing here: authorization below is by permission and role, exactly as before. (A missing or
-    // invalid context is recorded as none; RouteScopeGuard, which runs after this guard, is what refuses the SUPER_ADMIN's request for it.)
+    // invalid context is recorded as none; RouteScopeGuard, which runs after this guard, is what refuses the SUPER_ADMIN's request for it.) It is read exactly as RouteScopeGuard reads it — on a
+    // @ContextFromHeaderOnly route (the attribute list, whose own `?scope=` is not an area) from the header alone — so the two guards never see different contexts.
     if (user.type !== PRINCIPAL_TYPE.CUSTOMER) {
-      const named = activeContextOf(request);
+      const named = activeContextOf(request, this.reflector.getAllAndOverride<boolean>(CONTEXT_FROM_HEADER_ONLY_KEY, targets) === true);
       user.requestedScope = named.status === 'ok' ? named.scope : undefined;
     }
 

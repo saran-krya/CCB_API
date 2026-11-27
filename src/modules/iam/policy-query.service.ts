@@ -13,7 +13,7 @@ import { applySort } from '../../common/utils/sort.util';
 import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { Actor, workingScope } from '../../common/security/actor';
-import { ADMINISTRATOR_ROLES, OWNER_POLICY_NAME, SYSTEM_PROTECTED_ROLE_NAMES, PREDEFINED_ROLE_NAMES } from '../../common/security/administrator-roles';
+import { ADMINISTRATOR_ROLES, ownerPolicyParams, ownerPolicySql, SYSTEM_PROTECTED_ROLE_NAMES, PREDEFINED_ROLE_NAMES } from '../../common/security/administrator-roles';
 import { ACTOR_KIND } from '../../common/constants/auth.constants';
 import { RBAC_SCOPE } from '../../common/constants/rbac-scope.constants';
 import { RbacScopeService } from './rbac-scope.service';
@@ -56,7 +56,8 @@ export class PolicyQueryService {
    *  administrator the scope the request names (`?scope=`; the PLATFORM policies when it names none). No viewer (an internal caller) filters nothing. */
   private async applyPolicyScope(qb: SelectQueryBuilder<Policy>, viewer: Actor | undefined): Promise<void> {
     // The owner's system policy ("SUPER_ADMIN Policy") is part of the SUPER_ADMIN's fixed identity, not a policy IAM manages: no signed-in user is listed it, a super administrator included.
-    if (viewer !== undefined && viewer.kind === ACTOR_KIND.USER) qb.andWhere('BINARY policy.name <> :ownerPolicyName', { ownerPolicyName: OWNER_POLICY_NAME });
+    // (recognised by name, or — for an installation that kept the pre-rename name, "GLOBAL_ADMIN Policy" — as the system policy attached to the exact SUPER_ADMIN role: ownerPolicySql)
+    if (viewer !== undefined && viewer.kind === ACTOR_KIND.USER) qb.andWhere(`NOT ${ownerPolicySql('policy')}`, ownerPolicyParams());
     if (!this.rbacScope || viewer === undefined) return;
     const wanted = workingScope(viewer);
     if (wanted === undefined) return;

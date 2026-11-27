@@ -227,7 +227,7 @@ export class AccountInvitationService implements CustomerInvitationIssuer {
    */
   async inviteStaff(dto: InviteStaffDto, principal: AuthenticatedUser, options: { provisioning?: boolean } = {}): Promise<InviteStaffResult> {
     await this.assertMayInviteStaff(principal, ACTION_CODES.CREATE_USER);
-    // `provisioning` is passed by one caller only — the Setup (SetupService.createBusinessAdmin / createAdditionalBusinessAdmin / createSystemAdmin), where the super administrator brings an initial
+    // `provisioning` is passed by one caller only — the Setup (SetupService.createBusinessAdmin / createAdditionalBusinessAdmin), where the super administrator brings an initial
     // administrator into being: the account is then created by the system on its behalf (the role is the one the API chose, never the administrator's). A request never carries it (the route passes
     // nothing), so a signed-in administrator creating a user in any other way is held to the roles it may grant (UserService.assertMayGrant): a platform-ONLY administrator platform roles
     // only, a business administrator business roles, the super administrator either scope's — never a mix.

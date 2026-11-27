@@ -32,7 +32,7 @@ import {
   PropertyQueryDto,
   UpdatePropertyDto,
 } from './dto/create-property.dto';
-import { PropertyDetailDto, PropertyListDto } from './dto/property-response.dto';
+import { PropertyDetailDto, PropertyListDto, PropertyStatsDto } from './dto/property-response.dto';
 import { Property, PropertyStatus, PropertyType } from './entities/property.entity';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
@@ -103,6 +103,24 @@ export class PropertyService {
 
       return saved;
     });
+  }
+
+  /** The Properties list's statistics: how many properties there are in all and of each type. Plain counts — no business rule — of the same rows GET /properties lists (the repository leaves
+   *  soft-deleted ones out), so a figure on the cards can never disagree with the list. */
+  async getStats(): Promise<PropertyStatsDto> {
+    const rows = await this.properties
+      .createQueryBuilder('p')
+      .select('p.propertyType', 'propertyType')
+      .addSelect('COUNT(*)', 'count')
+      .groupBy('p.propertyType')
+      .getRawMany<{ propertyType: string; count: string }>();
+    const countOf = (type: PropertyType) => Number(rows.find((row) => row.propertyType === type)?.count ?? 0);
+    return {
+      totalProperties: rows.reduce((sum, row) => sum + Number(row.count), 0),
+      residentialProperties: countOf(PropertyType.RESIDENTIAL),
+      commercialProperties: countOf(PropertyType.COMMERCIAL),
+      mixedProperties: countOf(PropertyType.MIXED),
+    };
   }
 
   async findAll(query: PropertyQueryDto) {

@@ -7,6 +7,7 @@ import { Public } from '../decorators/public.decorator';
 import { Authenticated } from '../decorators/authenticated.decorator';
 import { CustomerAccessible } from '../decorators/customer-accessible.decorator';
 import { BusinessOnly } from '../decorators/business-only.decorator';
+import { ContextFromHeaderOnly } from '../decorators/route-scope.decorator';
 import { RolePermissionsService } from '../../modules/role-permissions/role-permissions.service';
 
 // Isolated tests for PermissionGuard: STAFF authorization is DENY-BY-DEFAULT (a route needs an explicit rule),
@@ -30,6 +31,11 @@ class ProbeController {
   @BusinessOnly()
   @Authenticated()
   businessData() {}
+
+  /** An @Authenticated list whose own `?scope=` is the ATTRIBUTE scope, not an administration area (the shape of GET /attributes). */
+  @ContextFromHeaderOnly()
+  @Authenticated()
+  attributeList() {}
 
   @Roles('SUPER_ADMIN')
   rootOnly() {}
@@ -337,5 +343,34 @@ describe('PermissionGuard — deny-by-default, live multi-role authorization', (
     rolesHaveAnyAction.mockRejectedValue(new Error('database unavailable'));
 
     await expect(guard.canActivate(contextFor('edit', staff()))).rejects.toThrow('database unavailable');
+  });
+
+  describe('the active context it records on the staff principal — read exactly as RouteScopeGuard reads it', () => {
+    const contextWith = (handlerName: string, user: unknown, request: { headers?: Record<string, unknown>; query?: Record<string, unknown> }): ExecutionContext =>
+      ({
+        getHandler: () => (ProbeController.prototype as unknown as Record<string, () => void>)[handlerName],
+        getClass: () => ProbeController,
+        switchToHttp: () => ({ getRequest: () => ({ user, ...request }) }),
+      }) as unknown as ExecutionContext;
+
+    const recorded = async (handlerName: string, request: { headers?: Record<string, unknown>; query?: Record<string, unknown> }) => {
+      const user = staff();
+      await guard.canActivate(contextWith(handlerName, user, request));
+      return (user as { requestedScope?: string }).requestedScope;
+    };
+
+    it('an ordinary route: the header, the query, or both when they agree — none when they disagree or the query is no area', async () => {
+      expect(await recorded('selfService', { headers: { 'x-ccb-scope': 'business' } })).toBe('BUSINESS');
+      expect(await recorded('selfService', { query: { scope: 'system' } })).toBe('SYSTEM');
+      expect(await recorded('selfService', { headers: { 'x-ccb-scope': 'business' }, query: { scope: 'business' } })).toBe('BUSINESS');
+      expect(await recorded('selfService', { headers: { 'x-ccb-scope': 'business' }, query: { scope: 'system' } })).toBeUndefined();
+      expect(await recorded('selfService', { headers: { 'x-ccb-scope': 'business' }, query: { scope: 'module' } })).toBeUndefined();
+    });
+
+    it('a @ContextFromHeaderOnly route: the header alone — its own ?scope= (the attribute scope) is never read', async () => {
+      expect(await recorded('attributeList', { headers: { 'x-ccb-scope': 'business' }, query: { scope: 'module' } })).toBe('BUSINESS');
+      expect(await recorded('attributeList', { headers: { 'x-ccb-scope': 'business' }, query: { scope: 'system' } })).toBe('BUSINESS');
+      expect(await recorded('attributeList', { query: { scope: 'system' } })).toBeUndefined();
+    });
   });
 });

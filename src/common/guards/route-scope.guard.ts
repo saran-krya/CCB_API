@@ -1,7 +1,7 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable, Logger } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
-import { ROUTE_SCOPE_KEY, RouteScopeKind } from '../decorators/route-scope.decorator';
+import { CONTEXT_FROM_HEADER_ONLY_KEY, ROUTE_SCOPE_KEY, RouteScopeKind } from '../decorators/route-scope.decorator';
 import { AuthPrincipal } from '../../auth/interfaces/authenticated-user.interface';
 import { PRINCIPAL_TYPE } from '../constants/auth.constants';
 import { actorFrom, workingScope } from '../security/actor';
@@ -52,7 +52,8 @@ export class RouteScopeGuard implements CanActivate {
       routeScope: this.reflector.getAllAndOverride<RouteScopeKind | undefined>(ROUTE_SCOPE_KEY, targets),
       superAdmin,
       ownScope,
-      context: activeContextOf(request),
+      // A route whose own `?scope=` is not an area (the attribute list's attribute scope) names its context in the header alone — @ContextFromHeaderOnly. Every other route reads both carriers.
+      context: activeContextOf(request, this.reflector.getAllAndOverride<boolean>(CONTEXT_FROM_HEADER_ONLY_KEY, targets) === true),
     });
     if (decision.allowed) return true;
 

@@ -95,9 +95,9 @@ export interface SystemAdminProvisionOptions {
  * (docs/PLATFORM_RBAC.md). SYSTEM_ADMIN is the platform's own administrator: System Administration only — platform and common permissions, never a business one. It is the mirror of
  * BusinessAdminProvisioningService, rule for rule:
  *
- *   - used on every start (after the catalogue and SUPER_ADMIN's grants are in step), so the role and its grants always exist and are complete, by the "Create System Administrator" flow
- *     (System Administration → System users), and by the INITIAL SETUP (modules/setup) — both auto-assign the role this service guarantees, and the setup reads `status()` to verify it
- *     (role, system policy, permissions) before it creates the account;
+ *   - used on every start (after the catalogue and SUPER_ADMIN's grants are in step), so the role and its grants always exist and are complete, and by the "Create System Administrator" flow
+ *     (System Administration → System users), which auto-assigns the role this service guarantees. The INITIAL SETUP (modules/setup) does not use it: a system administrator is not part of
+ *     the setup, so none is asked for there;
  *   - IDEMPOTENT: every step is find-or-create / compare-and-write on a natural key (the role's exact name, the policy's name, the (role, policy) pair), so a second start or a retry reuses what is
  *     there and never duplicates a role, a policy, a statement or an attachment — one transaction, the role and its grants appear together or not at all;
  *   - it NEVER silently widens an existing role: a role that already carries the exact name but is not system-managed (an ordinary role somebody created with that name before the name was reserved)
@@ -126,8 +126,8 @@ export class SystemAdminProvisioningService {
   }
 
   /**
-   * Read-only: whether the role exists, whether it is system-managed (carries the system policy), how many DISTINCT permissions that policy grants (`permissionCount` — the initial setup
-   * refuses to hand the role to an account while it grants none) and how many accounts hold the role.
+   * Read-only: whether the role exists, whether it is system-managed (carries the system policy), how many DISTINCT permissions that policy grants (`permissionCount` — a role whose
+   * policy grants none is not ready to be handed to an account) and how many accounts hold the role.
    */
   async status(manager: EntityManager = this.dataSource.manager): Promise<SystemAdminStatus> {
     const { role } = await this.findRole(manager);

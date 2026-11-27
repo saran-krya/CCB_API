@@ -8,26 +8,32 @@ import { INTEGRATION_ACCESS_MESSAGE } from './integration.constants';
  *   - the PLATFORM administrator (PLATFORM_INTEGRATION_MANAGE) owns the CONNECTION — where the source connects and how securely: the base URL and credentials (`authConfig`, one encrypted
  *     blob), the webhook secret, connection tests, connection health and the technical error text. It can also switch a source OFF (a security stop), never on;
  *   - the BUSINESS administrator (INTEGRATION_SOURCE_VIEW / _MANAGE / _SYNC) owns everything else — registration, name / type, supported entities, field mapping, ownership rules, direction,
- *     schedule, enabling, sync runs, history and the reconciliation of conflicts.
+ *     schedule, enabling, sync runs, history and the reconciliation of conflicts;
+ *   - whoever holds INTEGRATION_SOURCE_MANAGE ("full access to the integration part") ALSO works with the connection of the sources it registers, so the Connection step is never hidden from it —
+ *     only the test source stays the platform's alone.
  *
  * The caller's access is worked out ONCE per request from the LIVE permission set (a role revoked a moment ago stops counting on the next request — `IntegrationAccessService`, in its own file so
  * these pure helpers stay free of the permission engine) and passed to the service, which enforces the field rules — so the rule holds below the route, not only on it.
  */
 export interface IntegrationAccess {
-  /** PLATFORM_INTEGRATION_MANAGE: may enter the connection, run a connection test, generate the webhook secret, switch a source off, and read the technical error text. */
+  /** PLATFORM_INTEGRATION_MANAGE or INTEGRATION_SOURCE_MANAGE: may enter the connection, run a connection test, generate the webhook secret, and read the technical error text. */
   connection: boolean;
+  /** PLATFORM_INTEGRATION_MANAGE itself, whatever else is held: the platform administrator's own authority — the test source, which only it may register or select. */
+  platform: boolean;
   /** INTEGRATION_SOURCE_MANAGE: may register a source and change its business settings, switch it on, delete it. */
   business: boolean;
   /** Any INTEGRATION_SOURCE_* code: may SEE the business settings and the sync history. The platform administrator holds none of them, so it is shown the registered list only. */
   businessRead: boolean;
 }
 
-/** The business administrator, and any role it delegates to: the business settings, never the connection. */
-export const BUSINESS_ACCESS: IntegrationAccess = Object.freeze({ connection: false, business: true, businessRead: true });
+/** The business settings WITHOUT the connection: what a caller that is not allowed to see technical detail gets (sync history for a read-only role, and the fixtures that pin the rules). */
+export const BUSINESS_ACCESS: IntegrationAccess = Object.freeze({ connection: false, platform: false, business: true, businessRead: true });
 /** The platform administrator: the connection, never the business settings. */
-export const PLATFORM_ACCESS: IntegrationAccess = Object.freeze({ connection: true, business: false, businessRead: false });
+export const PLATFORM_ACCESS: IntegrationAccess = Object.freeze({ connection: true, platform: true, business: false, businessRead: false });
+/** The business administrator with full access to the integration part (INTEGRATION_SOURCE_MANAGE): the business settings and the connection, but not the platform's own authority. */
+export const BUSINESS_FULL_ACCESS: IntegrationAccess = Object.freeze({ connection: true, platform: false, business: true, businessRead: true });
 /** A caller that holds both kinds of permission (only possible for an account that is deliberately given both), and what internal callers that already did their own checks use. */
-export const FULL_ACCESS: IntegrationAccess = Object.freeze({ connection: true, business: true, businessRead: true });
+export const FULL_ACCESS: IntegrationAccess = Object.freeze({ connection: true, platform: true, business: true, businessRead: true });
 
 /** The settings a platform-only caller may NOT change. Everything a source carries except the connection is a business setting. */
 export const BUSINESS_FIELDS = [

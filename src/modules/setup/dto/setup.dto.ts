@@ -24,13 +24,13 @@ export class InitialSuperAdminDto extends SetupPersonDto {
   password!: string;
 }
 
-/** The corrected e-mail address of an initial administrator (system or business) whose invitation was cancelled. Validated exactly like the address of Create User. */
+/** The corrected e-mail address of the initial business administrator whose invitation was cancelled. Validated exactly like the address of Create User. */
 export class ChangeAdministratorEmailDto extends PickType(CreateUserDto, ['email'] as const) {}
 
 /**
- * What BOTH initial administrators (the system administrator and the business administrator) are created with: the person, and how they get access. Neither has a role field — the API
- * chooses the predefined role itself. Without a `password` the account is created inactive and invited by e-mail (it becomes active when its owner accepts); with one, it is created active
- * with that temporary password and must replace it at its first sign-in (for an installation without e-mail).
+ * What a business administrator is created with: the person, and how they get access. There is no role field — the API chooses the predefined role itself. Without a `password` the
+ * account is created inactive and invited by e-mail (it becomes active when its owner accepts); with one, it is created active with that temporary password and must replace it at its
+ * first sign-in (for an installation without e-mail).
  */
 class SetupAdministratorDto extends SetupPersonDto {
   @ApiPropertyOptional({ minLength: PASSWORD_MIN_LENGTH, maxLength: PASSWORD_MAX_BYTES, description: `Temporary password — leave out to send an invitation instead. ${PASSWORD_POLICY_MESSAGE}` })
@@ -43,13 +43,6 @@ class SetupAdministratorDto extends SetupPersonDto {
   @IsString()
   language?: 'en' | 'ar';
 }
-
-/**
- * The initial SYSTEM_ADMIN — the platform's own administrator, created by SUPER_ADMIN. The role is NOT chosen and no policy is: the API verifies (or provisions) the predefined, protected SYSTEM_ADMIN
- * role with its system-managed policy and assigns that role — nothing else. There is deliberately no `roleIds` and no way to confirm an existing role: a role that already carries the name without
- * being system-managed is refused, never adopted (it would hand its holders the platform permissions).
- */
-export class CreateSystemAdminDto extends SetupAdministratorDto {}
 
 /**
  * The initial BUSINESS_ADMIN, created by SUPER_ADMIN. The role is NOT chosen: the API finds or creates the predefined BUSINESS_ADMIN role and assigns

@@ -1,6 +1,6 @@
 import { SelectQueryBuilder } from 'typeorm';
 import { ROLES } from '../../../common/constants/global';
-import { OWNER_POLICY_NAME } from '../../../common/security/administrator-roles';
+import { ownerPolicyParams, ownerPolicySql } from '../../../common/security/administrator-roles';
 import { Policy } from '../../iam/entities/policy.entity';
 import { Role } from '../../role/entities/role.entity';
 import { User } from '../../user/entities/user.entity';
@@ -14,6 +14,14 @@ import { SearchAuthContext, SearchIamScope } from '../interfaces/search-provider
  * A caller whose scope is not given is treated as a business caller (the safe answer: nothing of the platform leaks).
  */
 export const iamScopeOf = (context?: SearchAuthContext): SearchIamScope => context?.iamScope ?? 'business';
+
+/**
+ * The CANONICAL address of a user / role / policy page in the caller's own administration area — /system/** for a System caller, /business/** for a Business one (the SUPER_ADMIN's context follows the
+ * address). A result used to link to the legacy /system-admin/** page, which now redirects to System Administration for everybody: a business administrator's hit would have opened the System area.
+ * A caller with no single area ('cross') is the SUPER_ADMIN without a context, whom the scope rules default to System.
+ */
+export const iamPageUrl = (context: SearchAuthContext | undefined, kind: 'users' | 'roles' | 'policies', id: number): string =>
+  `${iamScopeOf(context) === 'business' ? '/business' : '/system'}/${kind}/view/${id}`;
 
 const SYSTEM_ADMIN_POLICY_NAME = `${ROLES.SYSTEM_ADMIN} Policy`;
 
@@ -37,7 +45,7 @@ export function applyRoleSearchScope(qb: SelectQueryBuilder<Role>, context?: Sea
 
 /** Keeps the policies the caller is not entitled to find OUT of a policy search. */
 export function applyPolicySearchScope(qb: SelectQueryBuilder<Policy>, context?: SearchAuthContext): void {
-  qb.andWhere('BINARY policy.name <> :ownerPolicyName', { ownerPolicyName: OWNER_POLICY_NAME });
+  qb.andWhere(`NOT ${ownerPolicySql('policy')}`, ownerPolicyParams());
   const scope = iamScopeOf(context);
   const ids = [...(context?.systemPolicyIds ?? [])];
   if (scope === 'business') {

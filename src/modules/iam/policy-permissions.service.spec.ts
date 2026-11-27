@@ -7,7 +7,7 @@ describe('PolicyPermissionsService', () => {
   let service: PolicyPermissionsService;
   let policiesRepo: { exist: jest.Mock };
   let statementsRepo: { find: jest.Mock; findOne: jest.Mock };
-  let iam: { findAllResourcesWithActions: jest.Mock };
+  let iam: { findCatalogueWithActions: jest.Mock };
 
   const action = (code: string, name: string, accessLevel: 'read' | 'write' | 'permissions') => ({
     code,
@@ -43,7 +43,7 @@ describe('PolicyPermissionsService', () => {
       find: jest.fn().mockResolvedValue(statements),
       findOne: jest.fn(async ({ where }: { where: { resourceId: number } }) => statements.find((s) => s.resourceId === where.resourceId) ?? null),
     };
-    iam = { findAllResourcesWithActions: jest.fn().mockResolvedValue(catalog) };
+    iam = { findCatalogueWithActions: jest.fn().mockResolvedValue(catalog) };
     service = new PolicyPermissionsService(policiesRepo as any, statementsRepo as any, iam as any);
   });
 
@@ -114,7 +114,7 @@ describe('PolicyPermissionsService', () => {
     });
 
     it('still lists the policy\'s own resources when the catalogue is unavailable', async () => {
-      iam.findAllResourcesWithActions.mockResolvedValue([]);
+      iam.findCatalogueWithActions.mockResolvedValue([]);
       const result = await service.listResources(5, resourceQuery());
       expect(result.items).toHaveLength(3);
       expect(result.meta.totalCount).toBe(3);
