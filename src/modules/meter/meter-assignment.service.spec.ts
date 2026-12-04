@@ -24,12 +24,12 @@ class FakeDb {
 
   /** A master meter (active unless told otherwise). A sub meter is under master meter 1 unless it is given another. */
   master(id: number, over: Record<string, unknown> = {}): any {
-    const mm = { id, businessCode: `MM-${id}`, status: MeterStatus.ACTIVE, ...over };
+    const mm = { id, masterMeterCode: `MM-${id}`, status: MeterStatus.ACTIVE, ...over };
     this.masters.set(id, mm);
     return mm;
   }
   meter(id: number, over: Record<string, unknown> = {}): any {
-    const m = { id, businessCode: `SMT-${id}`, status: MeterStatus.ACTIVE, property: TOWER_A, unit: null, masterMeter: this.masters.get(1) ?? this.master(1), ...over };
+    const m = { id, subMeterCode: `SMT-${id}`, status: MeterStatus.ACTIVE, property: TOWER_A, unit: null, masterMeter: this.masters.get(1) ?? this.master(1), ...over };
     this.meters.set(id, m);
     return m;
   }

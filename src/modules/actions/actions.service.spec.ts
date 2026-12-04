@@ -143,17 +143,17 @@ describe('ActionsService audit trail', () => {
   });
 
   describe('system actions are protected — authorization depends on their exact code', () => {
-    // VIEW_CUSTOMER is seeded; IMPORT_CENTER_VIEW is one a guard checks too. Both must be system actions.
+    // VIEW_CUSTOMER is seeded; METER_VIEW is one a guard checks too. Both must be system actions.
     const system = (code: string, name = 'Some seeded name') => ({ id: 7, name, code, screenId: 10, parentActionId: null, isActive: true }) as Action;
 
     it('the protected set is every seeded action code plus every code the Resource catalog maps — nothing less', () => {
       const expected = new Set([...ACTIONS.map((a) => a.code), ...Object.keys(ACTION_TO_RESOURCE_CODE)]);
       expect(expected.size).toBeGreaterThan(50);
       expect(expected.has('VIEW_CUSTOMER')).toBe(true);
-      expect(expected.has('IMPORT_CENTER_VIEW')).toBe(true);
+      expect(expected.has('METER_VIEW')).toBe(true);
     });
 
-    it.each(['VIEW_CUSTOMER', 'CREATE_USER', 'EDIT_USER', 'DELETE_USER', 'VIEW_ROLE', 'RESET_USER_PASSWORD', 'IMPORT_CENTER_VIEW'])(
+    it.each(['VIEW_CUSTOMER', 'CREATE_USER', 'EDIT_USER', 'DELETE_USER', 'VIEW_ROLE', 'RESET_USER_PASSWORD', 'METER_VIEW'])(
       '%s cannot be renamed (code or name), moved to another screen, deactivated or deleted — 409, nothing saved, nothing audited',
       async (code) => {
         actionRepo.findOne.mockResolvedValue(system(code));

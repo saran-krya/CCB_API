@@ -12,6 +12,11 @@ export const BUSINESS_APPROVAL_ACTION_CODES: ReadonlySet<string> = new Set([
   ACTION_CODES.APPROVE_REGISTRATION_REQUEST,
   ACTION_CODES.REJECT_REGISTRATION_REQUEST,
   ACTION_CODES.METER_READING_APPROVE,
+  // the senior approval of a HIGH / CRITICAL risk reading, the verification of a meter reset / roll-over, and the approval of a post-billing adjustment: decisions that move money or the
+  // figures it is built on, so — like every approval — never the SUPER_ADMIN's (separation of duties)
+  ACTION_CODES.METER_READING_APPROVE_HIGH_RISK,
+  ACTION_CODES.METER_EVENT_VERIFY,
+  ACTION_CODES.BILL_ADJUSTMENT_APPROVE,
 ]);
 
 /**

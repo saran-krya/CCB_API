@@ -2,6 +2,7 @@ import { MeterReading } from '../sftp/entities/meter-reading.entity';
 import { DEFAULT_READING_CHECK_SETTINGS } from '../sftp/reading-checks';
 import { ValidationService } from '../sftp/validation.service';
 import { ReadingIngestionCoreService } from '../reading-ingestion/reading-ingestion-core.service';
+import { billCoverageQueryBuilder, neutralCheckContext } from '../reading-ingestion/reading-ingestion-testspec';
 import { MappingConfig } from '../reading-ingestion/mapping/mapping.types';
 import { standardFileMapping } from '../reading-ingestion/mapping/mapping-validator';
 import { RawBatch } from '../reading-ingestion/raw-payload.service';
@@ -22,11 +23,14 @@ describe('ReadingSourcePipelineService', () => {
   let readingsFind: jest.Mock;
   let resolution: { map: Map<string, string>; ambiguous: Set<string> };
   let pipeline: ReadingSourcePipelineService;
-  const source = (mapping: MappingConfig | null) => ({ id: 3, code: 'rest-1', timezone: 'Asia/Dubai', isLegacy: false, mapping }) as never;
+  /** The unlinked readings the source already holds (what the lookup of held readings finds). */
+  let heldRows: Array<{ meterId: string; readingDate: string; readingValue: string | null }>;
+  const source = (mapping: MappingConfig | null, expectation: Record<string, unknown> | null = null) => ({ id: 3, code: 'rest-1', timezone: 'Asia/Dubai', isLegacy: false, mapping, expectation }) as never;
 
   beforeEach(() => {
     stored = [];
     existing = [];
+    heldRows = [];
     recordKind = 'new';
     recorded = [];
     finished = [];
@@ -39,15 +43,22 @@ describe('ReadingSourcePipelineService', () => {
       finish: jest.fn(async (_p: unknown, patch: Record<string, unknown>) => void finished.push(patch)),
     };
     const resolver = { resolveBatch: jest.fn(async (ids: string[]) => new Map(ids.filter((i) => i === 'SMT-1').map((i) => [i, HIERARCHY]))) };
-    const checks = { loadSettings: jest.fn().mockResolvedValue(DEFAULT_READING_CHECK_SETTINGS), loadHistories: jest.fn().mockResolvedValue(new Map()) };
+    const checks = { loadSettings: jest.fn().mockResolvedValue(DEFAULT_READING_CHECK_SETTINGS), loadHistories: jest.fn().mockResolvedValue(new Map()), ...neutralCheckContext() };
     const validation = new ValidationService();
     const core = new ReadingIngestionCoreService(validation, resolver as never, checks as never);
     const qb: Record<string, jest.Mock> = {};
-    for (const m of ['withDeleted', 'select', 'addSelect', 'where']) qb[m] = jest.fn(() => qb);
-    qb.getRawMany = jest.fn(async () => existing);
+    for (const m of ['withDeleted', 'addSelect', 'where', 'andWhere']) qb[m] = jest.fn(() => qb);
+    let lastSelect = '';
+    qb.select = jest.fn((expr: string) => {
+      lastSelect = expr;
+      return qb;
+    });
+    // the lookup of held (unlinked) readings selects the meter identifier; the meter-and-day lookup selects the sub meter
+    qb.getRawMany = jest.fn(async () => (lastSelect === 'mr.meter_id' ? heldRows : existing));
     let nextId = 900;
     const manager = {
-      getRepository: jest.fn(() => ({ createQueryBuilder: jest.fn(() => qb) })),
+      getRepository: jest.fn(() => ({ createQueryBuilder: jest.fn(() => qb), insert: jest.fn() })),
+      createQueryBuilder: jest.fn(() => billCoverageQueryBuilder()),
       create: jest.fn((_e: unknown, v: Record<string, unknown>) => ({ ...v })),
       save: jest.fn(async (_e: unknown, v: MeterReading | MeterReading[]) => {
         for (const item of Array.isArray(v) ? v : [v]) {
@@ -71,6 +82,36 @@ describe('ReadingSourcePipelineService', () => {
     expect(stored).toHaveLength(1);
     expect(stored[0]).toMatchObject({ readingValue: '1234.5000', unit: 'kWh', source: { id: 3 }, rawPayload: { id: 55 }, sourceRowRef: 'row 1' });
     expect(finished[0]).toMatchObject({ status: BatchStatus.PARTIAL, rowsReceived: 2, readingsInserted: 1, rowsRejected: 1, rejected: [{ rowRef: 'row 2', reason: expect.stringContaining('GJ') }] });
+  });
+
+  describe('a source set up for some communities only', () => {
+    const scoped = (mapping: MappingConfig) => source(mapping, { type: 'none', communityIds: [99] });
+
+    it('holds back a reading for a meter outside its scope — stored unlinked and pending, not counted as stored — and the batch says so', async () => {
+      const result = await pipeline.processBatch(scoped(standardFileMapping({ strict: true })), null, batch(`${header}SMT-1,2026-11-18,10,kWh\n`));
+      expect(result).toMatchObject({ kind: 'processed', rowsReceived: 1, readingsInserted: 0, readingsQuarantined: 1, readingsAnomaly: 1, readingsDuplicate: 0 });
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ subMeter: null, propertyUnit: null, anomalyCode: 'VAL-016', approvalStatus: 'pending', source: { id: 3 }, rawPayload: { id: 55 } });
+      expect(finished[0]).toMatchObject({
+        status: BatchStatus.PARTIAL,
+        readingsInserted: 0,
+        readingsAnomaly: 1,
+        rejected: [{ rowRef: '(outside source scope)', reason: expect.stringContaining('held back') }],
+      });
+    });
+
+    it('a later delivery of the same reading — a different file, an overlapping pull — adds nothing: it is a duplicate', async () => {
+      heldRows = [{ meterId: 'SMT-1', readingDate: '2026-11-18', readingValue: '10.0000' }];
+      const result = await pipeline.processBatch(scoped(standardFileMapping({ strict: true })), null, batch(`${header}SMT-1,2026-11-18,10,kWh\n`, { batchKey: 'f2.csv', fileName: 'f2.csv' }));
+      expect(result).toMatchObject({ kind: 'processed', readingsInserted: 0, readingsQuarantined: 0, readingsDuplicate: 1 });
+      expect(stored).toHaveLength(0);
+    });
+
+    it('stores the same reading normally for a source whose scope includes the meter', async () => {
+      const result = await pipeline.processBatch(source(standardFileMapping({ strict: true }), { type: 'none', communityIds: [2] }), null, batch(`${header}SMT-1,2026-11-18,10,kWh\n`));
+      expect(result).toMatchObject({ readingsInserted: 1, readingsQuarantined: 0 });
+      expect(stored[0]).toMatchObject({ subMeter: { id: 7 }, approvalStatus: 'approved' });
+    });
   });
 
   it('a re-delivered batch (same bytes, already processed) is an idempotent duplicate: nothing is parsed or stored again', async () => {

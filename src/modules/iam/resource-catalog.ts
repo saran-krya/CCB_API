@@ -214,7 +214,7 @@ export const RESOURCES: SeedResource[] = [
     code: 'UNIT',
     name: 'Units',
     displayOrder: 10,
-    actionCodes: [ACTION_CODES.VIEW_UNIT, ACTION_CODES.CREATE_UNIT, ACTION_CODES.IMPORT_UNIT],
+    actionCodes: [ACTION_CODES.VIEW_UNIT, ACTION_CODES.CREATE_UNIT, ACTION_CODES.IMPORT_UNIT, ACTION_CODES.UNIT_MOVE_IN, ACTION_CODES.UNIT_MOVE_OUT],
   },
   {
     code: 'CUSTOMER',
@@ -261,12 +261,11 @@ export const RESOURCES: SeedResource[] = [
     // Matches the sidebar's own "Meter Information" label exactly (was "Meters" — confirmed via the
     // Policy editor/sidebar mismatch audit as a genuine display-label mismatch: admins looking for
     // the resource backing the Meter Information screen couldn't find it under that name). Also
-    // backs Daily Meter Readings' own view (METER_VIEW, reused across both screens) and Import
-    // Center's import flow (METER_IMPORT) — see METER_VIEW's own seed-data.ts comment.
+    // backs Daily Meter Readings' own view (METER_VIEW, reused across both screens).
     name: 'Meter Information',
-    description: 'Meter Information and Daily Meter Readings viewing, plus meter import/export/mapping (collapsed from several duplicate-code screens)',
+    description: 'Meter Information and Daily Meter Readings viewing, plus meter export/mapping (collapsed from several duplicate-code screens)',
     displayOrder: 16,
-    actionCodes: [ACTION_CODES.METER_VIEW, ACTION_CODES.METER_EXPORT, ACTION_CODES.METER_MAPPING, ACTION_CODES.METER_CREATE, ACTION_CODES.METER_IMPORT],
+    actionCodes: [ACTION_CODES.METER_VIEW, ACTION_CODES.METER_EXPORT, ACTION_CODES.METER_MAPPING, ACTION_CODES.METER_CREATE],
   },
   {
     code: 'METER_INVENTORY',
@@ -276,6 +275,7 @@ export const RESOURCES: SeedResource[] = [
     actionCodes: [
       ACTION_CODES.METER_INVENTORY_VIEW, ACTION_CODES.METER_INVENTORY_EXPORT, ACTION_CODES.METER_INVENTORY_CREATE,
       ACTION_CODES.METER_INVENTORY_EDIT, ACTION_CODES.METER_INVENTORY_DELETE, ACTION_CODES.METER_ASSIGNMENT_RECORD_READING,
+      ACTION_CODES.METER_EVENT_RECORD, ACTION_CODES.METER_EVENT_VERIFY,
     ],
   },
   {
@@ -287,13 +287,7 @@ export const RESOURCES: SeedResource[] = [
     name: 'Meter Reading Approvals',
     description: 'Approve or revoke approval of individual/bulk meter readings on the Daily Meter Readings screen — granting this alone does not grant viewing that screen; see Meter Information\'s METER_VIEW action for that',
     displayOrder: 18,
-    actionCodes: [ACTION_CODES.METER_READING_APPROVE],
-  },
-  {
-    code: 'IMPORT_CENTER',
-    name: 'Import Center',
-    displayOrder: 19,
-    actionCodes: [ACTION_CODES.IMPORT_CENTER_VIEW],
+    actionCodes: [ACTION_CODES.METER_READING_APPROVE, ACTION_CODES.METER_READING_REPROCESS, ACTION_CODES.METER_READING_APPROVE_HIGH_RISK],
   },
   {
     code: 'SFTP_MONITOR',
@@ -318,6 +312,8 @@ export const RESOURCES: SeedResource[] = [
       ACTION_CODES.READING_SOURCE_RAW_VIEW,
       ACTION_CODES.READING_SOURCE_METER_IMPORT,
       ACTION_CODES.READING_SOURCE_METER_RESOLVE,
+      ACTION_CODES.INTEGRATION_MONITOR_VIEW,
+      ACTION_CODES.INTEGRATION_MONITOR_MANAGE,
     ],
   },
   // Integration sources (EPMS / PMS / ERP / CRM master-data feeds), split by responsibility (docs/INTEGRATION_RESPONSIBILITIES.md). The BUSINESS side (this resource: delegable, held by
@@ -409,7 +405,7 @@ export const RESOURCES: SeedResource[] = [
     code: 'BILL',
     name: 'Bills (Invoices)',
     displayOrder: 21,
-    actionCodes: [ACTION_CODES.BILLING_VIEW, ACTION_CODES.BILLING_CANCEL],
+    actionCodes: [ACTION_CODES.BILLING_VIEW, ACTION_CODES.BILLING_CANCEL, ACTION_CODES.BILL_ADJUSTMENT_VIEW, ACTION_CODES.BILL_ADJUSTMENT_CREATE, ACTION_CODES.BILL_ADJUSTMENT_APPROVE],
   },
   // Account — ONE Resource for the whole Settings area (Personal Settings and Security), not one per page. The Policy editor lists its
   // actions under one heading per page (action-presentation.ts) and each page keeps an independent VIEW and, where it changes anything,

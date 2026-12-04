@@ -26,11 +26,11 @@ export class MasterMeterSearchProvider implements GlobalSearchProvider {
       this.masterMeters
         .createQueryBuilder('meter')
         .innerJoin('meter.property', 'property')
-        .select(['meter.id', 'meter.businessCode', 'meter.serialNumber', 'meter.status', 'property.name']),
-      ['meter.businessCode', 'meter.serialNumber', 'property.name'],
+        .select(['meter.id', 'meter.masterMeterCode', 'meter.serialNumber', 'meter.status', 'property.name']),
+      ['meter.masterMeterCode', 'meter.serialNumber', 'property.name'],
       term,
     )
-      .orderBy('meter.businessCode', 'ASC')
+      .orderBy('meter.masterMeterCode', 'ASC')
       .take(limit)
       .getMany();
 
@@ -38,8 +38,8 @@ export class MasterMeterSearchProvider implements GlobalSearchProvider {
       entityType: 'MASTER_METER',
       id: String(meter.id),
       module: MasterMeterSearchProvider.MODULE_LABEL,
-      title: meter.businessCode ?? meter.serialNumber ?? `Meter #${meter.id}`,
-      description: meter.property.name,
+      title: meter.masterMeterCode ?? meter.serialNumber ?? `Meter #${meter.id}`,
+      description: meter.property?.name ?? 'Not placed at a property yet',
       status: humanizeEnumValue(meter.status),
       url: `/meters/inventory/${meter.id}`,
     }));

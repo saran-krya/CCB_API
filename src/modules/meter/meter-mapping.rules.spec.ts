@@ -50,7 +50,7 @@ describe('assertSameProperty', () => {
   });
 
   it('refuses a master meter of another property, naming both', () => {
-    expect(() => assertSameProperty(A, { id: 7, businessCode: 'MMT-7', property: B } as never, null)).toThrow(
+    expect(() => assertSameProperty(A, { id: 7, masterMeterCode: 'MMT-7', property: B } as never, null)).toThrow(
       new BadRequestException(
         'Master meter MMT-7 belongs to property "Tower B", not "Tower A" — a sub meter must be registered on the same property as its master meter',
       ),

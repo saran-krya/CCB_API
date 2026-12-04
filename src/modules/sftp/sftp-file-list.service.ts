@@ -84,26 +84,28 @@ export class SftpFileListService {
         .createQueryBuilder('m')
         .innerJoinAndSelect('m.property', 'property')
         .innerJoinAndSelect('property.community', 'community')
-        .where('m.business_code IN (:...meterIds)', { meterIds })
+        .where('m.master_meter_code IN (:...meterIds)', { meterIds })
         .getMany(),
       this.subMeters
         .createQueryBuilder('s')
         .innerJoinAndSelect('s.property', 'property')
         .innerJoinAndSelect('property.community', 'community')
-        .where('s.business_code IN (:...meterIds)', { meterIds })
+        .where('s.sub_meter_code IN (:...meterIds)', { meterIds })
         .getMany(),
     ]);
 
     const meterIdToLocation = new Map<string, { propertyId: number; propertyName: string; communityId: number; communityName: string }>();
-    for (const m of [...masterMeters, ...subMeters]) {
-      if (!m.businessCode) continue;
-      meterIdToLocation.set(m.businessCode, {
+    const locate = (code: string | null | undefined, m: { property?: { id: number; name: string; community: { id: number; name: string } } | null }): void => {
+      if (!code || !m.property) return;
+      meterIdToLocation.set(code, {
         propertyId: m.property.id,
         propertyName: m.property.name,
         communityId: m.property.community.id,
         communityName: m.property.community.name,
       });
-    }
+    };
+    for (const m of masterMeters) locate(m.masterMeterCode, m);
+    for (const s of subMeters) locate(s.subMeterCode, s);
 
     const meterIdsByLog = new Map<number, string[]>();
     for (const row of readingRows) {

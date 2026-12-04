@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { randomBytes } from 'crypto';
 import { IsNull, Repository } from 'typeorm';
 import { AuditService } from '../../audit/audit.service';
+import { IntegrationAlertOrigin, IntegrationAlertSeverity, IntegrationAlertType } from '../integration-monitoring/entities/integration-alert.entity';
+import { IntegrationAlertService } from '../integration-monitoring/integration-alert.service';
 import { todayInBusinessZone } from '../../common/utils/business-date.util';
 import { AUDIT_ACTION, AUDIT_MODULE, READING_SOURCE_AUDIT_ACTION } from '../../audit/audit.constants';
 import { encryptSecret } from '../../common/utils/encryption.util';
@@ -42,8 +44,16 @@ import { SourceFields, validateSourceFields } from './reading-source-validation'
 import { buildContext } from './source-context';
 import { authSummary, decryptAuth, encryptAuth, mergeAuth } from './source-credentials';
 import { applySearch } from '../../common/utils/search-text.util';
+import { describeUnitChange, UnitSettings, unitSettingsEqual, unitSettingsOf } from './unit-conversion.util';
 
 const MAX_PREVIEW_BYTES = 5 * 1024 * 1024;
+
+/** A webhook source is switched on only once the secret its sender signs with exists: until then every delivery would be refused, and an enabled source nobody finished setting up looks like a working one. */
+export const WEBHOOK_SECRET_REQUIRED =
+  "A webhook source can be enabled only after its secret has been generated and stored. Ask the platform administrator to generate the secret on the source's page, then enable the source.";
+export const WEBHOOK_NOT_ENABLED_AT_CREATION =
+  'A webhook source cannot be enabled when it is registered: its secret does not exist yet. Register it, have the platform administrator generate the secret, then enable it.';
+export const WEBHOOK_HAS_NOTHING_TO_TEST = "A webhook source is called by its sender, so there is nothing to test before it exists. Register it, generate its secret, then check it from its page.";
 
 /** What an API response says about a source — NEVER a credential or a webhook secret. */
 export interface ReadingSourceView {
@@ -102,6 +112,8 @@ export class ReadingSourceService {
     private readonly legacy: LegacySourceService,
     private readonly audit: AuditService,
     @Optional() private readonly sftpCron?: SftpCronService,
+    /** Raises the alert when a unit conversion is changed (absent in a test that does not need it). */
+    @Optional() private readonly alerts?: IntegrationAlertService,
   ) {}
 
   adapters() {
@@ -265,6 +277,9 @@ export class ReadingSourceService {
       if (dto.enabled === true) throw new BadRequestException(`A source is switched on once its connection is configured. ${CONNECTION_REFUSAL} Register it now and enable it afterwards.`);
     }
 
+    // its secret does not exist yet, so a webhook source can only be registered switched off
+    if (dto.enabled === true && adapter.mode === 'push') throw new BadRequestException(WEBHOOK_NOT_ENABLED_AT_CREATION);
+
     const allowlist = this.stampAllowlist(dto.networkAllowlist, null, userId);
     const fields: SourceFields = {
       name: dto.name.trim(),
@@ -274,7 +289,8 @@ export class ReadingSourceService {
       scheduleType: dto.scheduleType ?? (adapter.mode === 'push' ? ScheduleType.PUSH : adapter.mode === 'stream' ? ScheduleType.STREAM : ScheduleType.MANUAL),
       scheduleValue: dto.scheduleValue ?? null,
       timezone: dto.timezone ?? 'Asia/Dubai',
-      retryPolicy: (dto.retryPolicy as unknown as RetryPolicy | null) ?? null,
+      // retries belong to a source that is pulled: a pushed or streamed one has no run to retry
+      retryPolicy: adapter.mode === 'pull' ? ((dto.retryPolicy as unknown as RetryPolicy | null) ?? null) : null,
       breakerThreshold: dto.breakerThreshold ?? DEFAULT_BREAKER_THRESHOLD,
       networkAllowlist: allowlist,
       expectation: (dto.expectation as unknown as ExpectationConfig | null) ?? null,
@@ -315,7 +331,7 @@ export class ReadingSourceService {
   }
 
   async update(id: number, dto: UpdateReadingSourceDto, userId?: number, access: SourceAccess = BUSINESS_ACCESS): Promise<ReadingSourceView> {
-    const source = await this.sources.createQueryBuilder('s').addSelect('s.authConfigEncrypted').where('s.id = :id', { id }).getOne();
+    const source = await this.sources.createQueryBuilder('s').addSelect('s.authConfigEncrypted').addSelect('s.webhookSecretEncrypted').where('s.id = :id', { id }).getOne();
     if (!source) throw new NotFoundException('Reading source not found.');
     const adapter = this.registry.get(source.adapterKey);
     const descriptor = adapter.describe();
@@ -359,6 +375,8 @@ export class ReadingSourceService {
           : mergeBusinessConfig(source.config ?? {}, dto.config, descriptor);
 
     const before = this.auditSnapshot(source, []);
+    // what the mapping says about units NOW, to tell afterwards whether this save changed the meaning of the readings that come next
+    const unitsBefore = unitSettingsOf(source.mapping as Record<string, unknown> | null);
     const authBefore = decryptAuth(source.authConfigEncrypted);
     const auth = submittedAuth !== undefined ? mergeAuth(authBefore, submittedAuth) : authBefore;
     const next: SourceFields = {
@@ -370,7 +388,8 @@ export class ReadingSourceService {
       ...(dto.scheduleType !== undefined ? { scheduleType: dto.scheduleType } : {}),
       ...(dto.scheduleValue !== undefined ? { scheduleValue: dto.scheduleValue } : {}),
       ...(dto.timezone !== undefined ? { timezone: dto.timezone } : {}),
-      ...(dto.retryPolicy !== undefined ? { retryPolicy: dto.retryPolicy as unknown as RetryPolicy | null } : {}),
+      // (a source that is not pulled has no retries: what a stale form sends for one is ignored)
+      ...(dto.retryPolicy !== undefined && adapter.mode === 'pull' ? { retryPolicy: dto.retryPolicy as unknown as RetryPolicy | null } : {}),
       ...(dto.breakerThreshold !== undefined ? { breakerThreshold: dto.breakerThreshold } : {}),
       ...(submittedAllowlist !== undefined ? { networkAllowlist: this.stampAllowlist(submittedAllowlist, source.networkAllowlist, userId) } : {}),
       ...(dto.expectation !== undefined ? { expectation: dto.expectation as unknown as ExpectationConfig | null } : {}),
@@ -380,6 +399,8 @@ export class ReadingSourceService {
     const stillEnabled = dto.enabled ?? source.enabled;
     const { issues } = source.isLegacy ? { issues: [] } : validateSourceFields(adapter, next, auth, { isLegacy: false, requireMapping: stillEnabled || enabling });
     if (issues.length > 0) this.throwIssues(issues, descriptor, access);
+    // a webhook source is switched on only once its secret exists
+    if (enabling && adapter.mode === 'push' && !source.isLegacy && !source.webhookSecretEncrypted) throw new BadRequestException(WEBHOOK_SECRET_REQUIRED);
 
     const scheduleChanged = next.scheduleType !== source.scheduleType || next.scheduleValue !== source.scheduleValue || next.timezone !== source.timezone;
     Object.assign(source, next, { enabled: stillEnabled, updatedBy: userId ?? null });
@@ -391,18 +412,46 @@ export class ReadingSourceService {
     if (submittedAuth !== undefined) changed.push('auth');
     const allowlistChanged = submittedAllowlist !== undefined && JSON.stringify(before.networkAllowlist) !== JSON.stringify(this.auditSnapshot(saved, []).networkAllowlist);
     await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: saved.id, action: AUDIT_ACTION.UPDATE, oldValue: before, newValue: { ...this.auditSnapshot(saved, []), changed, ...(submittedAuth !== undefined ? { authFields: Object.keys(auth) } : {}) }, performedBy: userId ?? null });
+    const unitsAfter = unitSettingsOf(saved.mapping as Record<string, unknown> | null);
+    if (!saved.isLegacy && !unitSettingsEqual(unitsBefore, unitsAfter)) await this.noteConversionChange(saved, unitsBefore, unitsAfter, userId);
     if (allowlistChanged) await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: saved.id, action: READING_SOURCE_AUDIT_ACTION.ALLOWLIST, oldValue: before.networkAllowlist, newValue: this.auditSnapshot(saved, []).networkAllowlist, performedBy: userId ?? null });
     return this.findOne(saved.id, access);
   }
 
+  /**
+   * The unit conversion of a mapping was changed: every reading that arrives afterwards means something else (a factor of 1000 instead of 1 is a thousand-fold jump). It is audited and an alert is opened for a
+   * person to look at the next readings; only a person closes it. Never fails the save: a problem here is logged.
+   */
+  private async noteConversionChange(source: ReadingSource, before: UnitSettings, after: UnitSettings, userId?: number): Promise<void> {
+    const what = describeUnitChange(before, after);
+    try {
+      await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: source.id, action: READING_SOURCE_AUDIT_ACTION.CONVERSION_CHANGED, oldValue: before, newValue: { ...after, change: what }, performedBy: userId });
+      await this.alerts?.raise({
+        type: IntegrationAlertType.CONVERSION_CHANGED,
+        origin: IntegrationAlertOrigin.READING_SOURCE,
+        sourceId: source.id,
+        severity: IntegrationAlertSeverity.MEDIUM,
+        title: 'Unit conversion changed',
+        message: `${source.name}: the unit conversion of its mapping was changed (${what}). Readings already stored keep the value they were stored with; check the next readings from this source against the meters.`,
+        details: { sourceName: source.name, sourceCode: source.code, change: what },
+      });
+    } catch (error) {
+      this.logger.warn(`The change of the unit conversion of source ${source.id} could not be recorded: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async setEnabled(id: number, enabled: boolean, userId?: number, access: SourceAccess = BUSINESS_ACCESS): Promise<ReadingSourceView> {
-    const source = await this.sources.createQueryBuilder('s').addSelect('s.authConfigEncrypted').where('s.id = :id', { id }).getOne();
+    // switching a source on or off is the business's (READING_SOURCE_MANAGE): the route says so, and the service does not rely on the route alone
+    if (!access.business) this.refuseBusinessChange([enabled ? 'enable' : 'disable'], userId);
+    const source = await this.sources.createQueryBuilder('s').addSelect('s.authConfigEncrypted').addSelect('s.webhookSecretEncrypted').where('s.id = :id', { id }).getOne();
     if (!source) throw new NotFoundException('Reading source not found.');
     if (source.isLegacy) throw new BadRequestException('The legacy SFTP source is switched on and off by SFTP_CRON_ENABLED, not here.');
     if (enabled) {
       const adapter = this.registry.get(source.adapterKey);
       const { issues } = validateSourceFields(adapter, this.fieldsOf(source), decryptAuth(source.authConfigEncrypted), { isLegacy: false, requireMapping: true });
       if (issues.length > 0) this.throwIssues(issues, adapter.describe(), access);
+      // a webhook source is switched on only once the secret its sender signs with has been generated and stored
+      if (adapter.mode === 'push' && !source.webhookSecretEncrypted) throw new BadRequestException(WEBHOOK_SECRET_REQUIRED);
     }
     source.enabled = enabled;
     source.updatedBy = userId ?? null;
@@ -413,6 +462,7 @@ export class ReadingSourceService {
   }
 
   async pause(id: number, userId?: number, access: SourceAccess = BUSINESS_ACCESS): Promise<ReadingSourceView> {
+    if (!access.business) this.refuseBusinessChange(['pause'], userId);
     const source = await this.getEntity(id);
     if (source.isLegacy) throw new BadRequestException('The legacy SFTP source is paused by turning SFTP_CRON_ENABLED off.');
     if (source.paused) throw new ConflictException(`This source is already paused (${source.pausedReason}).`);
@@ -423,6 +473,7 @@ export class ReadingSourceService {
 
   /** Resuming clears the failure streak and the pause reason (an authentication pause included — the administrator is vouching that the credentials are fixed). */
   async resume(id: number, userId?: number, access: SourceAccess = BUSINESS_ACCESS): Promise<ReadingSourceView> {
+    if (!access.business) this.refuseBusinessChange(['resume'], userId);
     const source = await this.getEntity(id);
     if (source.isLegacy) throw new BadRequestException('The legacy SFTP source is resumed by turning SFTP_CRON_ENABLED on.');
     if (!source.paused) throw new ConflictException('This source is not paused.');
@@ -484,6 +535,8 @@ export class ReadingSourceService {
   async testDraft(dto: TestDraftConnectionDto, userId?: number): Promise<ConnectionTestResult & { errorKind?: string }> {
     if (!this.registry.has(dto.adapterKey)) throw new BadRequestException(`There is no reading source adapter "${dto.adapterKey}".`);
     const adapter = this.registry.get(dto.adapterKey);
+    // a push source is called by its sender: before it exists there is nothing for a test to reach, and a "not ready" answer would only mislead
+    if (adapter.mode === 'push') throw new BadRequestException(WEBHOOK_HAS_NOTHING_TO_TEST);
     const mapping = dto.mapping ? validateMapping(dto.mapping, { allowPassthrough: false }) : null;
     const config = dto.config ?? {};
     const auth = dto.auth ?? {};
@@ -555,21 +608,21 @@ export class ReadingSourceService {
   async listAliases(sourceId: number, query: ListQueryDto) {
     await this.getEntity(sourceId);
     const qb = this.aliases.createQueryBuilder('a').innerJoinAndSelect('a.subMeter', 'm').where('a.source_id = :sourceId', { sourceId }).andWhere("a.status = 'verified' AND a.valid_to IS NULL");
-    applySearch(qb, ['a.external_id', 'm.business_code'], query.search);
+    applySearch(qb, ['a.external_id', 'm.sub_meter_code'], query.search);
     const [rows, total] = await qb.orderBy('a.externalId', 'ASC').skip((query.page - 1) * query.limit).take(query.limit).getManyAndCount();
-    return { items: rows.map((a) => ({ id: a.id, externalId: a.externalId, meterCode: a.subMeter.businessCode, note: a.note, createdAt: a.createdAt })), total, page: query.page, limit: query.limit };
+    return { items: rows.map((a) => ({ id: a.id, externalId: a.externalId, meterCode: a.subMeter.subMeterCode, note: a.note, createdAt: a.createdAt })), total, page: query.page, limit: query.limit };
   }
 
   async addAlias(sourceId: number, dto: MeterExternalIdDto, userId?: number) {
     const source = await this.getEntity(sourceId);
-    const meter = await this.subMeters.findOne({ where: { businessCode: dto.meterCode.trim() } });
-    if (!meter) throw new NotFoundException(`There is no sub meter with the business code "${dto.meterCode}".`);
+    const meter = await this.subMeters.findOne({ where: { subMeterCode: dto.meterCode.trim() } });
+    if (!meter) throw new NotFoundException(`There is no sub meter with the sub meter code "${dto.meterCode}".`);
     if (await this.aliases.exist({ where: { source: { id: sourceId }, externalId: dto.externalId.trim(), status: 'verified', validTo: IsNull() } })) throw new ConflictException(`"${dto.externalId}" is already mapped for this source.`);
     const saved = await this.aliases.save(
       this.aliases.create({ source, subMeter: meter, externalId: dto.externalId.trim(), note: dto.note?.trim() || null, status: 'verified', method: 'manual_alias', validFrom: null, validTo: null, verifiedAt: new Date(), verifiedBy: userId ?? null, createdBy: userId ?? null }),
     );
-    await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: sourceId, action: READING_SOURCE_AUDIT_ACTION.ALIAS_ADD, oldValue: null, newValue: { externalId: saved.externalId, meterCode: meter.businessCode }, performedBy: userId ?? null });
-    return { id: saved.id, externalId: saved.externalId, meterCode: meter.businessCode, note: saved.note, createdAt: saved.createdAt };
+    await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: sourceId, action: READING_SOURCE_AUDIT_ACTION.ALIAS_ADD, oldValue: null, newValue: { externalId: saved.externalId, meterCode: meter.subMeterCode }, performedBy: userId ?? null });
+    return { id: saved.id, externalId: saved.externalId, meterCode: meter.subMeterCode, note: saved.note, createdAt: saved.createdAt };
   }
 
   async removeAlias(sourceId: number, aliasId: number, userId?: number): Promise<{ deleted: true }> {
@@ -583,7 +636,7 @@ export class ReadingSourceService {
     alias.revokedBy = userId ?? null;
     alias.revokedReason = 'Removed on the source\'s Meter identifiers tab';
     await this.aliases.save(alias);
-    await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: sourceId, action: READING_SOURCE_AUDIT_ACTION.ALIAS_REMOVE, oldValue: { externalId: alias.externalId, meterCode: alias.subMeter.businessCode }, newValue: null, performedBy: userId ?? null });
+    await this.audit.record({ moduleName: AUDIT_MODULE.READING_SOURCE, entityId: sourceId, action: READING_SOURCE_AUDIT_ACTION.ALIAS_REMOVE, oldValue: { externalId: alias.externalId, meterCode: alias.subMeter.subMeterCode }, newValue: null, performedBy: userId ?? null });
     return { deleted: true };
   }
 

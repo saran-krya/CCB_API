@@ -23,14 +23,17 @@ describe('business approval action classification', () => {
     expect(unclassified).toEqual([]);
   });
 
-  it('is exactly the reviewed list: the approve/reject decisions of tariffs, billing cycles, bill runs, registrations and meter readings', () => {
+  it('is exactly the reviewed list: the approve/reject decisions of tariffs, billing cycles, bill runs, registrations, meter readings (and the senior approval of a high-risk one), bill adjustments and the verification of a meter event', () => {
     expect([...BUSINESS_APPROVAL_ACTION_CODES].sort()).toEqual([
       'APPROVE_REGISTRATION_REQUEST',
       'BILLING_CYCLE_APPROVE',
       'BILLING_CYCLE_REJECT',
+      'BILL_ADJUSTMENT_APPROVE',
       'BILL_RUN_APPROVE',
       'BILL_RUN_HISTORICAL_APPROVE',
+      'METER_EVENT_VERIFY',
       'METER_READING_APPROVE',
+      'METER_READING_APPROVE_HIGH_RISK',
       'REJECT_REGISTRATION_REQUEST',
       'TARIFF_APPROVE',
       'TARIFF_REJECT',

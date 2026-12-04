@@ -69,6 +69,8 @@ export const MAPPING_METHOD = {
   MANUAL_ALIAS: 'manual_alias',
   AUTO: 'auto',
   MANUAL_RESOLUTION: 'manual_resolution',
+  /** The new device of a meter REPLACEMENT, mapped from the replacement date (see ReplacementMappingService / syncAliasesOnReplacement). */
+  REPLACEMENT: 'replacement',
 } as const;
 
 export const IMPORT_STATUS = { PROCESSING: 'processing', COMPLETED: 'completed', FAILED: 'failed' } as const;

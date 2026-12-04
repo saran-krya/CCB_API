@@ -9,8 +9,12 @@ import { MeterReading } from '../sftp/entities/meter-reading.entity';
 import { MeterHierarchyResolverService } from '../sftp/meter-hierarchy-resolver.service';
 import { ReadingCheckContextService } from '../sftp/reading-check-context.service';
 import { ValidationService } from '../sftp/validation.service';
+import { MeterEvent } from '../meter/entities/meter-event.entity';
 import { MeterExternalId } from './entities/meter-external-id.entity';
+import { MeterReadingFinding } from './entities/meter-reading-finding.entity';
+import { MeterReplacementMapping } from './entities/meter-replacement-mapping.entity';
 import { ReadingConflict } from './entities/reading-conflict.entity';
+import { ReadingGap } from './entities/reading-gap.entity';
 import { ReadingRawPayload } from './entities/reading-raw-payload.entity';
 import { ReadingSource } from './entities/reading-source.entity';
 import { ReadingSourceRun } from './entities/reading-source-run.entity';
@@ -28,7 +32,10 @@ import { ReadingIngestionCoreService } from './reading-ingestion-core.service';
   imports: [
     ConfigModule,
     AttributeModule,
-    TypeOrmModule.forFeature([ReadingSource, ReadingSourceRun, ReadingRawPayload, ReadingConflict, MeterExternalId, MeterReading, SubMeter, MasterMeter, MeterAssignment]),
+    TypeOrmModule.forFeature([
+      ReadingSource, ReadingSourceRun, ReadingRawPayload, ReadingConflict, MeterExternalId, MeterReading, SubMeter, MasterMeter, MeterAssignment,
+      MeterReadingFinding, MeterEvent, ReadingGap, MeterReplacementMapping,
+    ]),
   ],
   providers: [
     ValidationService,

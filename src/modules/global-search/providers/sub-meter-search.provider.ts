@@ -26,11 +26,11 @@ export class SubMeterSearchProvider implements GlobalSearchProvider {
       this.subMeters
         .createQueryBuilder('meter')
         .innerJoin('meter.property', 'property')
-        .select(['meter.id', 'meter.businessCode', 'meter.serialNumber', 'meter.status', 'property.name']),
-      ['meter.businessCode', 'meter.serialNumber', 'property.name'],
+        .select(['meter.id', 'meter.subMeterCode', 'meter.serialNumber', 'meter.status', 'property.name']),
+      ['meter.subMeterCode', 'meter.serialNumber', 'property.name'],
       term,
     )
-      .orderBy('meter.businessCode', 'ASC')
+      .orderBy('meter.subMeterCode', 'ASC')
       .take(limit)
       .getMany();
 
@@ -38,8 +38,8 @@ export class SubMeterSearchProvider implements GlobalSearchProvider {
       entityType: 'SUB_METER',
       id: String(meter.id),
       module: SubMeterSearchProvider.MODULE_LABEL,
-      title: meter.businessCode ?? meter.serialNumber ?? `Sub Meter #${meter.id}`,
-      description: meter.property.name,
+      title: meter.subMeterCode ?? meter.serialNumber ?? `Sub Meter #${meter.id}`,
+      description: meter.property?.name ?? 'Not placed at a property yet',
       status: humanizeEnumValue(meter.status),
       url: `/meters/inventory/sub-meters/${meter.id}`,
     }));

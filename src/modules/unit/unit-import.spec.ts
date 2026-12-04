@@ -22,11 +22,11 @@ describe('UnitService.importUnits', () => {
   let audit: { record: jest.Mock };
   let dataSource: { transaction: jest.Mock };
   let unitRows: Array<Record<string, any>>;
-  let propertyRows: Array<{ id: number; name: string; code: string }>;
+  let propertyRows: Array<{ id: number; name: string; propertyCode: string }>;
   let nextId: number;
 
   const HEADERS = [
-    'Property', 'Unit Number', 'Floor Number', 'Unit Type', 'Unit Size', 'Occupancy Status', 'Status',
+    'Property', 'Unit Number', 'Floor Number', 'Unit Type', 'Unit Size', 'Status',
     'Bedrooms', 'Bathrooms', 'Balcony', 'Parking Spaces', 'Monthly Rent', 'Handover Date', 'Owner Id',
     'Tenant Id', 'Amenities', 'Description',
   ];
@@ -48,7 +48,7 @@ describe('UnitService.importUnits', () => {
   beforeEach(() => {
     unitRows = [];
     nextId = 1;
-    propertyRows = [{ id: 10, name: 'Azizi Riviera Tower A', code: 'ART-A' }];
+    propertyRows = [{ id: 10, name: 'Azizi Riviera Tower A', propertyCode: 'ART-A' }];
 
     units = {
       findOne: jest.fn(async ({ where }: any) => {
@@ -57,12 +57,12 @@ describe('UnitService.importUnits', () => {
         );
       }),
     };
-    // Fakes the `propertiesRepo.find({ where: { code } | { name }, take })` calls the shared parent resolver
+    // Fakes the `propertiesRepo.find({ where: { propertyCode } | { name }, take })` calls the shared parent resolver
     // issues, against an in-memory list.
     propertiesRepo = {
       find: jest.fn(async ({ where, take }: any) =>
         propertyRows
-          .filter((p) => (where.code !== undefined && p.code === where.code) || (where.name !== undefined && p.name === where.name))
+          .filter((p) => (where.propertyCode !== undefined && p.propertyCode === where.propertyCode) || (where.name !== undefined && p.name === where.name))
           .slice(0, take),
       ),
     };
@@ -102,7 +102,7 @@ describe('UnitService.importUnits', () => {
     );
   });
 
-  it('creates a unit from a valid row, going through the real create() (property resolution, business code, audit)', async () => {
+  it('creates a unit from a valid row, going through the real create() (property resolution, audit)', async () => {
     const buffer = await buildWorkbookBuffer([
       row({
         Property: 'Azizi Riviera Tower A',
@@ -110,7 +110,6 @@ describe('UnitService.importUnits', () => {
         'Floor Number': '12',
         'Unit Type': 'apartment',
         'Unit Size': '1350.5',
-        'Occupancy Status': 'vacant',
         Status: 'active',
         Bedrooms: '2',
         Bathrooms: '2',
@@ -137,8 +136,10 @@ describe('UnitService.importUnits', () => {
       unitType: 'apartment',
       balcony: true,
       amenities: ['gym', 'pool'],
-      businessCode: expect.stringMatching(/^UNT-/),
     });
+    // a unit has only its own code (unitCode), and the import has no column for it: none is made up
+    expect(unitRows[0]).not.toHaveProperty('businessCode');
+    expect(unitRows[0].unitCode ?? null).toBeNull();
     expect(unitRows[0].property.id).toBe(10);
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ performedBy: 42 }), undefined, undefined);
   });
@@ -266,7 +267,7 @@ describe('UnitService.importUnits', () => {
 
   it('refuses a Property NAME shared by several properties instead of attaching the unit to a guessed one', async () => {
     // Property names repeat across Communities ("Tower A"); only the code is unique.
-    propertyRows.push({ id: 11, name: 'Azizi Riviera Tower A', code: 'ART-A2' });
+    propertyRows.push({ id: 11, name: 'Azizi Riviera Tower A', propertyCode: 'ART-A2' });
     const buffer = await buildWorkbookBuffer([
       row({ Property: 'Azizi Riviera Tower A', 'Unit Number': '1204', 'Floor Number': '12', 'Unit Type': 'apartment' }),
     ]);
@@ -281,7 +282,7 @@ describe('UnitService.importUnits', () => {
   });
 
   it('lets the Property CODE pick one property out of several that share a name', async () => {
-    propertyRows.push({ id: 11, name: 'Azizi Riviera Tower A', code: 'ART-A2' });
+    propertyRows.push({ id: 11, name: 'Azizi Riviera Tower A', propertyCode: 'ART-A2' });
     const buffer = await buildWorkbookBuffer([
       row({ Property: 'ART-A2', 'Unit Number': '1204', 'Floor Number': '12', 'Unit Type': 'apartment' }),
     ]);

@@ -15,11 +15,12 @@ export class Community extends BaseEntity {
   @Column({ type: 'varchar', length: 160 })
   name!: string;
 
-  @Column({ type: 'varchar', length: 50, unique: true })
-  code!: string;
-
-  @Column({ name: 'business_code', type: 'varchar', length: 20, unique: true, nullable: true })
-  businessCode?: string | null;
+  /**
+   * THE community's code — what its source (the master-data provider) sends as `fields.communityCode`, kept exactly as sent; the only code a community has. The database column keeps its
+   * historical name `code` (no rename, no second column); only the property is called `communityCode`.
+   */
+  @Column({ name: 'code', type: 'varchar', length: 50, unique: true })
+  communityCode!: string;
 
   @Column({
     name: 'community_status',

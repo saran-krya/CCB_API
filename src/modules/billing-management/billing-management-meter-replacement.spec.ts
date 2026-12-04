@@ -47,7 +47,7 @@ function recordingQb(rowsFor: (unitId: number, grouped: boolean) => Rows, logs: 
       if (method === 'groupBy') state.grouped = true;
       return qb;
     });
-  for (const m of ['leftJoin', 'select', 'addSelect', 'where', 'andWhere', 'orderBy', 'addOrderBy', 'groupBy', 'addGroupBy', 'update', 'delete', 'insert', 'softDelete', 'restore']) {
+  for (const m of ['leftJoin', 'leftJoinAndSelect', 'select', 'addSelect', 'where', 'andWhere', 'orderBy', 'addOrderBy', 'groupBy', 'addGroupBy', 'update', 'delete', 'insert', 'softDelete', 'restore']) {
     qb[m] = chained(m);
   }
   qb.getMany = jest.fn(async () => {
@@ -230,7 +230,8 @@ describe('BillingManagementService — bills across a mid-cycle meter replacemen
         { provide: TariffService, useValue: tariffService },
         { provide: CustomerService, useValue: customerService },
         { provide: AuditService, useValue: { record: jest.fn().mockResolvedValue(undefined) } },
-        { provide: DataSource, useValue: { transaction: jest.fn().mockImplementation((cb: (m: unknown) => Promise<unknown>) => cb(manager)) } },
+        // query: the verified meter events (none here) are read through the data source
+        { provide: DataSource, useValue: { transaction: jest.fn().mockImplementation((cb: (m: unknown) => Promise<unknown>) => cb(manager)), query: jest.fn().mockResolvedValue([]) } },
       ],
     }).compile();
     service = moduleRef.get(BillingManagementService);
@@ -421,7 +422,10 @@ describe('BillingManagementService — bills across a mid-cycle meter replacemen
     // two readings queries ran: the mixed-meter guard (grouped, select-only) and then the ORIGINAL one, untouched
     expect(readingsQueries).toHaveLength(2);
     const original = readingsQueries.find((q) => q.some((c) => c.method === 'getMany')) ?? [];
-    expect(original.map((c) => c.method)).toEqual(['where', 'andWhere', 'orderBy', 'getMany']); // this unit, BETWEEN the period, newest first, entities
+    // this unit, BETWEEN the period, APPROVED readings with a value only (a pending or rejected reading never enters a bill), newest first, entities — with the meter joined so its verified events are found
+    expect(original.map((c) => c.method)).toEqual(['leftJoinAndSelect', 'where', 'andWhere', 'andWhere', 'andWhere', 'orderBy', 'getMany']);
+    expect(original.filter((c) => c.method === 'andWhere').map((c) => c.args[0])).toEqual(['r.reading_date BETWEEN :periodStart AND :periodEnd', 'r.approval_status = :approved', 'r.reading_value IS NOT NULL']);
+    expect(original.find((c) => c.args[0] === 'r.approval_status = :approved')?.args[1]).toEqual({ approved: 'approved' });
     expect(original.find((c) => c.method === 'orderBy')?.args).toEqual(['r.reading_date', 'DESC']);
     expect(original.find((c) => c.method === 'andWhere')?.args).toEqual(['r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart: '2026-10-01', periodEnd: '2026-10-31' }]);
     const guard = readingsQueries.find((q) => q.some((c) => c.method === 'groupBy')) ?? [];
@@ -509,7 +513,7 @@ describe('BillingManagementService — bills across a mid-cycle meter replacemen
     expect(billOf(2201).consumptionKwh).toBe('60.0000'); // 560 - 500
     // the ORIGINAL query still ran first, untouched; the opening rules were asked after it, and only because the period held a single reading
     const original = readingsQueries.find((q) => q.some((c) => c.method === 'getMany')) ?? [];
-    expect(original.map((c) => c.method)).toEqual(['where', 'andWhere', 'orderBy', 'getMany']);
+    expect(original.map((c) => c.method)).toEqual(['leftJoinAndSelect', 'where', 'andWhere', 'andWhere', 'andWhere', 'orderBy', 'getMany']); // approved readings with a value only, the meter joined
     expect(openingAsked).toEqual([2201]);
     expect(logSpy).toHaveBeenCalledWith(
       expect.stringMatching(/Unit 2201: one reading in 2026-10-01 to 2026-10-31 \(560\); opening taken from the previous valid reading of the same meter dated 2026-09-30 \(500\) = 60 kWh/),

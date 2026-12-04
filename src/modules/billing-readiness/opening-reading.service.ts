@@ -95,7 +95,7 @@ export class OpeningReadingService {
       .select('a.id', 'id')
       .addSelect('a.unit_id', 'unitId')
       .addSelect('a.sub_meter_id', 'subMeterId')
-      .addSelect('sm.business_code', 'subMeterCode')
+      .addSelect('sm.sub_meter_code', 'subMeterCode')
       .addSelect("DATE_FORMAT(a.effective_from, '%Y-%m-%d')", 'effectiveFrom')
       .addSelect("DATE_FORMAT(a.effective_to, '%Y-%m-%d')", 'effectiveTo')
       .addSelect("DATE_FORMAT(a.commissioned_on, '%Y-%m-%d')", 'commissionedOn')

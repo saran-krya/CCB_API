@@ -1,8 +1,10 @@
 import { MeterReading, ReadingAnomalyCode, ReadingApprovalStatus, ReadingValidationStatus } from '../sftp/entities/meter-reading.entity';
 import { DEFAULT_READING_CHECK_SETTINGS } from '../sftp/reading-checks';
 import { ValidationService } from '../sftp/validation.service';
+import { MeterReadingFinding } from './entities/meter-reading-finding.entity';
 import { ReadingConflict } from './entities/reading-conflict.entity';
 import { ReadingIngestionCoreService } from './reading-ingestion-core.service';
+import { billCoverageQueryBuilder, findingRecorder, neutralCheckContext } from './reading-ingestion-testspec';
 
 /**
  * The extracted core, driven directly with canonical rows (what every source hands it). Pins decision D8 — the same meter and day with the same value is an
@@ -26,6 +28,10 @@ describe('ReadingIngestionCoreService', () => {
   let lockedReads: number;
   let core: ReadingIngestionCoreService;
   let manager: never;
+  let checks: Record<string, jest.Mock>;
+  let findings: ReturnType<typeof findingRecorder>;
+  /** What the bill-coverage lookup finds (raw rows of loadBillsCovering). */
+  let billRows: unknown[];
 
   beforeEach(() => {
     existing = [];
@@ -38,7 +44,9 @@ describe('ReadingIngestionCoreService', () => {
     saveCalls = 0;
     lockedReads = 0;
     const resolver = { resolveBatch: jest.fn(async (ids: string[]) => new Map(ids.filter((id) => id === 'SMT-1').map((id) => [id, HIERARCHY]))) };
-    const checks = { loadSettings: jest.fn().mockResolvedValue(DEFAULT_READING_CHECK_SETTINGS), loadHistories: jest.fn().mockResolvedValue(new Map()) };
+    checks = { loadSettings: jest.fn().mockResolvedValue(DEFAULT_READING_CHECK_SETTINGS), loadHistories: jest.fn().mockResolvedValue(new Map()), ...neutralCheckContext() };
+    findings = findingRecorder();
+    billRows = [];
     core = new ReadingIngestionCoreService(new ValidationService(), resolver as never, checks as never);
 
     const readQb: Record<string, jest.Mock> = {};
@@ -61,7 +69,8 @@ describe('ReadingIngestionCoreService', () => {
     });
     let nextId = 500;
     manager = {
-      getRepository: jest.fn((entity: unknown) => ({ createQueryBuilder: jest.fn(() => (entity === ReadingConflict ? insertQb : readQb)) })),
+      getRepository: jest.fn((entity: unknown) => (entity === MeterReadingFinding ? findings.repository : { createQueryBuilder: jest.fn(() => (entity === ReadingConflict ? insertQb : readQb)) })),
+      createQueryBuilder: jest.fn(() => billCoverageQueryBuilder(() => billRows)),
       create: jest.fn((_e: unknown, v: Record<string, unknown>) => ({ ...v })),
       save: jest.fn(async (_e: unknown, v: MeterReading | MeterReading[]) => {
         saveCalls += 1;

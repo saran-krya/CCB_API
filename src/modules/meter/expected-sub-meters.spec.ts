@@ -4,10 +4,10 @@ import { expectedParams, expectedSubMeterCondition, localToday, noReadingConditi
 // not counting, a master meter never counted, a missing meter being the same set as the Reading List's Missing rows — is exercised against real MySQL data (the harness
 // reported with this change), not against mocks.
 describe('expected sub meters — the SQL conditions', () => {
-  it('expected = has a business code AND an assignment overlaps the range; the meter\'s status counts only while the assignment is open', () => {
+  it('expected = has a sub meter code AND an assignment overlaps the range; the meter\'s status counts only while the assignment is open', () => {
     const sql = expectedSubMeterCondition('s');
 
-    expect(sql).toContain('s.business_code IS NOT NULL');
+    expect(sql).toContain('s.sub_meter_code IS NOT NULL');
     expect(sql).toContain('FROM meter_assignments ema');
     expect(sql).toContain('ema.sub_meter_id = s.id');
     expect(sql).toContain('ema.deleted_at IS NULL');
@@ -30,14 +30,14 @@ describe('expected sub meters — the SQL conditions', () => {
     const sql = noReadingCondition('s');
 
     expect(sql).toContain('NOT EXISTS (SELECT 1 FROM meter_readings err');
-    expect(sql).toContain('err.meter_id = s.business_code');
+    expect(sql).toContain('err.meter_id = s.sub_meter_code');
     expect(sql).toContain('err.reading_date BETWEEN :expectedStart AND :expectedEnd');
     expect(sql).toContain('err.deleted_at IS NULL');
   });
 
   it('the alias is the caller\'s, so the same condition serves every query (summary, property, community, trend, missing rows)', () => {
     expect(expectedSubMeterCondition('sm')).toContain('ema.sub_meter_id = sm.id');
-    expect(noReadingCondition('sm')).toContain('err.meter_id = sm.business_code');
+    expect(noReadingCondition('sm')).toContain('err.meter_id = sm.sub_meter_code');
   });
 
   it("one day uses the same date for both ends of the range; today comes from the server's local calendar", () => {

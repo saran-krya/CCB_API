@@ -2,14 +2,11 @@ import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 
+// Only records that HAVE a generic business code. Community, Property, Unit, Master Meter and Sub Meter do not: each has only its own entity-specific code, which a source sends (or, for a meter registered
+// here, CCB generates once at creation), so nothing here ever writes a generic code into those five tables again.
 const BACKFILL_TABLES = [
-  { table: 'communities',    prefix: 'COM' },
-  { table: 'properties',     prefix: 'PRP' },
-  { table: 'units',          prefix: 'UNT' },
   { table: 'billing_cycle_masters', prefix: 'ILCY' },
   { table: 'tariff_masters', prefix: 'TAR' },
-  { table: 'master_meters', prefix: 'MMT' },
-  { table: 'sub_meters', prefix: 'SMT' },
 ] as const;
 
 @Injectable()

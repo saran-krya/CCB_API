@@ -1,0 +1,84 @@
+[
+  {
+    "entityType": "communities",
+    "origin": "custom",
+    "definition": {
+      "method": "GET",
+      "path": "",
+      "params": {
+        "entityType": { "name": "entityType" },
+        "pageSize": { "name": "pageSize" },
+        "updatedSince": { "name": "updatedSince", "format": "iso" }
+      },
+      "pagination": { "type": "cursor", "cursorParam": { "name": "cursor" }, "nextCursorPath": "nextCursor", "hasMorePath": "hasMore" },
+      "response": { "recordsPath": "records", "idPath": "id", "updatedAtPath": "updatedAt", "updatedAtFormat": "iso", "parentIdPath": "parentId", "fieldsPath": "fields", "idFormat": "numeric" }
+    }
+  },
+  {
+    "entityType": "properties",
+    "origin": "custom",
+    "definition": {
+      "method": "GET",
+      "path": "",
+      "params": {
+        "entityType": { "name": "entityType" },
+        "pageSize": { "name": "pageSize" },
+        "updatedSince": { "name": "updatedSince", "format": "iso" }
+      },
+      "pagination": { "type": "cursor", "cursorParam": { "name": "cursor" }, "nextCursorPath": "nextCursor", "hasMorePath": "hasMore" },
+      "response": { "recordsPath": "records", "idPath": "id", "updatedAtPath": "updatedAt", "updatedAtFormat": "iso", "parentIdPath": "parentId", "fieldsPath": "fields", "idFormat": "numeric" }
+    }
+  },
+  {
+    "entityType": "units",
+    "origin": "custom",
+    "definition": {
+      "method": "GET",
+      "path": "",
+      "params": {
+        "entityType": { "name": "entityType" },
+        "pageSize": { "name": "pageSize" },
+        "updatedSince": { "name": "updatedSince", "format": "iso" }
+      },
+      "pagination": { "type": "cursor", "cursorParam": { "name": "cursor" }, "nextCursorPath": "nextCursor", "hasMorePath": "hasMore" },
+      "response": { "recordsPath": "records", "idPath": "id", "updatedAtPath": "updatedAt", "updatedAtFormat": "iso", "parentIdPath": "parentId", "fieldsPath": "fields", "idFormat": "numeric" }
+    }
+  },
+  {
+    "entityType": "master_meters",
+    "origin": "custom",
+    "definition": {
+      "method": "GET",
+      "path": "/master_meters",
+      "orderParam": "order",
+      "params": { "pageSize": { "name": "limit" } },
+      "pagination": { "type": "offset", "offsetParam": { "name": "offset" } },
+      "response": { "recordsPath": "", "idPath": "id", "updatedAtPath": "updated_at", "updatedAtFormat": "iso", "parentIdPath": "property_id", "fieldsPath": "", "keyStyle": "snake_to_camel", "idFormat": "numeric" },
+      "recordErrors": "collect"
+    }
+  },
+  {
+    "entityType": "sub_meters",
+    "origin": "custom",
+    "definition": {
+      "method": "GET",
+      "path": "/sub_meters",
+      "orderParam": "order",
+      "params": { "pageSize": { "name": "limit" } },
+      "pagination": { "type": "offset", "offsetParam": { "name": "offset" } },
+      "response": {
+        "recordsPath": "",
+        "idPath": "id",
+        "updatedAtPath": "updated_at",
+        "updatedAtFormat": "iso",
+        "parentIdPath": "master_meter_id",
+        "unitIdPath": "unit_id",
+        "propertyIdPath": "property_id",
+        "fieldsPath": "",
+        "keyStyle": "snake_to_camel",
+        "idFormat": "numeric"
+      },
+      "recordErrors": "collect"
+    }
+  }
+]

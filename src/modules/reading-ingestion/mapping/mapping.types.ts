@@ -7,10 +7,20 @@
 export const PAYLOAD_FORMATS = ['csv', 'xlsx', 'json', 'xml'] as const;
 export type PayloadFormat = (typeof PAYLOAD_FORMATS)[number];
 
-export const METER_KEY_STRATEGIES = ['business_code', 'serial_number', 'm_bus_address', 'alias'] as const;
-/** How the source's own meter identifier is matched to a CCB sub meter: its business code (as the SFTP files do), its serial number, its M-Bus address,
+export const METER_KEY_STRATEGIES = ['sub_meter_code', 'serial_number', 'm_bus_address', 'alias'] as const;
+/** How the source's own meter identifier is matched to a CCB sub meter: its sub meter code (as the SFTP files do), its serial number, its M-Bus address,
  *  or an explicit alias registered for the source (`meter_external_ids`). */
 export type MeterKeyStrategy = (typeof METER_KEY_STRATEGIES)[number];
+
+/** Spellings saved before the generic business code was removed from sub meters: a stored source mapping may still say `business_code`, which now means the sub meter code. */
+const LEGACY_METER_KEY_STRATEGIES: Readonly<Record<string, MeterKeyStrategy>> = { business_code: 'sub_meter_code' };
+
+/** A stored or submitted strategy name as the current one (a legacy spelling resolved, nothing else guessed); undefined when it is not a strategy at all. */
+export function currentMeterKeyStrategy(value: unknown): MeterKeyStrategy | undefined {
+  if (typeof value !== 'string') return undefined;
+  if ((METER_KEY_STRATEGIES as readonly string[]).includes(value)) return value as MeterKeyStrategy;
+  return Object.prototype.hasOwnProperty.call(LEGACY_METER_KEY_STRATEGIES, value) ? LEGACY_METER_KEY_STRATEGIES[value] : undefined;
+}
 
 /** One step applied, in order, to a field's text. A fixed list: there is no expression language. */
 export type TransformStep =
@@ -109,7 +119,7 @@ export interface RawRecord {
 
 /** One reading after mapping and unit normalization: the values are exactly what the ingestion core receives. */
 export interface MappedReading {
-  /** The source's own meter identifier (resolved to a CCB business code afterwards, per the meterKey strategy). */
+  /** The source's own meter identifier (resolved to a CCB sub meter code afterwards, per the meterKey strategy). */
   meterKey: string;
   /** `YYYY-MM-DD` when valid; the raw text otherwise, so the core's own validation flags it. */
   readingDate: string;

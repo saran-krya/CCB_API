@@ -131,7 +131,7 @@ export class MeterMasterQueryService {
     const exceptions = csv(query.exceptionType);
     if (exceptions.length > 0) qb.andWhere('r.exception_type IN (:...exceptions)', { exceptions });
     if (query.resolution) qb.andWhere('r.resolution = :resolution', { resolution: query.resolution });
-    applySearch(qb, ['r.external_meter_id', 'r.serial_number', 'r.property_ref', 'r.unit_ref', 'm.business_code'], query.search);
+    applySearch(qb, ['r.external_meter_id', 'r.serial_number', 'r.property_ref', 'r.unit_ref', 'm.sub_meter_code'], query.search);
     return qb;
   }
 
@@ -173,7 +173,8 @@ export class MeterMasterQueryService {
         status: r.status,
         exceptionType: r.exceptionType,
         exceptionDetail: r.exceptionDetail,
-        candidates: (r.candidates ?? []) as MatchCandidate[],
+        // candidates stored before the generic business code was removed carry the sub meter's code as `businessCode`
+        candidates: ((r.candidates ?? []) as Array<MatchCandidate & { businessCode?: string | null }>).map(({ businessCode, ...candidate }) => ({ ...candidate, subMeterCode: candidate.subMeterCode ?? businessCode ?? null })) as MatchCandidate[],
         evidence: r.evidence,
         resolution: r.resolution,
         resolvedBy: r.resolvedBy,
@@ -181,7 +182,7 @@ export class MeterMasterQueryService {
         resolutionNote: r.resolutionNote,
         updatedAt: r.updatedAt,
         meter: r.matchedSubMeter
-          ? { id: r.matchedSubMeter.id, businessCode: r.matchedSubMeter.businessCode ?? null, serialNumber: r.matchedSubMeter.serialNumber ?? null, unit: meter?.assignment?.unitNumber ?? null, property: meter?.assignment?.propertyName ?? null }
+          ? { id: r.matchedSubMeter.id, subMeterCode: r.matchedSubMeter.subMeterCode ?? null, serialNumber: r.matchedSubMeter.serialNumber ?? null, unit: meter?.assignment?.unitNumber ?? null, property: meter?.assignment?.propertyName ?? null }
           : null,
         mapping: mapping ? { id: mapping.id, status: mapping.status, method: mapping.method, validFrom: mapping.validFrom, validTo: mapping.validTo, verifiedAt: mapping.verifiedAt } : null,
         ...(withRaw ? { raw: r.raw } : {}),

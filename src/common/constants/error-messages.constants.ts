@@ -67,6 +67,7 @@ export const ERROR_MESSAGES = {
   NO_REGISTRATION_REQUEST_FOR_ACCOUNT: 'No registration request found for your account',
   INTEGRATION_SOURCE_NOT_FOUND: 'Integration source not found',
   INTEGRATION_SOURCE_INVALID_OWNERSHIP_FIELD: 'ownershipRules contains a field this source may never own',
+  INTEGRATION_SOURCE_OWNERSHIP_NOT_A_LIST: 'ownershipRules must give each entity a list of field names (an empty list means this source owns none of its fields; leave the entity out for every field)',
 
   // Already exists
   ROLE_ALREADY_EXISTS: 'Role already exists',
@@ -74,13 +75,13 @@ export const ERROR_MESSAGES = {
   PERMISSION_MODULE_ALREADY_EXISTS: 'Permission module already exists',
   SUB_MODULE_ALREADY_EXISTS: 'Sub module already exists',
   PROPERTY_CODE_ALREADY_EXISTS: 'Property code already exists',
+  BUSINESS_CODE_ALREADY_EXISTS: 'Business code already exists',
   UNIT_NUMBER_ALREADY_EXISTS: 'Unit number already exists in this property',
   ATTRIBUTE_KEY_ALREADY_EXISTS: 'An attribute with this key already exists',
 
   // Validation and permission
   POLICY_NAME_REQUIRED: 'Policy name is required',
   SCREEN_PARENT_CONFLICT: 'A screen cannot belong to both a SubModule and a PModule. Provide only one.',
-  NO_IMPORT_COLUMNS_CONFIGURED: 'No import columns are configured for this meter type',
   CANNOT_CHANGE_OWN_ROLES: 'You cannot change your own roles.',
   UNIT_NOT_ASSOCIATED_WITH_ACCOUNT: 'This unit is not associated with your account',
 

@@ -192,7 +192,7 @@ export class BillingReadinessService {
     return {
       propertyId: property.id,
       propertyName: property.name,
-      propertyCode: property.businessCode ?? property.code ?? null,
+      propertyCode: property.propertyCode ?? null,
       communityId: property.community.id,
       communityName: property.community.name,
       cyclePeriodStart: cycleInfo?.periodStart ?? null,
@@ -265,7 +265,7 @@ export class BillingReadinessService {
       return {
         propertyId: property.id,
         propertyName: property.name,
-        propertyCode: property.businessCode ?? property.code ?? null,
+        propertyCode: property.propertyCode ?? null,
         readingDate,
         resolution,
         cycleVersionId: null,
@@ -405,7 +405,7 @@ export class BillingReadinessService {
       return {
         propertyId: property.id,
         propertyName: property.name,
-        propertyCode: property.businessCode ?? property.code ?? null,
+        propertyCode: property.propertyCode ?? null,
         cycleVersionId,
         periodStart: '',
         periodEnd: '',
@@ -506,7 +506,7 @@ export class BillingReadinessService {
               ? ` (only 1 reading in this period — manual review needed: ${verdict.reason})`
               : ' (only 1 reading in this period — no opening reading to compute consumption)'
             : '';
-        missingReadingMeterIds.push((subMeter.businessCode ?? `unit-${unit.id}`) + suffix);
+        missingReadingMeterIds.push((subMeter.subMeterCode ?? `unit-${unit.id}`) + suffix);
       } else if (!subMeter) missingReadingMeterIds.push(`unit-${unit.id} (no meter mapped)`);
 
       const tariffResult = tariffResults.get(unit.id);
@@ -520,7 +520,7 @@ export class BillingReadinessService {
         unitId: unit.id,
         unitNumber: unit.unitNumber,
         hasQualifyingReading,
-        meterBusinessCode: subMeter?.businessCode ?? null,
+        meterBusinessCode: subMeter?.subMeterCode ?? null,
         tariffStatus,
         tariffVersionId: tariffResult && tariffResult !== 'ambiguous' ? tariffResult.id : null,
         resolvedCustomer: currentCustomer
@@ -559,7 +559,7 @@ export class BillingReadinessService {
     return {
       propertyId: property.id,
       propertyName: property.name,
-      propertyCode: property.businessCode ?? property.code ?? null,
+      propertyCode: property.propertyCode ?? null,
       cycleVersionId,
       periodStart: version.periodStart,
       periodEnd: version.periodEnd,

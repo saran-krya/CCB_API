@@ -19,9 +19,9 @@ import { aliasColumns } from '../../../common/utils/sort.util';
 import { OccupancyStatus, UnitStatus, UnitType } from '../entities/unit.entity';
 
 /** The fields the Units list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. Only columns the list query SELECTs. */
-export const UNIT_SORT_COLUMNS = aliasColumns('u', ['unitNumber', 'businessCode', 'floorNumber', 'unitType', 'unitSize', 'occupancyStatus', 'status', 'createdAt']);
+export const UNIT_SORT_COLUMNS = aliasColumns('u', ['unitNumber', 'unitCode', 'floorNumber', 'unitType', 'unitSize', 'occupancyStatus', 'status', 'createdAt']);
 /** What the Units `search` looks in — every word must match one of these. */
-export const UNIT_SEARCH_COLUMNS = ['u.unitNumber', 'u.businessCode', 'u.ownerId', 'u.tenantId'] as const;
+export const UNIT_SEARCH_COLUMNS = ['u.unitNumber', 'u.unitCode', 'u.ownerId', 'u.tenantId'] as const;
 
 export class CreateUnitDto {
   @ApiProperty({ example: 1 })
@@ -51,11 +51,6 @@ export class CreateUnitDto {
   @Min(0)
   @IsOptional()
   unitSize?: number;
-
-  @ApiPropertyOptional({ enum: OccupancyStatus, default: OccupancyStatus.VACANT })
-  @IsEnum(OccupancyStatus)
-  @IsOptional()
-  occupancyStatus?: OccupancyStatus;
 
   @ApiPropertyOptional({ enum: UnitStatus, default: UnitStatus.ACTIVE })
   @IsEnum(UnitStatus)

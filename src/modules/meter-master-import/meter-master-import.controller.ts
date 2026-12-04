@@ -134,7 +134,7 @@ export class MeterMasterImportController {
   @ApiOperation({ summary: 'CCB meters matching a search, with where they are installed and which identifiers of the source they already carry — for choosing one by hand.' })
   async meters(@Query() query: MeterSearchQueryDto) {
     const found = await this.matching.searchMeters(query.sourceId, query.search);
-    return { items: found.map((m) => ({ id: m.id, businessCode: m.businessCode, serialNumber: m.serialNumber, status: m.status, unit: m.assignment?.unitNumber ?? null, property: m.assignment?.propertyName ?? null, installedSince: m.assignment?.effectiveFrom ?? null, mappedExternalIds: m.mappedExternalIds })) };
+    return { items: found.map((m) => ({ id: m.id, subMeterCode: m.subMeterCode, serialNumber: m.serialNumber, status: m.status, unit: m.assignment?.unitNumber ?? null, property: m.assignment?.propertyName ?? null, installedSince: m.assignment?.effectiveFrom ?? null, mappedExternalIds: m.mappedExternalIds })) };
   }
 
   @Post('records/rematch')

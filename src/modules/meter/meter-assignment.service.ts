@@ -30,6 +30,7 @@ import { MeterStatus } from './entities/meter-status.enum';
 import { SubMeter } from './entities/sub-meter.entity';
 import { ASSIGNMENT_END_REASON, AssignmentEndReason, ASSIGNMENT_NOTE_MAX_LENGTH } from './meter-assignment.constants';
 import { assertSameProperty } from './meter-mapping.rules';
+import { AliasSyncResult, syncAliasesOnReplacement } from './meter-alias-sync';
 
 /** What the sub meter screens need to know about the assignment that is open right now. */
 export interface CurrentAssignmentSummary {
@@ -40,7 +41,7 @@ export interface CurrentAssignmentSummary {
 }
 
 const SORTABLE = aliasColumns('a', ASSIGNMENT_SORT_COLUMNS);
-const SEARCH_COLUMNS = ['sm.businessCode', 'sm.serialNumber', 'u.unitNumber', 'p.name'] as const;
+const SEARCH_COLUMNS = ['sm.subMeterCode', 'sm.serialNumber', 'u.unitNumber', 'p.name'] as const;
 
 const toNumber = (value: string | number | null | undefined): number | null => (value === null || value === undefined ? null : Number(value));
 const formatReading = (value: number | null | undefined): string | null => (value === null || value === undefined ? null : value.toFixed(4));
@@ -49,7 +50,7 @@ const clampNote = (value: string | null | undefined): string | null => {
   return text ? text.slice(0, ASSIGNMENT_NOTE_MAX_LENGTH) : null;
 };
 const later = (a: string, b: string): string => (a >= b ? a : b);
-const meterLabel = (meter: Pick<SubMeter, 'id' | 'businessCode'>): string => meter.businessCode ?? `#${meter.id}`;
+const meterLabel = (meter: Pick<SubMeter, 'id' | 'subMeterCode'>): string => meter.subMeterCode ?? `#${meter.id}`;
 
 /**
  * The life of a sub meter on a unit: mapped, commissioned, taken off, replaced.
@@ -146,27 +147,35 @@ export class MeterAssignmentService {
 
   /** Maps a meter that has no unit to a unit, from `effectiveFrom` (default today). Optionally records the install reading — which commissions it. */
   async assign(subMeterId: number, dto: AssignMeterDto, actorId?: number): Promise<MeterAssignmentResponseDto> {
-    const id = await this.dataSource.transaction(async (m) => {
-      const meter = await this.lockMeter(m, subMeterId);
-      this.assertActive(meter, 'be mapped to a unit');
-      await this.requireActiveMasterMeter(m, meter, 'be mapped to a unit');
-      await this.assertNotMapped(m, meter);
-      const unit = await this.loadUnit(m, dto.unitId);
-      assertSameProperty(meter.property, null, unit);
-      await this.assertUnitIsFree(m, unit, meter.id);
-      const from = this.cleanDate(dto.effectiveFrom, 'effectiveFrom', todayInBusinessZone());
-      const saved = await this.openAssignment(m, {
-        meter,
-        unit,
-        effectiveFrom: from,
-        initialReading: dto.initialReading,
-        commissionedOn: dto.initialReading !== undefined ? from : null,
-        notes: dto.notes,
-        actorId,
-      });
-      return saved.id;
-    });
+    const id = await this.dataSource.transaction((m) => this.assignWithin(m, subMeterId, dto, actorId));
     return this.findOne(id);
+  }
+
+  /**
+   * `assign` inside the CALLER's transaction — every check and the write are exactly the ones `assign` makes (the meter is locked, must be active under an active master meter, must be unmapped, the unit must be of its
+   * own property and free), so a caller that has to commit something else atomically with the assignment (the meter asset mapping records what it made, and audits it, in the same transaction) goes through the same
+   * rules and cannot make an assignment `assign` would refuse. Returns the new assignment's id.
+   */
+  async assignWithin(m: EntityManager, subMeterId: number, dto: AssignMeterDto, actorId?: number): Promise<number> {
+    const meter = await this.lockMeter(m, subMeterId);
+    this.assertActive(meter, 'be mapped to a unit');
+    await this.requireActiveMasterMeter(m, meter, 'be mapped to a unit');
+    await this.assertNotMapped(m, meter);
+    const unit = await this.loadUnit(m, dto.unitId);
+    this.assertPlaced(meter, 'be mapped to a unit');
+    assertSameProperty(meter.property, null, unit);
+    await this.assertUnitIsFree(m, unit, meter.id);
+    const from = this.cleanDate(dto.effectiveFrom, 'effectiveFrom', todayInBusinessZone());
+    const saved = await this.openAssignment(m, {
+      meter,
+      unit,
+      effectiveFrom: from,
+      initialReading: dto.initialReading,
+      commissionedOn: dto.initialReading !== undefined ? from : null,
+      notes: dto.notes,
+      actorId,
+    });
+    return saved.id;
   }
 
   /** Takes a meter off its unit and returns it to stock. The assignment is closed, never deleted. */
@@ -201,9 +210,11 @@ export class MeterAssignmentService {
       const newMeter = first.id === oldSubMeterId ? second : first;
 
       const open = await this.requireOpenAssignment(m, oldMeter, 'there is nothing to replace');
-      if (newMeter.property.id !== oldMeter.property.id) {
+      this.assertPlaced(newMeter, 'take over a unit');
+      this.assertPlaced(oldMeter, 'be replaced');
+      if (newMeter.property!.id !== oldMeter.property!.id) {
         throw new BadRequestException(
-          `Replacement meter ${meterLabel(newMeter)} belongs to property "${newMeter.property.name}", not "${oldMeter.property.name}" — a unit can only be served by a meter of its own property`,
+          `Replacement meter ${meterLabel(newMeter)} belongs to property "${newMeter.property!.name}", not "${oldMeter.property!.name}" — a unit can only be served by a meter of its own property`,
         );
       }
       this.assertActive(newMeter, 'take over a unit');
@@ -234,10 +245,18 @@ export class MeterAssignmentService {
         actorId,
         auditAction: METER_AUDIT_ACTION.REPLACE,
       });
-      return { endedId: open.id, startedId: started.id };
+      // the identifiers the reading sources use for the two meters follow the replacement, in this same transaction
+      const aliasSync: AliasSyncResult = await syncAliasesOnReplacement(m, this.audit, {
+        oldMeterId: oldMeter.id,
+        newMeterId: newMeter.id,
+        replacementDate: date,
+        newIdentifiers: dto.newMeterExternalIds,
+        actorId,
+      });
+      return { endedId: open.id, startedId: started.id, aliasSync };
     });
     const [ended, started] = await Promise.all([this.findOne(ids.endedId), this.findOne(ids.startedId)]);
-    return { ended, started };
+    return { ended, started, aliasSync: ids.aliasSync };
   }
 
   /** Records the commissioning of the meter on the unit it is mapped to: the date and the baseline reading. Can be corrected later (audited). */
@@ -456,6 +475,7 @@ export class MeterAssignmentService {
       await m.query('UPDATE sub_meters SET unit_id = NULL, last_modified_by_id = ? WHERE id = ?', [actorId ?? null, meter.id]);
     }
     if (unit) {
+      this.assertPlaced(meter, 'be mapped to a unit');
       assertSameProperty(meter.property, null, unit);
       await this.assertUnitIsFree(m, unit, meter.id);
       await this.openAssignment(m, { meter, unit, effectiveFrom: boundary, notes: 'Changed from the sub meter edit screen', actorId });
@@ -484,7 +504,7 @@ export class MeterAssignmentService {
       result.set(a.id, {
         assignmentId: next.id,
         subMeterId: next.subMeter.id,
-        subMeterCode: next.subMeter.businessCode ?? null,
+        subMeterCode: next.subMeter.subMeterCode ?? null,
         subMeterSerialNumber: next.subMeter.serialNumber ?? null,
         commissionedOn: next.commissionedOn ?? null,
         initialReading: toNumber(next.initialReading),
@@ -509,6 +529,16 @@ export class MeterAssignmentService {
     const meter = await m.findOne(SubMeter, { where: { id }, relations: ['property', 'unit', 'masterMeter'] });
     if (!meter) throw new NotFoundException(ERROR_MESSAGES.SUB_METER_NOT_FOUND);
     return meter;
+  }
+
+  /**
+   * A sub meter is in the property its master meter stands at, and a master meter stands at a property only once Meter Asset Mapping (or the Register form) placed it. A meter that arrived by sync under an
+   * unplaced master meter has no property, so it cannot be put on a unit — the rule `assertSameProperty` enforces has nothing to compare against and would otherwise let it through.
+   */
+  private assertPlaced(meter: SubMeter, action: string): void {
+    if (!meter.property) {
+      throw new BadRequestException(`Sub meter ${meterLabel(meter)} cannot ${action}: its master meter has not been placed at a property yet. Map the master meter to its property first.`);
+    }
   }
 
   private async loadUnit(m: EntityManager, id: number): Promise<Unit> {
@@ -552,7 +582,7 @@ export class MeterAssignmentService {
     const master = masterId ? await m.createQueryBuilder(MasterMeter, 'mm').setLock('pessimistic_write').where('mm.id = :id', { id: masterId }).getOne() : null;
     if (!master) throw new ConflictException(`Meter ${meterLabel(meter)} has no master meter on file — it cannot ${what}.`);
     if (master.status !== MeterStatus.ACTIVE) {
-      throw new ConflictException(`Master meter ${master.businessCode ?? `#${master.id}`} is inactive — activate it before meter ${meterLabel(meter)} can ${what}.`);
+      throw new ConflictException(`Master meter ${master.masterMeterCode ?? `#${master.id}`} is inactive — activate it before meter ${meterLabel(meter)} can ${what}.`);
     }
   }
 
@@ -745,7 +775,7 @@ export class MeterAssignmentService {
     return {
       id: a.id,
       subMeterId: a.subMeter.id,
-      subMeterCode: a.subMeter.businessCode ?? null,
+      subMeterCode: a.subMeter.subMeterCode ?? null,
       subMeterSerialNumber: a.subMeter.serialNumber ?? null,
       unitId: a.unit.id,
       unitNumber: a.unit.unitNumber ?? null,

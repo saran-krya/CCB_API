@@ -229,7 +229,7 @@ export class ReadingSourceMonitorService {
       .innerJoin('properties', 'p', 'p.id = u.property_id')
       .where("sm.status = 'active'")
       .select('sm.id', 'id')
-      .addSelect('sm.business_code', 'meterCode')
+      .addSelect('sm.sub_meter_code', 'meterCode')
       .addSelect('u.unit_number', 'unit')
       .addSelect('p.name', 'property');
     if (e.propertyIds?.length) qb.andWhere('p.id IN (:...propertyIds)', { propertyIds: e.propertyIds });

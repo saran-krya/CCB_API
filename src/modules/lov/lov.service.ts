@@ -171,6 +171,35 @@ const LOV_SEED: {
   { category: LOV_CATEGORY.FIELD_INSPECTION_NOTIFY_ROLE, code: 'finance-team',       label: 'Finance Team',       displayOrder: 2 },
   { category: LOV_CATEGORY.FIELD_INSPECTION_NOTIFY_ROLE, code: 'property-manager',   label: 'Property Manager',   displayOrder: 3 },
 
+  // Meter master data. Starting values only: every one is editable under the Meter Information lists (nothing here is a system value), and a meter stores the CODE.
+  { category: LOV_CATEGORY.METER_TYPE, code: 'thermal-energy', label: 'Thermal energy', displayOrder: 1 },
+  { category: LOV_CATEGORY.METER_TYPE, code: 'electricity',    label: 'Electricity',    displayOrder: 2 },
+  { category: LOV_CATEGORY.METER_TYPE, code: 'water',          label: 'Water',          displayOrder: 3 },
+  { category: LOV_CATEGORY.METER_TYPE, code: 'other',          label: 'Other',          displayOrder: 4 },
+
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn15',  label: 'DN15',  displayOrder: 1 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn20',  label: 'DN20',  displayOrder: 2 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn25',  label: 'DN25',  displayOrder: 3 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn32',  label: 'DN32',  displayOrder: 4 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn40',  label: 'DN40',  displayOrder: 5 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn50',  label: 'DN50',  displayOrder: 6 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn65',  label: 'DN65',  displayOrder: 7 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn80',  label: 'DN80',  displayOrder: 8 },
+  { category: LOV_CATEGORY.METER_SIZE, code: 'dn100', label: 'DN100', displayOrder: 9 },
+
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'm-bus',  label: 'M-Bus',        displayOrder: 1 },
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'modbus', label: 'Modbus',       displayOrder: 2 },
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'lorawan', label: 'LoRaWAN',     displayOrder: 3 },
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'nb-iot', label: 'NB-IoT',       displayOrder: 4 },
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'pulse',  label: 'Pulse output', displayOrder: 5 },
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'manual', label: 'Manual read',  displayOrder: 6 },
+  { category: LOV_CATEGORY.METER_COMMUNICATION_TYPE, code: 'other',  label: 'Other',        displayOrder: 7 },
+
+  { category: LOV_CATEGORY.METER_UNIT_OF_MEASURE, code: 'kwh', label: 'kWh', displayOrder: 1 },
+  { category: LOV_CATEGORY.METER_UNIT_OF_MEASURE, code: 'mwh', label: 'MWh', displayOrder: 2 },
+  { category: LOV_CATEGORY.METER_UNIT_OF_MEASURE, code: 'gj',  label: 'GJ',  displayOrder: 3 },
+  { category: LOV_CATEGORY.METER_UNIT_OF_MEASURE, code: 'm3',  label: 'm³',  displayOrder: 4 },
+
   ...NATIONALITY_SEED,
 ];
 
@@ -197,6 +226,10 @@ const LOV_CATEGORY_MODULES: Record<string, string> = {
   FIELD_INSPECTION_TYPE: APP_MODULE_KEY.METER,
   FIELD_INSPECTION_PRIORITY: APP_MODULE_KEY.METER,
   FIELD_INSPECTION_NOTIFY_ROLE: APP_MODULE_KEY.METER,
+  METER_TYPE: APP_MODULE_KEY.METER,
+  METER_SIZE: APP_MODULE_KEY.METER,
+  METER_COMMUNICATION_TYPE: APP_MODULE_KEY.METER,
+  METER_UNIT_OF_MEASURE: APP_MODULE_KEY.METER,
 };
 
 @Injectable()
@@ -327,6 +360,10 @@ export class LovService {
       'FIELD_INSPECTION_TYPE',
       'FIELD_INSPECTION_PRIORITY',
       'FIELD_INSPECTION_NOTIFY_ROLE',
+      'METER_TYPE',
+      'METER_SIZE',
+      'METER_COMMUNICATION_TYPE',
+      'METER_UNIT_OF_MEASURE',
     ];
     for (const category of criticalCategories) {
       const existing = await this.lovValues.count({ where: { category } });

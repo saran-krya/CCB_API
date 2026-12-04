@@ -19,13 +19,20 @@ export enum IntegrationSourceType {
   TEST_MOCK = 'test_mock',
 }
 
-/** The "Add Integration" provider catalog (CCB_WEB) — a UX preset on top of `sourceType`, not a separate
- *  capability: picking one of these pre-fills name/sourceType and shows a provider-shaped configuration
- *  form, but what actually gets stored is the same `IntegrationSource` row every other source uses. No
- *  adapter/OAuth flow exists for ANY of these yet (that is Phase 2's sync framework) — `providerKey` only
- *  lets the UI show the right form again on Edit and badge a row as "preconfigured" vs. a source created
- *  through the plain manual form (`providerKey: null`). Kept as a validated enum (not a free string) so a
- *  typo can never silently create an unrecognized provider the catalog UI would then fail to render. */
+/**
+ * How a source's records reach CCB. `api`: CCB reads them from the system's REST API, on demand or on a schedule (a connection, a sync). `file`: a person uploads a CSV / Excel export of the
+ * records and CCB imports it (no connection, no schedule). Both end in the same engine — the same identity, validation, idempotency, history and retry rules — and neither looks at another source.
+ */
+export const INGESTION_METHOD = {
+  API: 'api',
+  FILE: 'file',
+} as const;
+export type IngestionMethod = (typeof INGESTION_METHOD)[keyof typeof INGESTION_METHOD];
+export const INGESTION_METHODS: readonly IngestionMethod[] = [INGESTION_METHOD.API, INGESTION_METHOD.FILE];
+
+/** The keys of the provider profiles CCB ships with (provider-profile/built-in-profiles.ts) — NOT the list of keys a source may hold. `integration_sources.provider_key` is a VARCHAR(50)
+ *  validated against the Provider Profile Registry (docs/PROVIDER_PROFILES.md): the registry, not this enum, decides which providers exist, which are implemented, which are templates and which
+ *  are only planned. Kept so the built-in profiles and the code that names them cannot drift apart by a typo. */
 export enum ProviderKey {
   SALESFORCE_CRM = 'salesforce_crm',
   SAP_ERP = 'sap_erp',
@@ -69,11 +76,20 @@ export class IntegrationSource {
   @Column({ name: 'source_type', type: 'enum', enum: IntegrationSourceType })
   sourceType!: IntegrationSourceType;
 
-  /** Which "Add Integration" catalog card created this row, if any — null for the seeded INTERNAL_MANUAL
-   *  row and for anything registered through the plain manual form. Purely a UI/presentation hint (see the
-   *  enum's own doc comment); nothing server-side branches on it. */
-  @Column({ name: 'provider_key', type: 'enum', enum: ProviderKey, nullable: true })
-  providerKey!: ProviderKey | null;
+  /** The provider profile this source is bound to (provider-profile/): which "Add Integration" catalog entry created it — null for the seeded INTERNAL_MANUAL row and for anything registered through the
+   *  plain manual form, which run on the default profile (`generic_rest_api`). The server DOES branch on it: the registry decides whether the source may be enabled and synchronized, and what request the
+   *  engine sends for each entity. A VARCHAR validated against the registry (it was an ENUM of eight keys until migration 1799800000000). */
+  @Column({ name: 'provider_key', type: 'varchar', length: 50, nullable: true })
+  providerKey!: string | null;
+
+  /** The version of the provider profile this source was registered (or last re-bound) against. NULL = the source predates provider profiles: it runs on version 1 of its provider — the original CCB
+   *  Generic REST contract — whatever versions exist later. */
+  @Column({ name: 'profile_version', type: 'int', nullable: true })
+  profileVersion!: number | null;
+
+  /** How this source's records reach CCB: read from its REST API (`api`, the default — every source that existed before this column) or uploaded as a CSV / Excel file (`file`). Fixed when the source is registered. */
+  @Column({ name: 'ingestion_method', type: 'varchar', length: 10, default: INGESTION_METHOD.API })
+  ingestionMethod!: IngestionMethod;
 
   @Column({ type: 'boolean', default: true })
   enabled!: boolean;
@@ -131,6 +147,26 @@ export class IntegrationSource {
    *  administrator generates one (see IntegrationSourceService.regenerateWebhookSecret). */
   @Column({ name: 'webhook_secret_encrypted', type: 'text', nullable: true, select: false })
   webhookSecretEncrypted!: string | null;
+
+  /** What this source says about the shape of the system it reads on top of its provider profile: the table and the id / updated-at / parent / status / deleted-at columns behind each entity type, page size,
+   *  request timeout, incremental overlap and what to do with records that vanish (see provider-profile/connector-settings.ts). Names only — never a host, a header or a credential. NULL: the profile's own. */
+  @Column({ name: 'connector_settings', type: 'json', nullable: true })
+  connectorSettings!: Record<string, unknown> | null;
+
+  /** How many runs in a row have failed for this source (a scheduled run that cannot even start counts); 0 after any run that got through. Drives the scheduler's back-off so a broken source is not retried every minute. */
+  @Column({ name: 'consecutive_failures', type: 'int', unsigned: true, default: 0 })
+  consecutiveFailures!: number;
+
+  @Column({ name: 'last_failure_at', type: 'datetime', precision: 6, nullable: true })
+  lastFailureAt!: Date | null;
+
+  /** The last failure in a sentence (sanitized: never a URL, a header or a credential). Cleared by the next run that succeeds. */
+  @Column({ name: 'last_error', type: 'varchar', length: 500, nullable: true })
+  lastError!: string | null;
+
+  /** The result of the last finished run — 'succeeded', 'partially_failed' or 'failed' (a run that could not start counts as failed). */
+  @Column({ name: 'last_sync_status', type: 'varchar', length: 20, nullable: true })
+  lastSyncStatus!: string | null;
 
   @CreateDateColumn({ name: 'created_at' })
   createdAt!: Date;

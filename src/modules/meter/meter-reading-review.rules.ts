@@ -1,4 +1,5 @@
-import { ReadingApprovalStatus } from '../sftp/entities/meter-reading.entity';
+import { ReadingApprovalStatus, ReadingRiskLevel } from '../sftp/entities/meter-reading.entity';
+import { approvalTierOf } from '../sftp/reading-risk';
 
 /**
  * What a reviewer may do to ONE reading, decided from the reading's CURRENT state — the single place the review transitions are defined, so the approve / revoke /
@@ -40,6 +41,8 @@ export const REVIEW_BLOCK = {
   NO_VALUE: 'NO_VALUE',
   NO_UNIT: 'NO_UNIT',
   REASON_REQUIRED: 'REASON_REQUIRED',
+  /** A HIGH / CRITICAL risk reading is approved only by a reviewer who also holds the senior permission. */
+  SENIOR_REVIEW_REQUIRED: 'SENIOR_REVIEW_REQUIRED',
 } as const;
 export type ReviewBlockCode = (typeof REVIEW_BLOCK)[keyof typeof REVIEW_BLOCK];
 
@@ -70,6 +73,10 @@ export interface ReviewFacts {
   hasReason: boolean;
   /** `correct` only: the corrected value equals the value the reading already holds. */
   sameValue?: boolean;
+  /** How risky the automatic checks judged the reading (risk-based approval); absent = a reading from before the score existed (standard review). */
+  riskLevel?: ReadingRiskLevel | null;
+  /** The reviewer also holds the senior permission (METER_READING_APPROVE_HIGH_RISK). */
+  canApproveHighRisk?: boolean;
 }
 
 export type ReviewVerdict =
@@ -96,6 +103,9 @@ export function billedReason(action: ReviewAction, billing: BillingOfReading): s
 export const REJECTED_NEEDS_CORRECTION_REASON =
   'A rejected reading cannot be approved directly: correct it (a new value and a reason), or reopen it with a reason, and approve it afterwards.';
 export const NO_VALUE_REASON = 'The reading has no value — correct it before approving';
+export const seniorReviewReason = (level: ReadingRiskLevel | null | undefined): string =>
+  `This reading is ${level ?? 'high'} risk: it needs a reviewer who also holds the senior approval permission ("Approve High-Risk Meter Readings"). Ask one to review it.`;
+export const HIGH_RISK_NOTE_REASON = 'A high-risk reading is approved with a note: say what was checked (a site visit, the device display, the provider\'s confirmation).';
 export const NO_UNIT_REASON = 'The reading is not linked to a unit — map its meter to a unit before approving';
 export const REOPEN_REASON_REQUIRED_REASON = 'A reason is required to reopen a rejected reading — say why the rejection no longer stands.';
 
@@ -110,6 +120,11 @@ export function decideReview(action: ReviewAction, facts: ReviewFacts): ReviewVe
       // Approving makes a reading 'accepted'. A reading with no value, or one that belongs to no unit, has nothing to accept: correct it, or map its meter to a unit, first.
       if (!facts.hasValue) return blocked(REVIEW_BLOCK.NO_VALUE, NO_VALUE_REASON);
       if (!facts.hasUnit) return blocked(REVIEW_BLOCK.NO_UNIT, NO_UNIT_REASON);
+      // risk-based approval: the system never approves a high-risk reading and an ordinary reviewer may not either — a senior reviewer does, with a note
+      if (approvalTierOf(facts.riskLevel) === 'senior') {
+        if (!facts.canApproveHighRisk) return blocked(REVIEW_BLOCK.SENIOR_REVIEW_REQUIRED, seniorReviewReason(facts.riskLevel));
+        if (!facts.hasReason) return blocked(REVIEW_BLOCK.REASON_REQUIRED, HIGH_RISK_NOTE_REASON);
+      }
       return { kind: 'apply', to: ReadingApprovalStatus.APPROVED, audit: REVIEW_AUDIT.APPROVE };
 
     case REVIEW_ACTION.REVOKE:

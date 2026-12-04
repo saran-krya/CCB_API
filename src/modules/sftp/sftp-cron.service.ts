@@ -275,12 +275,15 @@ export class SftpCronService {
       files.map((f) => f.name.match(FILENAME_PATTERN)?.[1]).filter((dtu): dtu is string => !!dtu),
     );
 
-    const registry = await this.masterMeters
-      .createQueryBuilder('m')
-      .innerJoinAndSelect('m.property', 'property')
-      .innerJoinAndSelect('property.community', 'community')
-      .where('m.dtu_id IS NOT NULL')
-      .getMany();
+    // (the inner join leaves out a master meter that has not been placed at a property: it has no location to report a missing file for)
+    const registry = (
+      await this.masterMeters
+        .createQueryBuilder('m')
+        .innerJoinAndSelect('m.property', 'property')
+        .innerJoinAndSelect('property.community', 'community')
+        .where('m.dtu_id IS NOT NULL')
+        .getMany()
+    ).filter((meter): meter is typeof meter & { property: NonNullable<typeof meter.property> } => !!meter.property);
 
     const now = new Date();
 

@@ -39,6 +39,7 @@ function qbStub(readingRows: { readingValue: string }[]) {
     getMany: jest.fn().mockResolvedValue(readingRows),
     // the mixed-meter guard first asks which meters stand behind the readings (a grouped, raw query): these tests have one meter, so none is returned
     leftJoin: jest.fn().mockReturnThis(),
+    leftJoinAndSelect: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     addSelect: jest.fn().mockReturnThis(),
     groupBy: jest.fn().mockReturnThis(),
@@ -79,7 +80,7 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
   let tariffService: { resolveForUnits: jest.Mock; resolveForUnitsAsOf: jest.Mock };
   let customerService: { findByUnitId: jest.Mock; resolveCurrentCustomer: jest.Mock };
   let manager: { createQueryBuilder: jest.Mock; create: jest.Mock; save: jest.Mock };
-  let dataSource: { transaction: jest.Mock };
+  let dataSource: { transaction: jest.Mock; query: jest.Mock };
 
   const ROUTINE_BILL_RUN = {
     id: 701,
@@ -123,7 +124,8 @@ describe('BillingManagementService.generateBillsForBillRun — tariff resolver b
       create: jest.fn().mockImplementation((_entity, data) => ({ ...data })),
       save: jest.fn().mockImplementation((_entity, data) => Promise.resolve(Array.isArray(data) ? data : { id: 9001, ...data })),
     };
-    dataSource = { transaction: jest.fn().mockImplementation((cb: (m: unknown) => Promise<unknown>) => cb(manager)) };
+    // query: the verified meter events (none here) are read through the data source
+    dataSource = { transaction: jest.fn().mockImplementation((cb: (m: unknown) => Promise<unknown>) => cb(manager)), query: jest.fn().mockResolvedValue([]) };
 
     const moduleRef = await Test.createTestingModule({
       providers: [

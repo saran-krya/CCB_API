@@ -25,6 +25,8 @@ export interface BatchResult {
   readingsConflict: number;
   readingsAnomaly: number;
   rowsRejected: number;
+  /** Readings held back (stored unlinked, never billed) because their meter is outside the source's scope. */
+  readingsQuarantined?: number;
   message?: string;
   /** A `failed` result that is not the batch's fault: try again shortly (another delivery of the same bytes is in flight). The push endpoint answers 503. */
   retryable?: boolean;
@@ -54,7 +56,15 @@ export interface MappingPreview {
   fileNameGroups?: Record<string, string>;
 }
 
-const EMPTY: Omit<BatchResult, 'kind' | 'payloadId'> = { rowsReceived: 0, readingsInserted: 0, readingsDuplicate: 0, readingsConflict: 0, readingsAnomaly: 0, rowsRejected: 0 };
+/** The communities / properties a source is set up to deliver for (its expectation scope), or null when it has none — a meter outside them is flagged as probably mapped wrongly (VAL-016). */
+export function sourceScopeOf(source: Pick<ReadingSource, 'expectation'>): { communityIds: number[]; propertyIds: number[] } | null {
+  const e = source.expectation;
+  const communityIds = (e?.communityIds ?? []).map(Number).filter(Number.isInteger);
+  const propertyIds = (e?.propertyIds ?? []).map(Number).filter(Number.isInteger);
+  return communityIds.length > 0 || propertyIds.length > 0 ? { communityIds, propertyIds } : null;
+}
+
+const EMPTY: Omit<BatchResult, 'kind' | 'payloadId'> ={ rowsReceived: 0, readingsInserted: 0, readingsDuplicate: 0, readingsConflict: 0, readingsAnomaly: 0, rowsRejected: 0 };
 const PREVIEW_ROWS = 200;
 const MAX_REJECTED_STORED = 50;
 
@@ -124,7 +134,7 @@ export class ReadingSourcePipelineService {
           processingStartedAt,
           fileName: batch.batchKey,
           sourceFile: null,
-          trace: { sourceId: source.id, rawPayloadId: payloadId, rowRefs: canonical.rowRefs, observedAt: canonical.observedAt },
+          trace: { sourceId: source.id, rawPayloadId: payloadId, rowRefs: canonical.rowRefs, observedAt: canonical.observedAt, scope: sourceScopeOf(source) },
         }),
       );
 
@@ -133,7 +143,9 @@ export class ReadingSourcePipelineService {
         kind: 'processed',
         payloadId,
         rowsReceived: records.length,
-        readingsInserted: canonical.rows.length - persisted.duplicateReadingCount,
+        // what was held back is not a stored reading: it waits, unlinked, for a person
+        readingsInserted: canonical.rows.length - persisted.duplicateReadingCount - persisted.quarantinedCount,
+        readingsQuarantined: persisted.quarantinedCount,
         readingsDuplicate: persisted.duplicateReadingCount,
         readingsConflict: persisted.conflictCount,
         readingsAnomaly: anomalies,
@@ -150,6 +162,9 @@ export class ReadingSourcePipelineService {
         rejected: [
           // rows set aside by the daily pick are not rejected, but the count of rows must reconcile: say so
           ...(mapped.stats.pickedAway > 0 ? [{ rowRef: '(daily pick)', reason: `${mapped.stats.pickedAway} other value(s) of the same meter and day were set aside: only one reading per meter per day is kept.` }] : []),
+          ...(persisted.quarantinedCount > 0
+            ? [{ rowRef: '(outside source scope)', reason: `${persisted.quarantinedCount} reading(s) are for meters outside the communities and properties this source is set up for: they were held back (Unlinked readings) and nothing is billed from them until the scope or the identifier is corrected.` }]
+            : []),
           ...rejected.slice(0, MAX_REJECTED_STORED).map((r) => ({ rowRef: r.rowRef, reason: r.reason })),
         ],
       });

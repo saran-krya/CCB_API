@@ -38,6 +38,8 @@ describe('meter_readings review trail', () => {
       expect(Object.values(ReadingApprovalStatus)).toEqual(['pending', 'approved', 'rejected']);
       expect(Object.values(ReadingAnomalyCode)).toEqual([
         'VAL-001', 'VAL-002', 'VAL-003', 'VAL-004', 'VAL-005', 'VAL-006', 'VAL-007', 'VAL-008', 'VAL-009', 'VAL-010', 'VAL-011',
+        // appended by the risk-based approval work: replaced device, billed period, excessive consumption, unit mismatch, out-of-scope meter
+        'VAL-012', 'VAL-013', 'VAL-014', 'VAL-015', 'VAL-016',
       ]);
     });
 

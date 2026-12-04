@@ -27,7 +27,7 @@ describe('PropertyService.importProperties', () => {
   let audit: { record: jest.Mock };
   let dataSource: { transaction: jest.Mock; getRepository: jest.Mock };
   let communityRepo: { find: jest.Mock };
-  let communityRows: Array<{ id: number; code: string; name: string }>;
+  let communityRows: Array<{ id: number; communityCode: string; name: string }>;
   let rows: Array<Record<string, any>>;
   let nextId: number;
 
@@ -40,7 +40,7 @@ describe('PropertyService.importProperties', () => {
   // The only Community row any test resolves by name-or-code. COMMUNITY_ROW.id (1) is what
   // communityService.findOneEntity (create()'s OWN, separate, id-based lookup) resolves back to by
   // default — see beforeEach — so a row naming this community succeeds all the way through create().
-  const COMMUNITY_ROW = { id: 1, code: 'AZR', name: 'Azizi Rivera' };
+  const COMMUNITY_ROW = { id: 1, communityCode: 'AZR', name: 'Azizi Rivera' };
 
   async function buildWorkbookBuffer(dataRows: (string | null)[][]): Promise<Buffer> {
     const workbook = new ExcelJS.Workbook();
@@ -59,17 +59,17 @@ describe('PropertyService.importProperties', () => {
     rows = [];
     nextId = 1;
     properties = {
-      findOne: jest.fn(async ({ where }: any) => rows.find((r) => r.code === where.code) ?? null),
+      findOne: jest.fn(async ({ where }: any) => rows.find((r) => r.propertyCode === where.propertyCode) ?? null),
     };
     units = {};
     communityService = { findOneEntity: jest.fn().mockResolvedValue(COMMUNITY_ROW) };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
     communityRows = [COMMUNITY_ROW];
-    // Fakes `find({ where: { code } | { name }, take })` as the shared parent resolver issues it.
+    // Fakes `find({ where: { communityCode } | { name }, take })` as the shared parent resolver issues it.
     communityRepo = {
       find: jest.fn(async ({ where, take }: any) =>
         communityRows
-          .filter((c) => (where.code !== undefined && c.code === where.code) || (where.name !== undefined && c.name === where.name))
+          .filter((c) => (where.communityCode !== undefined && c.communityCode === where.communityCode) || (where.name !== undefined && c.name === where.name))
           .slice(0, take),
       ),
     };
@@ -104,7 +104,7 @@ describe('PropertyService.importProperties', () => {
     );
   });
 
-  it('creates a property from a valid row, going through the real create() (business code, audit)', async () => {
+  it('creates a property from a valid row, going through the real create() (its own code, audit)', async () => {
     const buffer = await buildWorkbookBuffer([row('Azizi Rivera', 'Tower A', 'RIV-A')]);
 
     const summary = await service.importProperties(buffer, 'properties.xlsx', undefined, 42);
@@ -115,9 +115,9 @@ describe('PropertyService.importProperties', () => {
     expect(summary.importedIds).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       name: 'Tower A',
-      code: 'RIV-A',
-      businessCode: expect.stringMatching(/^PRP-/),
+      propertyCode: 'RIV-A',
     });
+    expect(rows[0]).not.toHaveProperty('businessCode'); // a property has only its own code
     // Community -> Property -> Unit: a property carries no Development / Phase any more
     expect('phase' in rows[0]).toBe(false);
     expect(rows[0].community).toMatchObject({ id: 1 });
@@ -148,11 +148,11 @@ describe('PropertyService.importProperties', () => {
     expect(summary.failedRows).toBe(1);
     expect(summary.failedRecords[0].rowNumber).toBe(2); // row 1 is the header
     expect(summary.failedRecords[0].reasonType).toBe(ImportFailureReason.OTHER);
-    expect(rows.map((r) => r.code)).toEqual(['RIV-C']);
+    expect(rows.map((r) => r.propertyCode)).toEqual(['RIV-C']);
   });
 
   it('reports a duplicate code (against an already-existing property) as DUPLICATE, never silently creating a second row', async () => {
-    rows.push({ id: 99, code: 'RIV-A', name: 'Existing Tower' });
+    rows.push({ id: 99, propertyCode: 'RIV-A', name: 'Existing Tower' });
     const buffer = await buildWorkbookBuffer([row('Azizi Rivera', 'New Tower', 'RIV-A')]);
 
     const summary = await service.importProperties(buffer, 'properties.xlsx', undefined);
@@ -174,7 +174,7 @@ describe('PropertyService.importProperties', () => {
     expect(summary.totalRows).toBe(3);
     expect(summary.successfulRows).toBe(2);
     expect(summary.failedRows).toBe(1);
-    expect(rows.map((r) => r.code).sort()).toEqual(['RIV-A', 'RIV-C']);
+    expect(rows.map((r) => r.propertyCode).sort()).toEqual(['RIV-A', 'RIV-C']);
   });
 
   it('skips entirely blank rows without counting them or failing', async () => {
@@ -202,7 +202,7 @@ describe('PropertyService.importProperties', () => {
   });
 
   it('refuses a Community NAME shared by several communities instead of attaching the property to a guessed one', async () => {
-    communityRows = [COMMUNITY_ROW, { id: 2, code: 'AZR-2', name: 'Azizi Rivera' }];
+    communityRows = [COMMUNITY_ROW, { id: 2, communityCode: 'AZR-2', name: 'Azizi Rivera' }];
     const buffer = await buildWorkbookBuffer([row('Azizi Rivera', 'Tower A', 'RIV-A')]);
 
     const summary = await service.importProperties(buffer, 'properties.xlsx', undefined);

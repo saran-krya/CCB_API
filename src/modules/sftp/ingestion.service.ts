@@ -11,8 +11,6 @@ import { MeterHierarchyResolverService } from './meter-hierarchy-resolver.servic
 import { SftpIngestionLog } from './entities/sftp-ingestion-log.entity';
 import { SftpIngestionStatus } from './entities/sftp-ingestion-status.enum';
 import { TriggerSource } from './entities/trigger-source.enum';
-import { Property } from '../property/entities/property.entity';
-import { Community } from '../community/entities/community.entity';
 import { parseReadingDateFromFilename } from './filename.util';
 import { ReadingCheckContextService } from './reading-check-context.service';
 import { clampText } from './reading-values.util';
@@ -310,8 +308,9 @@ export class IngestionService {
     await this.ingestionLogs.update(saved.id, {
       processingCompletedAt,
       processingDurationMs,
-      ...(resolvedPropertyId ? { property: { id: resolvedPropertyId } as Property } : {}),
-      ...(resolvedCommunityId ? { community: { id: resolvedCommunityId } as Community } : {}),
+      // The relation is given by its id alone, which is all `update()` needs. (Cast to the whole entity — as this once was — TypeScript reads every relation of that entity as part of the update, and no longer compiles.)
+      ...(resolvedPropertyId ? { property: { id: resolvedPropertyId } } : {}),
+      ...(resolvedCommunityId ? { community: { id: resolvedCommunityId } } : {}),
     });
 
     const rowsInserted = rows.length - duplicateReadingCount;

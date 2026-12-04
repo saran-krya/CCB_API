@@ -7,6 +7,8 @@ export enum SyncTriggerType {
   MANUAL = 'manual',
   SCHEDULED = 'scheduled',
   WEBHOOK = 'webhook',
+  /** A person uploaded a CSV / Excel file to a source that is fed by files (one run per file). */
+  FILE_IMPORT = 'file_import',
 }
 
 export enum SyncType {
@@ -83,15 +85,12 @@ export class SyncExecution extends BaseEntity {
   @Column({ name: 'error_summary', type: 'varchar', length: 500, nullable: true })
   errorSummary?: string | null;
 
-  /** Per-entity-type resume state: `{ [entityType]: { cursor?: string, updatedSince?: string } }`. Read by
-   *  the next incremental run (or a resumed interrupted run) to continue exactly where the last
-   *  successfully-processed page left off. */
+  /** Per-entity-type progress: `{ [entityType]: { cursor?: string, updatedSince?: string } }` — what the run asked the source for and where it stands (the screens and an investigation read it; the NEXT
+   *  incremental run does not resume from it: its starting point is the newest applied change, held back by the retry queue — see SyncOrchestratorService.resolveUpdatedSince). `lifecycleWarnings` carries the
+   *  lifecycle step's safety notices (nothing archived because the source returned nothing, or too much vanished at once). */
   @Column({ type: 'json', nullable: true })
-  checkpoint?: Record<string, { cursor?: string | null; updatedSince?: string | null }> | null;
+  checkpoint?: Record<string, unknown> | null;
 
-  /** The administrator who clicked a manual sync action. `null` for a scheduled or webhook-triggered run —
-   *  those are correctly attributed as the system actor on every underlying entity write they make (see the
-   *  five hierarchy services' own `actor` parameter), not a human. */
   @Column({ name: 'triggered_by', type: 'int', nullable: true })
   triggeredBy?: number | null;
 }

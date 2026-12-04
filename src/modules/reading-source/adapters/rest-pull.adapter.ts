@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { safeFetchBytes } from '../../../common/utils/connection-test.util';
+import { parseRetryAfter } from '../../integration/adapters/external-fetch.error';
 import { instantToZonedDate } from '../../reading-ingestion/mapping/date-parser';
 import { MappingConfig } from '../../reading-ingestion/mapping/mapping.types';
 import { parseJson } from '../../reading-ingestion/mapping/payload-parser';
@@ -23,6 +24,15 @@ const TEMPLATE_VARIABLES = ['today', 'yesterday', 'since', 'cursor', 'page', 'of
 const CREDENTIAL_NAME = /^(authori[sz]ation|proxy-authori[sz]ation|cookie|set-cookie)$|(api[-_ ]?key|apikey|access[-_ ]?key|token|secret|passw(or)?d|passwd|pwd|credential|signature|auth)/i;
 const AUTH_TYPES = ['none', 'api_key', 'bearer', 'basic', 'oauth2_client_credentials'] as const;
 const PAGINATION_TYPES = ['none', 'cursor', 'page', 'offset'] as const;
+/** What the form calls each authentication method (the values stay the identifiers the adapter reads). */
+const AUTH_TYPE_LABEL: Record<(typeof AUTH_TYPES)[number], string> = {
+  none: 'None',
+  api_key: 'API key',
+  bearer: 'Bearer token',
+  basic: 'Username and password',
+  oauth2_client_credentials: 'OAuth 2.0 (client credentials)',
+};
+const SINCE_FORMAT_LABEL: Record<(typeof SINCE_FORMATS)[number], string> = { iso: 'ISO 8601 date and time', epoch_s: 'Unix time in seconds', epoch_ms: 'Unix time in milliseconds', date: 'Date only (YYYY-MM-DD)' };
 const SINCE_FORMATS = ['iso', 'epoch_s', 'epoch_ms', 'date'] as const;
 
 interface Pagination {
@@ -77,29 +87,29 @@ export class RestPullAdapter implements ReadingSourceAdapter {
       supportedFormats: ['json', 'xml', 'csv'],
       configFields: [
         { name: 'baseUrl', connection: true, label: 'URL', type: 'text', required: true, placeholder: 'https://api.example.com/v1/readings' },
-        { name: 'method', connection: true, label: 'Method', type: 'select', default: 'GET', options: [{ value: 'GET', label: 'GET' }, { value: 'POST', label: 'POST' }] },
-        { name: 'queryParams', connection: true, label: 'Query parameters', type: 'json', help: 'Name → value. Values may use {{today}} {{yesterday}} {{since}} {{cursor}} {{page}} {{offset}} {{pageSize}}.' },
-        { name: 'requestBody', connection: true, label: 'Request body (POST)', type: 'textarea', help: 'Text sent as the body (same templates).' },
-        { name: 'headers', connection: true, label: 'Static headers', type: 'json', help: 'Name → value. Secrets belong in the authentication, not here.' },
-        { name: 'pagination', label: 'Pagination', type: 'json', help: '{ "type": "none|cursor|page|offset", pageSize, pageSizeParam, cursorParam, nextCursorPath, pageParam, startPage, offsetParam, hasMorePath, maxPages }' },
-        { name: 'sinceParam', label: 'Incremental: query parameter for "changed since"', type: 'text', help: 'When set, each run asks only for what changed since the last successful run (minus the overlap).' },
-        { name: 'sinceFormat', label: 'Incremental: timestamp format', type: 'select', default: 'iso', options: SINCE_FORMATS.map((f) => ({ value: f, label: f })) },
-        { name: 'overlapMinutes', label: 'Incremental overlap (minutes)', type: 'number', default: 60 },
-        { name: 'timeoutSeconds', label: 'Timeout (seconds)', type: 'number', default: 30 },
-        { name: 'maxResponseMB', label: 'Largest response (MB)', type: 'number', default: 20 },
+        { name: 'method', advanced: true, connection: true, label: 'Method', type: 'select', default: 'GET', options: [{ value: 'GET', label: 'GET' }, { value: 'POST', label: 'POST' }] },
+        { name: 'queryParams', advanced: true, connection: true, label: 'Query parameters', type: 'json', help: 'Name → value. Values may use {{today}} {{yesterday}} {{since}} {{cursor}} {{page}} {{offset}} {{pageSize}}.' },
+        { name: 'requestBody', advanced: true, showWhen: { field: 'method', equals: 'POST' }, connection: true, label: 'Request body (POST)', type: 'textarea', help: 'Text sent as the body (same templates).' },
+        { name: 'headers', advanced: true, connection: true, label: 'Static headers', type: 'json', help: 'Name → value. Secrets belong in the authentication, not here.' },
+        { name: 'pagination', advanced: true, label: 'Pagination', type: 'json', help: '{ "type": "none|cursor|page|offset", pageSize, pageSizeParam, cursorParam, nextCursorPath, pageParam, startPage, offsetParam, hasMorePath, maxPages }' },
+        { name: 'sinceParam', advanced: true, label: 'Incremental: query parameter for "changed since"', type: 'text', help: 'When set, each run asks only for what changed since the last successful run (minus the overlap).' },
+        { name: 'sinceFormat', advanced: true, showWhen: { field: 'sinceParam', filled: true }, label: 'Incremental: timestamp format', type: 'select', default: 'iso', options: SINCE_FORMATS.map((f) => ({ value: f, label: SINCE_FORMAT_LABEL[f] })) },
+        { name: 'overlapMinutes', advanced: true, showWhen: { field: 'sinceParam', filled: true }, label: 'Incremental overlap (minutes)', type: 'number', default: 60 },
+        { name: 'timeoutSeconds', advanced: true, label: 'Timeout (seconds)', type: 'number', default: 30 },
+        { name: 'maxResponseMB', advanced: true, label: 'Largest response (MB)', type: 'number', default: 20 },
       ],
       secretFields: [
-        { name: 'authType', label: 'Authentication', type: 'select', required: true, default: 'none', options: AUTH_TYPES.map((a) => ({ value: a, label: a })) },
-        { name: 'apiKey', label: 'API key', type: 'text' },
-        { name: 'apiKeyHeader', label: 'API key header', type: 'text', default: 'X-API-Key' },
-        { name: 'apiKeyQueryParam', label: 'API key query parameter (instead of a header)', type: 'text' },
-        { name: 'bearerToken', label: 'Bearer token', type: 'text' },
-        { name: 'basicUsername', label: 'Username', type: 'text' },
-        { name: 'basicPassword', label: 'Password', type: 'text' },
-        { name: 'oauthTokenUrl', label: 'OAuth token URL', type: 'text' },
-        { name: 'clientId', label: 'OAuth client id', type: 'text' },
-        { name: 'clientSecret', label: 'OAuth client secret', type: 'text' },
-        { name: 'scope', label: 'OAuth scope', type: 'text' },
+        { name: 'authType', label: 'Authentication', type: 'select', required: true, default: 'none', options: AUTH_TYPES.map((a) => ({ value: a, label: AUTH_TYPE_LABEL[a] })) },
+        { name: 'apiKey', required: true, showWhen: { field: 'authType', equals: 'api_key' }, label: 'API key', type: 'text' },
+        { name: 'apiKeyHeader', showWhen: { field: 'authType', equals: 'api_key' }, label: 'API key header', type: 'text', default: 'X-API-Key' },
+        { name: 'apiKeyQueryParam', advanced: true, showWhen: { field: 'authType', equals: 'api_key' }, label: 'API key query parameter (instead of a header)', type: 'text' },
+        { name: 'bearerToken', required: true, showWhen: { field: 'authType', equals: 'bearer' }, label: 'Bearer token', type: 'text' },
+        { name: 'basicUsername', required: true, showWhen: { field: 'authType', equals: 'basic' }, label: 'Username', type: 'text' },
+        { name: 'basicPassword', showWhen: { field: 'authType', equals: 'basic' }, label: 'Password', type: 'text' },
+        { name: 'oauthTokenUrl', required: true, showWhen: { field: 'authType', equals: 'oauth2_client_credentials' }, label: 'OAuth token URL', type: 'text' },
+        { name: 'clientId', required: true, showWhen: { field: 'authType', equals: 'oauth2_client_credentials' }, label: 'OAuth client id', type: 'text' },
+        { name: 'clientSecret', required: true, showWhen: { field: 'authType', equals: 'oauth2_client_credentials' }, label: 'OAuth client secret', type: 'text' },
+        { name: 'scope', advanced: true, showWhen: { field: 'authType', equals: 'oauth2_client_credentials' }, label: 'OAuth scope', type: 'text' },
       ],
       capabilities: { checkpoint: true, acknowledge: false, expectedDeliveries: true, testConnection: true },
       usesNetwork: true,
@@ -234,7 +244,10 @@ export class RestPullAdapter implements ReadingSourceAdapter {
       throw classifyNetworkError(err, 'The API request');
     }
     if (res.status === 401 || res.status === 403) throw new AdapterError('auth', `The API refused the credentials (HTTP ${res.status}). The source is paused until an administrator tests the connection again.`);
-    if (res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500) throw new AdapterError('transient', `The API answered HTTP ${res.status}.`);
+    if (res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500) {
+      // a rate-limited (or briefly unavailable) API says how long to wait: the retry honours it instead of hammering the API on our own schedule
+      throw new AdapterError('transient', `The API answered HTTP ${res.status}${res.status === 429 ? ' (it is limiting requests)' : ''}.`, parseRetryAfter(res.headers?.['retry-after'], Date.now()));
+    }
     if (res.status >= 300) throw new AdapterError('permanent', res.status < 400 ? `The API redirected (HTTP ${res.status}); redirects are not followed — use the final URL.` : `The API answered HTTP ${res.status}.`);
     return res;
   }

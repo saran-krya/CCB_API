@@ -40,7 +40,7 @@ function readingsQb(rows: unknown[], log: Rec[]) {
 }
 const unitsQb = (units: Unit[]) => ({ where: jest.fn().mockReturnThis(), andWhere: jest.fn().mockReturnThis(), getMany: jest.fn().mockResolvedValue(units) });
 const unitOf = (id: number) => ({ id, unitNumber: `U${id}`, status: 'active' }) as unknown as Unit;
-const PROPERTY = { id: 41, name: 'Tower', businessCode: 'PRP-41', community: { id: 14, name: 'Community' } };
+const PROPERTY = { id: 41, name: 'Tower', propertyCode: 'PRP-41', community: { id: 14, name: 'Community' } };
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 describe('BillingReadinessService.getReadinessForPeriod (D5)', () => {
@@ -65,7 +65,7 @@ describe('BillingReadinessService.getReadinessForPeriod (D5)', () => {
         BillingReadinessService,
         { provide: getRepositoryToken(Property), useValue: propertiesRepo },
         { provide: getRepositoryToken(Unit), useValue: { createQueryBuilder: jest.fn().mockReturnValue(unitsQb(units)) } },
-        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(mapped.map((id) => ({ unit: { id }, businessCode: `SM-${id}` }))) } },
+        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(mapped.map((id) => ({ unit: { id }, subMeterCode: `SM-${id}` }))) } },
         { provide: getRepositoryToken(MeterReading), useValue: meterReadingsRepo },
         { provide: getRepositoryToken(BillRun), useValue: { findOne: jest.fn() } },
         { provide: BillingCycleService, useValue: { getReadingPeriodForProperty } },
@@ -193,7 +193,7 @@ describe('BillingReadinessService.evaluateHistoricalCycle — a single reading a
         BillingReadinessService,
         { provide: getRepositoryToken(Property), useValue: { findOne: jest.fn().mockResolvedValue(PROPERTY) } },
         { provide: getRepositoryToken(Unit), useValue: { createQueryBuilder: jest.fn().mockReturnValue(unitsQb(units)) } },
-        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(units.map((u) => ({ unit: u, businessCode: `SM-${u.id}` }))) } },
+        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(units.map((u) => ({ unit: u, subMeterCode: `SM-${u.id}` }))) } },
         { provide: getRepositoryToken(MeterReading), useValue: { createQueryBuilder: jest.fn().mockImplementation(() => readingsQb(counts, [])) } },
         { provide: getRepositoryToken(BillRun), useValue: { findOne: billRunsFindOne } },
         { provide: BillingCycleService, useValue: { getHistoricalVersionsForProperty: jest.fn().mockResolvedValue([VERSION]), getReadingPeriodForProperty: jest.fn().mockResolvedValue(null) } },

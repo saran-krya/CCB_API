@@ -19,13 +19,15 @@ import { MasterMatchingConfig, NormalizedMasterRecord } from './meter-master-map
 /** A CCB meter as the matcher needs it. */
 export interface CcbMeter {
   id: number;
-  businessCode: string | null;
+  subMeterCode: string | null;
   serialNumber: string | null;
   status: string;
   /** The meter's open assignment (Engine 2), if it is installed. */
   assignment: { unitId: number; unitNumber: string | null; propertyId: number | null; propertyName: string | null; effectiveFrom: string } | null;
   /** The identifiers of THIS source that are currently mapped to this meter (verified, still open). */
   mappedExternalIds: string[];
+  /** The DATABASE's equivalence token of the meter's serial number (meter-serial.util serialTokenSql): equal tokens = the database treats the serial numbers as the same. Absent: the code compares itself. */
+  serialToken?: string | null;
 }
 
 /** What the record's property / unit reference came to. */
@@ -40,8 +42,10 @@ export interface MatchInput {
   matching: MasterMatchingConfig;
   /** The meter this identifier is currently mapped to for this source, if any. */
   existingMapping: CcbMeter | null;
-  /** Every CCB meter whose serial number equals the record's (exactly, ignoring case and surrounding spaces). */
+  /** Every CCB meter whose serial number the DATABASE treats as the record's (the same comparison that backs the unique index: case, whitespace, accents ...). */
   serialMatches: CcbMeter[];
+  /** The database's equivalence token of the record's serial number, to compare with a meter's serialToken. */
+  recordSerialToken?: string | null;
   /** Every CCB meter whose configured field equals the record's additional identifier. */
   additionalMatches: CcbMeter[];
   unit: UnitResolution;
@@ -54,16 +58,20 @@ export type MatchDecision =
 
 export const normalizeSerial = (serial: string): string => serial.trim().toUpperCase();
 
-const label = (m: CcbMeter): string => m.businessCode ?? `meter #${m.id}`;
+const label = (m: CcbMeter): string => m.subMeterCode ?? `meter #${m.id}`;
 
 export function toCandidate(m: CcbMeter, note?: string): MatchCandidate {
-  return { subMeterId: m.id, businessCode: m.businessCode, serialNumber: m.serialNumber, status: m.status, unit: m.assignment?.unitNumber ?? null, property: m.assignment?.propertyName ?? null, ...(note ? { note } : {}) };
+  return { subMeterId: m.id, subMeterCode: m.subMeterCode, serialNumber: m.serialNumber, status: m.status, unit: m.assignment?.unitNumber ?? null, property: m.assignment?.propertyName ?? null, ...(note ? { note } : {}) };
 }
 
 export function decideMatch(input: MatchInput): MatchDecision {
-  const { record, matching, existingMapping, serialMatches, additionalMatches, unit } = input;
+  const { record, matching, existingMapping, serialMatches, additionalMatches, unit, recordSerialToken } = input;
   const serial = record.serialNumber ? normalizeSerial(record.serialNumber) : null;
-  const differentSerial = (m: CcbMeter): boolean => !!serial && !!m.serialNumber && normalizeSerial(m.serialNumber) !== serial;
+  // Same serial number = what the database says (tokens); only a caller that has none falls back to the code's own trim + upper-case.
+  const differentSerial = (m: CcbMeter): boolean => {
+    if (!serial || !m.serialNumber) return false;
+    return recordSerialToken && m.serialToken ? m.serialToken !== recordSerialToken : normalizeSerial(m.serialNumber) !== serial;
+  };
   const exception = (type: ExceptionType, detail: string, meters: Array<[CcbMeter, string?]> = []): MatchDecision => ({
     outcome: 'exception',
     type,

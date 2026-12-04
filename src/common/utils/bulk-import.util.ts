@@ -2,17 +2,11 @@ import { BadRequestException } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
 import { FindOptionsWhere, ObjectLiteral, Repository } from 'typeorm';
 import { ACCEPTED_IMPORT_MIME_TYPES, MAX_IMPORT_FILE_SIZE_BYTES, BYTES_PER_MB } from '../constants/file.constants';
-// (ACCEPTED_IMPORT_MIME_TYPES now lives in file.constants.ts — promoted there, and the Meter importer
-// updated to import it from the same place, the moment this became its second real consumer.)
 
 /**
  * Phase 4 ("Client Data Management") — a generic, mechanical xlsx-parsing utility for the hierarchy
- * entities' bulk import (Community/Property/Unit), mirroring the shape of the one real
- * precedent in this codebase, `MeterService.importMeters()`/`runImport()`
- * (src/modules/meter/meter.service.ts) — same file-type/size guards, same header-to-field column mapping,
- * same blank-row skipping, same per-row isolation philosophy. Deliberately NOT a copy of that importer's
- * actual row-validation/creation logic: that part is genuinely bespoke to meters (M-Bus addressing,
- * serial/DTU uniqueness) and does not generalize. What DOES generalize — "turn an uploaded workbook into
+ * entities' bulk import (Community/Property/Unit): file-type/size guards, header-to-field column mapping,
+ * blank-row skipping and per-row isolation. What generalizes — "turn an uploaded workbook into
  * an array of {rowNumber, values}" and "turn a free-text parent reference into one parent row or a clear
  * failure" — is all this file does. The actual `create()` call is each entity's own per-row callback, not
  * here, because it must reuse each entity's own service rather than be duplicated in a shared place.
@@ -118,8 +112,8 @@ export function importCellToString(value: unknown): string | null {
 
 /** Loads the workbook, maps its header row onto `columns` (case-insensitive, order-independent), and
  *  returns every non-blank data row's raw string values keyed by field name. Throws BadRequestException
- *  for a malformed workbook, an unrecognized header, or a missing required header — exactly the same
- *  upfront, whole-file rejections the Meter importer uses, since a column-mapping problem affects every
+ *  for a malformed workbook, an unrecognized header, or a missing required header — upfront,
+ *  whole-file rejections, since a column-mapping problem affects every
  *  row and isn't a per-row concern. A row whose every mapped cell is empty or whitespace-only is blank
  *  and skipped, never reported as a failure. */
 export async function parseImportWorkbook<T>(
@@ -255,20 +249,21 @@ export function createImportParentResolver<E>(lookup: ImportParentLookup<E>) {
   };
 }
 
-/** The standard `ImportParentLookup` over a TypeORM repository whose entity has `code` and `name`
- *  properties (every hierarchy parent does). `scope` narrows the by-NAME search when the caller knows more
- *  about the parent — e.g. a Unit row's Property must live under that row's own Community. Soft-deleted
- *  rows are excluded by `find()` itself. */
+/** The standard `ImportParentLookup` over a TypeORM repository whose entity has an entity-specific code property
+ *  (`codeProperty`: `communityCode`, `propertyCode`) and a `name` property (every hierarchy parent does). `scope`
+ *  narrows the by-NAME search when the caller knows more about the parent — e.g. a Unit row's Property must live
+ *  under that row's own Community. Soft-deleted rows are excluded by `find()` itself. */
 export function codeNameLookup<E extends ObjectLiteral>(
   label: string,
   repo: Repository<E>,
+  codeProperty: string,
   scope?: { label: string; nameWhere: (ref: string, scopeId: number) => FindOptionsWhere<E> },
 ): ImportParentLookup<E> {
   const take = 2;
   return {
     label,
     scopeLabel: scope?.label,
-    byCode: (ref) => repo.find({ where: { code: ref } as unknown as FindOptionsWhere<E>, take }),
+    byCode: (ref) => repo.find({ where: { [codeProperty]: ref } as unknown as FindOptionsWhere<E>, take }),
     byName: (ref, scopeId) =>
       repo.find({
         where:

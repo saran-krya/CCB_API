@@ -41,9 +41,11 @@ export const BUSINESS_FIELDS = [
   'code',
   'sourceType',
   'providerKey',
+  'ingestionMethod',
   'enabled',
   'supportedEntities',
   'fieldMapping',
+  'connectorSettings',
   'ownershipRules',
   'syncDirection',
   'syncFrequency',
@@ -95,3 +97,17 @@ export function visibleError(text: string | null | undefined, access: Integratio
   if (!text) return null;
   return access.connection ? text : INTEGRATION_ACCESS_MESSAGE.ERROR_DETAIL_HIDDEN;
 }
+
+/**
+ * What the caller may do beyond running a sync when it decides on a held external meter. The right to run a sync (INTEGRATION_SOURCE_SYNC) does NOT carry the meter permissions: creating a meter in the
+ * inventory is METER_INVENTORY_CREATE, and mapping a provider's meter to an existing CCB meter is METER_MAPPING — each worked out per request from the live permission set, and enforced by the
+ * review service itself (below the route, not only on it).
+ */
+export interface MeterReviewAccess {
+  /** METER_INVENTORY_CREATE: may create the held record as a new meter in the inventory. */
+  createMeter: boolean;
+  /** METER_MAPPING: may map the held record to an existing CCB meter. */
+  mapMeter: boolean;
+}
+
+export const NO_METER_REVIEW_ACCESS: MeterReviewAccess = Object.freeze({ createMeter: false, mapMeter: false });

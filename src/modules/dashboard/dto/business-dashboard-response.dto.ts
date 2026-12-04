@@ -7,6 +7,8 @@ export interface DashboardStatsResponse {
   totalUnits: number;
   occupiedUnits: number;
   vacantUnits: number;
+  /** Units whose occupancy nobody has confirmed (a move-in or move-out has never been recorded): "Unknown / Not Registered". Occupied + vacant + unknown = total. */
+  unknownUnits: number;
   /** Always 0 until a payment signal exists (there is no Payments module). */
   paidInvoices: number;
   /** The month's ISSUED bills — all of them are still waiting to be paid, those past their due date included. */
@@ -18,6 +20,8 @@ export interface DashboardStatsResponse {
 export interface UnitOccupancyBucket {
   occupied: number;
   vacant: number;
+  /** Not confirmed either way — never counted as vacant. */
+  unknown: number;
 }
 
 /** GET /dashboard/unit-occupancy */

@@ -9,6 +9,7 @@ import { ReadingAnomalyCode, ReadingApprovalStatus, ReadingValidationStatus } fr
 import { MeterReading } from './entities/meter-reading.entity';
 import { SftpIngestionLog } from './entities/sftp-ingestion-log.entity';
 import { DEFAULT_READING_CHECK_SETTINGS } from './reading-checks';
+import { billCoverageQueryBuilder, neutralCheckContext } from '../reading-ingestion/reading-ingestion-testspec';
 
 // What these cases pin down (all found by running the whole pipeline end to end on 2026-11-16):
 //  * a cell MySQL would reject (text in the DECIMAL column, a bad date) used to abort the whole file with NO log row — the file was then
@@ -23,7 +24,7 @@ describe('IngestionService — robustness of the import', () => {
   let localPath: string;
   let sftp: { downloadFile: jest.Mock; parseFile: jest.Mock };
   let resolver: { resolveBatch: jest.Mock };
-  let checks: { loadSettings: jest.Mock; loadHistories: jest.Mock };
+  let checks: Record<string, jest.Mock>;
   let managerUpdate: jest.Mock;
   let logs: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock; update: jest.Mock };
   let dataSource: { transaction: jest.Mock };
@@ -46,7 +47,7 @@ describe('IngestionService — robustness of the import', () => {
       resolveBatch: jest.fn().mockResolvedValue(new Map([['SMT-1', { subMeterId: 7, unitId: 70, propertyId: 5, communityId: 2 }]])),
     };
     // the automatic checks: the approved default limits, and no accepted history unless a case supplies one
-    checks = { loadSettings: jest.fn().mockResolvedValue(DEFAULT_READING_CHECK_SETTINGS), loadHistories: jest.fn().mockResolvedValue(new Map()) };
+    checks = { loadSettings: jest.fn().mockResolvedValue(DEFAULT_READING_CHECK_SETTINGS), loadHistories: jest.fn().mockResolvedValue(new Map()), ...neutralCheckContext() };
     logs = {
       findOne: jest.fn().mockResolvedValue(null),
       create: jest.fn((v) => ({ ...v })),
@@ -59,7 +60,8 @@ describe('IngestionService — robustness of the import', () => {
     for (const m of ['withDeleted', 'select', 'addSelect', 'where']) qb[m] = jest.fn(() => qb);
     qb.getRawMany = jest.fn(async () => existingPairs);
     const manager = {
-      getRepository: jest.fn(() => ({ createQueryBuilder: jest.fn(() => qb) })),
+      getRepository: jest.fn(() => ({ createQueryBuilder: jest.fn(() => qb), insert: jest.fn() })),
+      createQueryBuilder: jest.fn(() => billCoverageQueryBuilder()),
       create: jest.fn((_entity: unknown, v: Record<string, unknown>) => ({ ...v })),
       save: jest.fn(async (entity: unknown, v: Record<string, unknown> | Array<Record<string, unknown>>) => {
         if (entity === SftpIngestionLog) { const row = { id: 900, ...(v as Record<string, unknown>) }; return row; }

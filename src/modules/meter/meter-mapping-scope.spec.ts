@@ -5,6 +5,9 @@ import { DataSource } from 'typeorm';
 import { MeterService } from './meter.service';
 import { MeterController } from './meter.controller';
 import { MeterAssignmentService } from './meter-assignment.service';
+import { MeterDuplicateService } from './meter-duplicate.service';
+import { ReadingReevaluationService } from '../reading-source/reading-reevaluation.service';
+import { MeterMasterDataService } from './meter-master-data.service';
 import { MasterMeter } from './entities/master-meter.entity';
 import { SubMeter } from './entities/sub-meter.entity';
 import { Community } from '../community/entities/community.entity';
@@ -81,6 +84,10 @@ describe('MeterService.updateSubMeter field-level scope', () => {
         { provide: DataSource, useValue: { transaction: jest.fn((work: (m: unknown) => unknown) => work(manager)) } },
         { provide: RolePermissionsService, useValue: { rolesHaveAction } },
         { provide: MeterAssignmentService, useValue: meterAssignments },
+        { provide: MeterMasterDataService, useValue: { normalise: jest.fn(async () => ({})) } },
+        // the serial lock and the cross-kind check are not what this spec is about: the lock just runs the work, the check finds nothing
+        { provide: MeterDuplicateService, useValue: { withSerialLock: jest.fn(async (_serials: unknown, work: () => Promise<unknown>) => work()), assertSerialFree: jest.fn(async () => undefined) } },
+        { provide: ReadingReevaluationService, useValue: { reevaluate: jest.fn().mockResolvedValue([]) } },
       ],
     }).compile();
 
@@ -218,7 +225,7 @@ describe('MeterService.updateSubMeter field-level scope', () => {
 describe('MeterController.updateSubMeter — passes the actor\'s live role set', () => {
   it('forwards principal.roleIds (every current role), not the singular roleId', async () => {
     const updateSubMeter = jest.fn().mockResolvedValue({ id: 55 });
-    const controller = new MeterController({ updateSubMeter } as unknown as MeterService);
+    const controller = new MeterController({ updateSubMeter } as unknown as MeterService, {} as never);
 
     await controller.updateSubMeter(
       55,
@@ -231,7 +238,7 @@ describe('MeterController.updateSubMeter — passes the actor\'s live role set',
 
   it('a principal with no resolved roles reaches the service with none — which then denies', async () => {
     const updateSubMeter = jest.fn().mockResolvedValue({ id: 55 });
-    const controller = new MeterController({ updateSubMeter } as unknown as MeterService);
+    const controller = new MeterController({ updateSubMeter } as unknown as MeterService, {} as never);
 
     await controller.updateSubMeter(55, { unitId: 42 } as any, undefined);
 

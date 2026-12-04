@@ -27,7 +27,6 @@ import { BusinessAdminProvisioningService } from '../modules/iam/business-admin-
 import { SystemAdminProvisioningService } from '../modules/iam/system-admin-provisioning.service'
 import { SYSTEM_ACTOR } from '../common/security/actor'
 import { passwordPolicyViolations } from '../common/validators/strong-password.validator'
-import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../common/utils/business-code.util'
 import {
   ACTIONS,
   PMODULES,
@@ -593,17 +592,17 @@ export class BootstrapService implements OnApplicationBootstrap {
 
   /**
    * Community → Property → Unit master data (seed-locations.ts, taken from seed-community-property-unit.sql — no
-   * invented or random rows). Find-or-create on the natural keys: community `code`, property `code`, and
+   * invented or random rows). Find-or-create on the natural keys: communityCode, propertyCode, and
    * (property, unit number) for units, which have no unique key of their own. Whatever already exists is left exactly
-   * as it is, including a customised row and a soft-deleted one; only the missing rows are inserted. New rows get their
-   * business code (COM-/PRP-/UNT-nnnnnn) from the generated id, the same rule every other service applies.
+   * as it is, including a customised row and a soft-deleted one; only the missing rows are inserted. A seeded unit has
+   * no unit code (only a provider sends one); no generic business code is written for any of the three.
    */
   private async seedLocations(manager: EntityManager): Promise<void> {
     const communityMap = new Map<string, Community>()
     let communitiesCreated = 0
     for (const c of SEED_COMMUNITIES) {
-      const result = await this.findOrCreate(manager, Community, { code: c.code }, {
-        code: c.code,
+      const result = await this.findOrCreate(manager, Community, { communityCode: c.code }, {
+        communityCode: c.code,
         name: c.name,
         status: c.status,
         description: c.description,
@@ -617,11 +616,7 @@ export class BootstrapService implements OnApplicationBootstrap {
         contactEmail: c.contactEmail,
         contactPhone: c.contactPhone,
       })
-      if (result.created) {
-        result.entity.businessCode = generateBusinessCode(BUSINESS_CODE_PREFIXES.COMMUNITY, result.entity.id)
-        await manager.save(result.entity)
-        communitiesCreated++
-      }
+      if (result.created) communitiesCreated++
       communityMap.set(c.code, result.entity)
     }
 
@@ -634,19 +629,15 @@ export class BootstrapService implements OnApplicationBootstrap {
         continue
       }
 
-      const result = await this.findOrCreate(manager, Property, { code: p.code }, {
+      const result = await this.findOrCreate(manager, Property, { propertyCode: p.code }, {
         community,
-        code: p.code,
+        propertyCode: p.code,
         name: p.name,
         propertyType: p.propertyType,
         numberOfFloors: p.numberOfFloors,
         status: p.status,
       })
-      if (result.created) {
-        result.entity.businessCode = generateBusinessCode(BUSINESS_CODE_PREFIXES.PROPERTY, result.entity.id)
-        await manager.save(result.entity)
-        propertiesCreated++
-      }
+      if (result.created) propertiesCreated++
       propertyMap.set(p.code, result.entity)
     }
 
@@ -678,13 +669,8 @@ export class BootstrapService implements OnApplicationBootstrap {
         amenities: u.amenities,
         description: u.description,
       })
-      if (result.created) {
-        result.entity.businessCode = generateBusinessCode(BUSINESS_CODE_PREFIXES.UNIT, result.entity.id)
-        await manager.save(result.entity)
-        unitsCreated++
-      } else {
-        unitsPresent++
-      }
+      if (result.created) unitsCreated++
+      else unitsPresent++
     }
 
     this.logger.debug(

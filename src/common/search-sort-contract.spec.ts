@@ -34,8 +34,6 @@ import { ListSyncExecutionsQueryDto, ListSyncRecordResultsQueryDto, SYNC_EXECUTI
 import {
   DailyMeterReadingQueryDto,
   DAILY_READING_SORT_FIELDS,
-  ImportHistoryQueryDto,
-  IMPORT_HISTORY_SORT_FIELDS,
   MASTER_METER_SORT_COLUMNS,
   METER_COMMUNITY_OVERVIEW_SORT_COLUMNS,
   METER_PROPERTY_OVERVIEW_SORT_COLUMNS,
@@ -109,7 +107,6 @@ const LISTS: Array<{ name: string; dto: Constructor; fields: readonly string[]; 
   { name: 'policy permissions (resources)', dto: PolicyPermissionsQueryDto, fields: POLICY_PERMISSION_SORT_COLUMNS },
   { name: 'policy permissions (actions of a resource)', dto: PolicyPermissionActionsQueryDto, fields: POLICY_PERMISSION_ACTION_SORT_COLUMNS },
   { name: 'audit logs', dto: AuditLogQueryDto, fields: AUDIT_LOG_SORT_COLUMNS },
-  { name: 'import history', dto: ImportHistoryQueryDto, fields: IMPORT_HISTORY_SORT_FIELDS, searchable: false },
 ];
 
 /** Lists whose `search` is a free-text search box (everything above except the ones that have none). */

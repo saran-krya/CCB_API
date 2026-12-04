@@ -37,6 +37,18 @@ export function throttlerModuleOptions(): ThrottlerModuleOptions {
 }
 
 /**
+ * The per-IP limit of the integration "Test connection": every call is a real outbound request (up to three) to a host the caller names, so it is metered far below the global default — yet
+ * generous for a person iterating on a form. THROTTLE_CONNECTION_TEST_LIMIT (default 20) per THROTTLE_CONNECTION_TEST_TTL_SECONDS (default 60). Functions, like `strictRateLimit`, so the guard
+ * resolves them on every request.
+ */
+export const connectionTestRateLimit = () => ({
+  default: {
+    limit: () => intFromEnv('THROTTLE_CONNECTION_TEST_LIMIT', 20),
+    ttl: () => windowMsFromEnv('THROTTLE_CONNECTION_TEST_TTL_SECONDS', 60),
+  },
+});
+
+/**
  * The stricter per-IP limit for routes an attacker would hammer: sign-in, token refresh, customer
  * activation, password change and the admin credential actions. Resolved per request so the limits can be
  * tuned (THROTTLE_AUTH_LIMIT, default 10; THROTTLE_AUTH_TTL_SECONDS, default 60 — or a SUPER_ADMIN's Security

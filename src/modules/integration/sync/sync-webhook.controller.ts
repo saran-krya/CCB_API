@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Headers,
   HttpCode,
@@ -13,14 +14,16 @@ import {
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { Request } from 'express';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Public } from '../../../common/decorators/public.decorator';
 import { decryptSecret } from '../../../common/utils/encryption.util';
+import { verifyWebhookSignature, webhookToleranceSeconds } from './webhook-signature.util';
 import { MappedEntityType } from '../entities/entity-source-mapping.entity';
 import { IntegrationSource } from '../entities/integration-source.entity';
 import { WebhookEvent, WebhookEventStatus } from '../entities/webhook-event.entity';
+import { ProviderProfileRegistry } from '../provider-profile/provider-profile.registry';
 import { SyncOrchestratorService } from './sync-orchestrator.service';
 
 /**
@@ -47,6 +50,7 @@ export class SyncWebhookController {
     @InjectRepository(IntegrationSource) private readonly sources: Repository<IntegrationSource>,
     @InjectRepository(WebhookEvent) private readonly webhookEvents: Repository<WebhookEvent>,
     private readonly orchestrator: SyncOrchestratorService,
+    private readonly profiles: ProviderProfileRegistry,
   ) {}
 
   @Post(':id/webhook/:entityType')
@@ -58,6 +62,7 @@ export class SyncWebhookController {
     @Headers('x-signature') signatureHeader: string | undefined,
     @Req() req: RawBodyRequest<Request>,
     @Body() payload: Record<string, unknown>,
+    @Headers('x-webhook-timestamp') timestampHeader?: string,
   ): Promise<{ status: string; message?: string; executionId?: number }> {
     const id = Number(idParam);
     if (!Number.isInteger(id)) throw new BadRequestException('Invalid source id.');
@@ -73,7 +78,7 @@ export class SyncWebhookController {
 
     const source = await this.sources.findOne({
       where: { id },
-      select: { id: true, enabled: true, supportedEntities: true, webhookSecretEncrypted: true },
+      select: { id: true, enabled: true, sourceType: true, providerKey: true, profileVersion: true, supportedEntities: true, webhookSecretEncrypted: true },
     });
     // Deliberately ONE identical rejection — same status, same message — for every way this request can
     // fail to authenticate: unknown source id, disabled source, unconfigured source, and (below) a bad
@@ -82,7 +87,9 @@ export class SyncWebhookController {
     // ids exist, are enabled, and have webhooks configured WITHOUT ever knowing a valid secret — none of
     // that is information any unauthenticated caller should be able to extract. Collapsing them removes the
     // oracle: every rejection in this method looks exactly the same from the outside.
-    if (!source || !source.enabled || !source.webhookSecretEncrypted) {
+    // A source whose provider profile cannot run (planned, unknown, a version the registry no longer holds) is one more way a delivery is not accepted — the same answer, so a sender learns nothing about
+    // which sources exist or what their provider is. (`processWebhookEvent` refuses it again below: nothing reaches the engine without passing the profile check.)
+    if (!source || !source.enabled || !source.webhookSecretEncrypted || !this.profiles.resolve(source).executable) {
       throw new UnauthorizedException('Unable to process this webhook.');
     }
 
@@ -100,24 +107,41 @@ export class SyncWebhookController {
       throw new UnauthorizedException('Unable to process this webhook.');
     }
 
+    // The signature covers the exact bytes, the event id and the sender's timestamp (see webhook-signature.util.ts); a delivery signed the old way (the body alone) is accepted only while the legacy switch is on.
+    // One identical 401 for every way this fails — the reason goes to the log only.
     const secret = decryptSecret(source.webhookSecretEncrypted);
-    const expectedSignature = createHmac('sha256', secret).update(req.rawBody).digest('hex');
-    const providedSignature = signatureHeader.replace(/^sha256=/i, '').trim();
-    if (!this.signaturesMatch(expectedSignature, providedSignature)) {
+    const verified = verifyWebhookSignature({
+      secret,
+      signatureHeader,
+      eventId: externalEventId,
+      rawBody: req.rawBody,
+      timestampHeader,
+      toleranceSeconds: webhookToleranceSeconds(),
+      allowLegacy: process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE === 'true',
+    });
+    if (!verified.ok) {
+      // Routine and caller-caused (a wrong key, a replayed capture, a clock that drifted): a debug line, never the secret or any part of the delivery.
+      this.logger.debug(`Webhook for source ${id} rejected: ${verified.reason}.`);
       throw new UnauthorizedException('Unable to process this webhook.');
     }
+    if (verified.version === 'legacy') this.logger.warn(`Webhook for source ${id} was accepted with the legacy signature (no timestamp, event id not signed): upgrade the sender, then unset WEBHOOK_ALLOW_LEGACY_SIGNATURE.`);
 
+    const payloadHash = createHash('sha256').update(req.rawBody).digest('hex');
     const existingEvent = await this.webhookEvents.findOne({ where: { source: { id }, externalEventId } });
     if (existingEvent) {
+      // The same event id with a DIFFERENT (genuinely signed) body is not a retry of that event: say so, never process it, never pretend it was the same.
+      if (existingEvent.payloadHash !== payloadHash) {
+        throw new ConflictException('This event id was already received with a different payload; it was not processed. Send the change under a new event id.');
+      }
       return { status: 'duplicate', message: 'This event was already received and will not be reprocessed.' };
     }
 
-    const payloadHash = createHash('sha256').update(req.rawBody).digest('hex');
     let event = await this.webhookEvents.save(this.webhookEvents.create({
       source: { id } as IntegrationSource,
       externalEventId,
       payloadHash,
       receivedAt: new Date(),
+      eventTimestamp: verified.timestamp,
       status: WebhookEventStatus.RECEIVED,
     }));
 
@@ -137,12 +161,4 @@ export class SyncWebhookController {
     }
   }
 
-  /** Constant-time comparison (same discipline as this codebase's own login-timing fix) — a webhook secret
-   *  must never be discoverable by measuring how long a wrong signature takes to be rejected. */
-  private signaturesMatch(expectedHex: string, providedHex: string): boolean {
-    const expected = Buffer.from(expectedHex, 'hex');
-    const provided = Buffer.from(providedHex, 'hex');
-    if (expected.length !== provided.length) return false;
-    return timingSafeEqual(expected, provided);
-  }
 }

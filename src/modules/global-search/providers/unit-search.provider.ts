@@ -29,8 +29,8 @@ export class UnitSearchProvider implements GlobalSearchProvider {
         .createQueryBuilder('unit')
         .innerJoin('unit.property', 'property')
         .innerJoin('property.community', 'community')
-        .select(['unit.id', 'unit.unitNumber', 'unit.businessCode', 'unit.status', 'property.id', 'property.name', 'community.id', 'community.name']),
-      ['unit.unitNumber', 'unit.businessCode', 'property.name', 'community.name'],
+        .select(['unit.id', 'unit.unitNumber', 'unit.unitCode', 'unit.status', 'property.id', 'property.name', 'community.id', 'community.name']),
+      ['unit.unitNumber', 'unit.unitCode', 'property.name', 'community.name'],
       term,
     )
       .orderBy('unit.unitNumber', 'ASC')
@@ -41,7 +41,7 @@ export class UnitSearchProvider implements GlobalSearchProvider {
       entityType: 'UNIT',
       id: String(unit.id),
       module: UnitSearchProvider.MODULE_LABEL,
-      title: unit.businessCode ?? unit.unitNumber,
+      title: unit.unitCode ?? unit.unitNumber,
       description: `${unit.property.name} · ${unit.property.community.name}`,
       status: humanizeEnumValue(unit.status),
       url: `/communities/${unit.property.community.id}/properties/${unit.property.id}/units/${unit.id}`,

@@ -2,6 +2,8 @@ import { LEGACY_SFTP_SOURCE_CODE, LEGACY_SFTP_SOURCE_NAME } from '../reading-ing
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import { MeterDuplicateService } from './meter-duplicate.service';
+import { canonicalSerial } from './meter-serial.util';
 import * as ExcelJS from 'exceljs';
 import { AttributeService } from '../attribute/attribute.service';
 import { CustomerService } from '../customer/customer.service';
@@ -9,9 +11,9 @@ import { RolePermissionsService } from '../role-permissions/role-permissions.ser
 import { UnitCustomerSummaryDto } from '../customer/dto/customer-response.dto';
 import { AuditService } from '../../audit/audit.service';
 import { paginate } from '../../common/utils/pagination.util';
-import { applySearch } from '../../common/utils/search-text.util';
+import { applySearch, likeContainsPattern } from '../../common/utils/search-text.util';
 import { applySort, isSortField, resolveSortDirection } from '../../common/utils/sort.util';
-import { BUSINESS_CODE_PREFIXES, generateBusinessCode } from '../../common/utils/business-code.util';
+import { generateBusinessCode } from '../../common/utils/business-code.util';
 import { Community } from '../community/entities/community.entity';
 import { Property } from '../property/entities/property.entity';
 import { Unit } from '../unit/entities/unit.entity';
@@ -22,11 +24,12 @@ import {
   CorrectReadingDto,
   CreateMasterMeterDto,
   CreateSubMeterDto,
+  DuplicateCheckQueryDto,
+  MeterFilterQueryDto,
   DAILY_READING_COMPUTED_SORT_FIELDS,
   DAILY_READING_SEARCH_COLUMNS,
   DAILY_READING_SQL_SORT_COLUMNS,
   DailyMeterReadingQueryDto,
-  IMPORT_HISTORY_SORT_FIELDS,
   MASTER_METER_SEARCH_COLUMNS,
   MASTER_METER_SORT_COLUMNS,
   METER_COMMUNITY_OVERVIEW_SORT_COLUMNS,
@@ -47,19 +50,16 @@ import {
   UpdateSubMeterDto,
 } from './dto/meter.dto';
 import { MasterMeter } from './entities/master-meter.entity';
-import { MeterImportType } from './entities/meter-import-type.enum';
 import { MeterStatus } from './entities/meter-status.enum';
 import { SubMeter } from './entities/sub-meter.entity';
 import { MeterAssignment } from './entities/meter-assignment.entity';
-import { ImportFailedRecord, ImportFailureReason, ImportSummary, ImportWarningRecord } from './entities/import-result.types';
 import { ATTRIBUTE_KEY } from '../attribute/attribute.constants';
-import { ISO_DATE_LENGTH, UTC_MIDNIGHT_SUFFIX, LOCAL_MIDNIGHT_SUFFIX, MS_PER_DAY } from '../../common/constants/time.constants';
-import { SORT_ORDER, SortOrder } from '../../common/constants/sort.constants';
+import { ISO_DATE_LENGTH, LOCAL_MIDNIGHT_SUFFIX } from '../../common/constants/time.constants';
+import { SORT_ORDER } from '../../common/constants/sort.constants';
 import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { AUDIT_MODULE, AUDIT_ACTION } from '../../audit/audit.constants';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { LOCK_MODE, MYSQL_ERROR_CODE } from '../../common/constants/database.constants';
-import { MAX_IMPORT_FILE_SIZE_BYTES, BYTES_PER_MB, ACCEPTED_IMPORT_MIME_TYPES } from '../../common/constants/file.constants';
 import { computeReadingConsumption, historyRowsFor, READING_HISTORY_ROWS } from './reading-consumption.util';
 import { BillingOfReading, ReadingReviewBlock, REVIEW_ACTION, decideReview } from './meter-reading-review.rules';
 import { findBilledReadings } from './meter-reading-billing';
@@ -69,63 +69,22 @@ import { assertSameProperty } from './meter-mapping.rules';
 import { buildInventorySummary, COMMISSIONED_OPEN_ASSIGNMENT_SQL, MeterInventorySummary, subMeterMappingCondition, unitHasSubMeterCondition } from './meter-inventory.rules';
 import { SubMeterInstallation, subMeterDeactivationBlockedMessage, subMeterLifecycle } from './sub-meter-lifecycle.rules';
 import { loadExternalMappingSummary } from './meter-external-mapping';
+import { loadSourceMappings } from './meter-source-mapping';
+import { MeterMasterDataService } from './meter-master-data.service';
+import { METER_CODE_PREFIX, MeterKind } from './meter-origin.constants';
 import { INSTALLED_SUB_METER_SQL, deactivationBlockedMessage, masterMeterLifecycle, normaliseDeactivationReason } from './master-meter-lifecycle.rules';
 import { MAX_LIMIT, DEFAULT_LIMIT } from '../../common/constants/pagination.constants';
+import { ReadingReevaluationService } from '../reading-source/reading-reevaluation.service';
 
+/** One column of the Excel export of an inventory, as stored in the attribute JSON (System Attributes > Meter). Stored entries may carry other keys; the export reads these three. */
 interface ColumnConfig {
   internalField: string;
   displayLabel: string;
-  mandatory: boolean;
-  locked: boolean;
   enabled: boolean;
 }
 
 const MASTER_METER_COLUMNS_KEY = ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS;
 const SUB_METER_COLUMNS_KEY = ATTRIBUTE_KEY.SUB_METER_IMPORT_COLUMNS;
-
-const BUSINESS_CODE_MAX_LENGTH = 20;
-const FREE_TEXT_MAX_LENGTH = 100;
-
-type ImportRow = Record<string, any>;
-
-function columnLabel(columns: ColumnConfig[], internalField: string): string {
-  return columns.find((c) => c.internalField === internalField)?.displayLabel ?? internalField;
-}
-
-function sanitizeForExcel(value: string | null): string | null {
-  if (value === null) return null;
-  return /^[=+\-@]/.test(value) ? `'${value}` : value;
-}
-
-const EXCEL_EPOCH_MS = Date.UTC(1899, 11, 30);
-function parseExcelDateCell(cellValue: unknown): { ok: true; value: string | null } | { ok: false } {
-  if (cellValue === null || cellValue === undefined || cellValue === '') return { ok: true, value: null };
-  if (cellValue instanceof Date) {
-    if (Number.isNaN(cellValue.getTime())) return { ok: false };
-    return { ok: true, value: cellValue.toISOString().slice(0, ISO_DATE_LENGTH) };
-  }
-  if (typeof cellValue === 'number') {
-    const ms = EXCEL_EPOCH_MS + cellValue * MS_PER_DAY;
-    const date = new Date(ms);
-    if (Number.isNaN(date.getTime())) return { ok: false };
-    return { ok: true, value: date.toISOString().slice(0, ISO_DATE_LENGTH) };
-  }
-  if (typeof cellValue === 'string') {
-    const trimmed = cellValue.trim();
-    if (!trimmed) return { ok: true, value: null };
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return { ok: false };
-    const date = new Date(`${trimmed}${UTC_MIDNIGHT_SUFFIX}`);
-    if (Number.isNaN(date.getTime())) return { ok: false };
-    return { ok: true, value: trimmed };
-  }
-  return { ok: false };
-}
-
-function generateBatchId(): string {
-  const stamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
-  const random = Math.random().toString(36).slice(2, 6).toUpperCase();
-  return `IMP-${stamp}-${random}`;
-}
 
 @Injectable()
 export class MeterService {
@@ -143,6 +102,9 @@ export class MeterService {
     private readonly dataSource: DataSource,
     private readonly rolePermissions: RolePermissionsService,
     private readonly meterAssignments: MeterAssignmentService,
+    private readonly masterData: MeterMasterDataService,
+    private readonly duplicates: MeterDuplicateService,
+    private readonly reevaluation: ReadingReevaluationService,
   ) {}
 
 
@@ -213,7 +175,7 @@ export class MeterService {
       const mappedMasterMeters = mappedMasterMap.get(c.id) ?? 0;
       return {
         id: c.id,
-        code: c.businessCode ?? c.code,
+        communityCode: c.communityCode,
         name: c.name,
         totalProperties,
         totalUnits,
@@ -245,7 +207,7 @@ export class MeterService {
 
     const summary = {
       id: community.id,
-      code: community.businessCode ?? community.code,
+      communityCode: community.communityCode,
       name: community.name,
       totalProperties,
       totalUnits,
@@ -258,7 +220,7 @@ export class MeterService {
       status: community.status,
     };
 
-    return { community: { id: community.id, name: community.name, code: community.businessCode ?? community.code, status: community.status }, summary };
+    return { community: { id: community.id, name: community.name, communityCode: community.communityCode, status: community.status }, summary };
   }
 
   async getPropertiesOverview(communityId: number, query: MeterPropertiesOverviewQueryDto = new MeterPropertiesOverviewQueryDto()) {
@@ -295,7 +257,7 @@ export class MeterService {
       const mappedMeters = mappedMap.get(p.id) ?? 0;
       return {
         id: p.id,
-        code: p.businessCode ?? p.code,
+        propertyCode: p.propertyCode,
         name: p.name,
         totalUnits,
         totalMasterMeters: mmMap.get(p.id) ?? 0,
@@ -327,7 +289,7 @@ export class MeterService {
     return {
       property: {
         id: property.id,
-        code: property.businessCode ?? property.code,
+        propertyCode: property.propertyCode,
         name: property.name,
         status: property.status,
         communityName: property.community?.name ?? null,
@@ -339,10 +301,11 @@ export class MeterService {
         unmappedSubMeters: units.length - mappedSubMeters,
         occupiedUnits: units.filter((u) => u.occupancyStatus === 'occupied').length,
         vacantUnits: units.filter((u) => u.occupancyStatus === 'vacant').length,
+        unknownUnits: units.filter((u) => u.occupancyStatus === 'unknown').length,
       },
       units: units.map((u) => ({
         id: u.id,
-        code: u.businessCode,
+        unitCode: u.unitCode ?? null,
         unitNumber: u.unitNumber,
         floorNumber: u.floorNumber,
         unitType: u.unitType,
@@ -403,9 +366,9 @@ export class MeterService {
         unitNumber: u.unitNumber,
         floorNumber: u.floorNumber,
         hasMasterMeter: !!masterMeter,
-        masterMeterCode: masterMeter?.businessCode ?? null,
+        masterMeterCode: masterMeter?.masterMeterCode ?? null,
         hasSubMeter: !!subMeter,
-        subMeterCode: subMeter?.businessCode ?? null,
+        subMeterCode: subMeter?.subMeterCode ?? null,
         status: u.status,
       };
     });
@@ -427,7 +390,33 @@ export class MeterService {
         { value: MeterStatus.ACTIVE, label: 'Active' },
         { value: MeterStatus.INACTIVE, label: 'Inactive' },
       ],
+      ...(await this.inventoryFilterOptions()),
     };
+  }
+
+  /**
+   * The extra options of the inventory filters: the manufacturers in use, and the integration sources behind external meters (the ones that created a meter or are linked to one). A database
+   * that cannot answer (its hybrid-inventory migration has not run) simply offers no manufacturer or source.
+   */
+  private async inventoryFilterOptions() {
+    try {
+      const [makes, sources]: [Array<{ make: string }>, Array<{ id: number | string; name: string }>] = await Promise.all([
+        this.dataSource.query(
+          `SELECT DISTINCT TRIM(meter_make) AS make FROM master_meters WHERE meter_make IS NOT NULL AND TRIM(meter_make) <> ''
+           UNION SELECT DISTINCT TRIM(meter_make) FROM sub_meters WHERE meter_make IS NOT NULL AND TRIM(meter_make) <> '' ORDER BY make`,
+        ),
+        this.dataSource.query(
+          `SELECT s.id, s.name FROM integration_sources s WHERE s.id IN (
+             SELECT origin_source_id FROM master_meters WHERE origin_source_id IS NOT NULL
+             UNION SELECT origin_source_id FROM sub_meters WHERE origin_source_id IS NOT NULL
+             UNION SELECT source_id FROM entity_source_mappings WHERE entity_type IN ('master_meters', 'sub_meters')
+           ) ORDER BY s.name`,
+        ),
+      ]);
+      return { manufacturers: makes.map((row) => row.make), sources: sources.map((row) => ({ id: Number(row.id), name: row.name })) };
+    } catch {
+      return { manufacturers: [] as string[], sources: [] as Array<{ id: number; name: string }> };
+    }
   }
 
 
@@ -441,6 +430,7 @@ export class MeterService {
         .select('COUNT(*)', 'total')
         .addSelect(`SUM(CASE WHEN m.status = ${active} THEN 1 ELSE 0 END)`, 'active')
         .addSelect(`SUM(CASE WHEN m.status = ${inactive} THEN 1 ELSE 0 END)`, 'inactive')
+        .addSelect(`SUM(CASE WHEN m.origin = 'EXTERNAL' THEN 1 ELSE 0 END)`, 'external')
         .getRawOne(),
       this.subMeters
         .createQueryBuilder('s')
@@ -451,6 +441,7 @@ export class MeterService {
         .addSelect(`SUM(CASE WHEN ${subMeterMappingCondition('unmapped')} THEN 1 ELSE 0 END)`, 'unmapped')
         .addSelect(`SUM(CASE WHEN ${subMeterMappingCondition('commissioned')} THEN 1 ELSE 0 END)`, 'commissioned')
         .addSelect(`SUM(CASE WHEN s.unit_id IS NULL AND s.status = ${active} THEN 1 ELSE 0 END)`, 'awaitingInstallation')
+        .addSelect(`SUM(CASE WHEN s.origin = 'EXTERNAL' THEN 1 ELSE 0 END)`, 'external')
         .getRawOne(),
     ]);
     return buildInventorySummary(master, sub);
@@ -465,10 +456,12 @@ export class MeterService {
     if (query.communityId) qb.andWhere('community.id = :communityId', { communityId: query.communityId });
     if (query.status) qb.andWhere('m.status = :status', { status: query.status });
     applySearch(qb, MASTER_METER_SEARCH_COLUMNS, query.search);
+    this.applyMeterFilters(qb, 'm', query);
     // ORDER BY only ever from the allowlist (MASTER_METER_SORT_COLUMNS); an unknown or absent field sorts by id.
     applySort(qb, MASTER_METER_SORT_COLUMNS, query, { key: 'id' });
     const result = await paginate(qb, query);
-    return { ...result, items: result.items.map((m) => this.mapMasterMeterResponse(m)) };
+    const names = await this.sourceNames(result.items.map((m) => m.originSourceId));
+    return { ...result, items: result.items.map((m) => this.mapMasterMeterResponse(m, names)) };
   }
 
   async findOneMasterMeter(id: number) {
@@ -476,7 +469,33 @@ export class MeterService {
     if (!meter) throw new NotFoundException(ERROR_MESSAGES.MASTER_METER_NOT_FOUND);
     // The detail also says where the meter stands (in stock / in service / inactive) and whether it may be deactivated, from the same rule the status route enforces.
     const installed = await this.countInstalledSubMeters(meter.id);
-    return { ...this.mapMasterMeterResponse(meter), lifecycle: masterMeterLifecycle(meter.status, installed) };
+    const names = await this.sourceNames([meter.originSourceId]);
+    return { ...this.mapMasterMeterResponse(meter, names), lifecycle: masterMeterLifecycle(meter.status, installed) };
+  }
+
+  /**
+   * The master meter's detail for the READ route (GET master-meters/:id, METER_VIEW / METER_INVENTORY_VIEW): the plain detail plus the integration sources the meter is linked to, read-only
+   * (source name, the source's identifier for the meter, when it last synced, what it reported about the location; null when they cannot be read). Deliberately NOT part of
+   * findOneMasterMeter, which the write routes return too.
+   */
+  async findOneMasterMeterWithSources(id: number) {
+    const meter = await this.findOneMasterMeter(id);
+    const sourceMappings = await loadSourceMappings(this.dataSource, MeterKind.MASTER, id);
+    return { ...meter, sourceMappings };
+  }
+
+  /** Which existing meters look like the one being registered (read-only; the register form shows the answer as a warning). */
+  async checkDuplicates(query: DuplicateCheckQueryDto) {
+    const candidates = await this.duplicates.findCandidates({
+      kind: query.kind,
+      serialNumber: query.serialNumber,
+      dtuId: query.dtuId,
+      mBusAddress: query.mBusAddress,
+      propertyId: query.propertyId,
+      masterMeterId: query.masterMeterId,
+      excludeId: query.excludeId,
+    });
+    return { candidates };
   }
 
   /** Sub meters under a master meter that are installed on a unit right now (see master-meter-lifecycle.rules.ts). `manager` = the caller's own transaction. */
@@ -488,9 +507,14 @@ export class MeterService {
   async createMasterMeter(dto: CreateMasterMeterDto, actorId?: number) {
     const property = await this.properties.findOne({ where: { id: dto.propertyId } });
     if (!property) throw new BadRequestException(`Property ${dto.propertyId} not found`);
+    // meter type / size / communication type / unit of measure are checked against their active lists and stored as codes
+    const masterData = await this.masterData.normalise(dto as unknown as Record<string, unknown>);
 
+    // a serial number is stored in its canonical form and is unique across master AND sub meters (meter-serial.util.ts)
+    const serialNumber = canonicalSerial(dto.serialNumber);
     const entity = this.masterMeters.create({
-      serialNumber: dto.serialNumber ?? null,
+      ...masterData,
+      serialNumber,
       dtuId: dto.dtuId ?? null,
       property,
       mBusAddress: dto.mBusAddress ?? null,
@@ -505,12 +529,16 @@ export class MeterService {
 
     let saved: MasterMeter;
     try {
-      saved = await this.masterMeters.save(entity);
+      saved = await this.duplicates.withSerialLock([serialNumber], async () => {
+        await this.duplicates.assertSerialFree(MeterKind.MASTER, serialNumber);
+        return this.masterMeters.save(entity);
+      });
     } catch (err) {
       throw this.toDuplicateKeyException(err);
     }
-    saved.businessCode = generateBusinessCode(BUSINESS_CODE_PREFIXES.MASTER_METER, saved.id);
-    await this.masterMeters.update(saved.id, { businessCode: saved.businessCode });
+    // a master meter registered here has no provider: CCB's own generated code is its master meter code (a source's sync later replaces it with the code the provider gives)
+    saved.masterMeterCode = generateBusinessCode(METER_CODE_PREFIX[MeterKind.MASTER], saved.id);
+    await this.masterMeters.update(saved.id, { masterMeterCode: saved.masterMeterCode });
 
     await this.auditService.record({ moduleName: AUDIT_MODULE.METER, entityId: saved.id, action: AUDIT_ACTION.CREATE, oldValue: null, newValue: saved, performedBy: actorId });
     return this.findOneMasterMeter(saved.id);
@@ -520,9 +548,21 @@ export class MeterService {
     const meter = await this.masterMeters.findOne({ where: { id } });
     if (!meter) throw new NotFoundException(ERROR_MESSAGES.MASTER_METER_NOT_FOUND);
     const oldValue = { ...meter };
-    Object.assign(meter, dto);
+    Object.assign(meter, dto, await this.masterData.normalise(dto as unknown as Record<string, unknown>));
+    const serialChanged = dto.serialNumber !== undefined;
+    if (serialChanged) meter.serialNumber = canonicalSerial(dto.serialNumber);
     if (actorId) meter.lastModifiedByUser = { id: actorId } as any;
-    const saved = await this.masterMeters.save(meter);
+    let saved: MasterMeter;
+    try {
+      saved = serialChanged
+        ? await this.duplicates.withSerialLock([meter.serialNumber], async () => {
+            await this.duplicates.assertSerialFree(MeterKind.MASTER, meter.serialNumber, id);
+            return this.masterMeters.save(meter);
+          })
+        : await this.masterMeters.save(meter);
+    } catch (err) {
+      throw this.toDuplicateKeyException(err);
+    }
     await this.auditService.record({ moduleName: AUDIT_MODULE.METER, entityId: id, action: AUDIT_ACTION.UPDATE, oldValue, newValue: saved, performedBy: actorId });
     return this.findOneMasterMeter(id);
   }
@@ -584,19 +624,22 @@ export class MeterService {
     if (query.status) qb.andWhere('s.status = :status', { status: query.status });
     // a meter is found by what an operator has in hand: its code, its serial number, the unit it measures or its master meter
     applySearch(qb, SUB_METER_SEARCH_COLUMNS, query.search);
+    this.applyMeterFilters(qb, 's', query);
     if (query.mapping) qb.andWhere(subMeterMappingCondition(query.mapping));
     // ORDER BY only ever from the allowlist (SUB_METER_SORT_COLUMNS); an unknown or absent field sorts by id.
     applySort(qb, SUB_METER_SORT_COLUMNS, query, { key: 'id' });
     const result = await paginate(qb, query);
     const current = await this.meterAssignments.currentBySubMeterIds(result.items.map((s) => s.id));
-    return { ...result, items: result.items.map((s) => this.mapSubMeterResponse(s, current.get(s.id))) };
+    const names = await this.sourceNames(result.items.map((s) => s.originSourceId));
+    return { ...result, items: result.items.map((s) => this.mapSubMeterResponse(s, current.get(s.id), names)) };
   }
 
   async findOneSubMeter(id: number) {
     const meter = await this.subMeters.findOne({ where: { id }, relations: ['property', 'property.community', 'unit', 'masterMeter'] });
     if (!meter) throw new NotFoundException(ERROR_MESSAGES.SUB_METER_NOT_FOUND);
     const current = await this.meterAssignments.currentBySubMeterIds([meter.id]);
-    return this.mapSubMeterResponse(meter, current.get(meter.id));
+    const names = await this.sourceNames([meter.originSourceId]);
+    return this.mapSubMeterResponse(meter, current.get(meter.id), names);
   }
 
   /**
@@ -607,7 +650,8 @@ export class MeterService {
   async findOneSubMeterWithMapping(id: number) {
     const meter = await this.findOneSubMeter(id);
     const externalMapping = await loadExternalMappingSummary(this.dataSource, id);
-    return { ...meter, externalMapping };
+    const sourceMappings = await loadSourceMappings(this.dataSource, MeterKind.SUB, id);
+    return { ...meter, externalMapping, sourceMappings };
   }
 
   async createSubMeter(dto: CreateSubMeterDto, actorId?: number) {
@@ -619,11 +663,16 @@ export class MeterService {
     if (!masterMeter) throw new BadRequestException(`Master meter ${dto.masterMeterId} not found`);
     // registration never involves a unit (CreateSubMeterDto rejects one): the master meter only has to belong to the sub meter's property
     assertSameProperty(property, masterMeter, null);
+    const masterData = await this.masterData.normalise(dto as unknown as Record<string, unknown>);
 
-    // one transaction: the meter (in stock — no unit, no assignment) and the audit row. Putting it on a unit is the Meter Assignment workflow's job.
-    const saved = await this.dataSource.transaction(async (manager) => {
+    // one transaction: the meter (in stock — no unit, no assignment) and the audit row. Putting it on a unit is the Meter Assignment workflow's job. A serial number is stored in its canonical form
+    // and is unique across master AND sub meters: the other table is checked inside the transaction, under the serial's lock.
+    const serialNumber = canonicalSerial(dto.serialNumber);
+    const saved = await this.duplicates.withSerialLock([serialNumber], () => this.dataSource.transaction(async (manager) => {
+      await this.duplicates.assertSerialFree(MeterKind.SUB, serialNumber, undefined, manager);
       const entity = manager.create(SubMeter, {
-        serialNumber: dto.serialNumber,
+        ...masterData,
+        serialNumber: serialNumber as string,
         masterMeter,
         property,
         unit: null,
@@ -640,14 +689,15 @@ export class MeterService {
       }
       // a serial number (or M-Bus address) already in use is answered with its own message, as createMasterMeter does — not the generic duplicate-entry conflict
       const row = await manager.save(SubMeter, entity).catch((err: unknown) => { throw this.toDuplicateKeyException(err); });
-      row.businessCode = generateBusinessCode(BUSINESS_CODE_PREFIXES.SUB_METER, row.id);
-      await manager.update(SubMeter, row.id, { businessCode: row.businessCode });
+      // a sub meter registered here has no provider: CCB's own generated code is its sub meter code (a source's sync later replaces it with the code the provider gives)
+      row.subMeterCode = generateBusinessCode(METER_CODE_PREFIX[MeterKind.SUB], row.id);
+      await manager.update(SubMeter, row.id, { subMeterCode: row.subMeterCode });
       await this.auditService.record(
         { moduleName: AUDIT_MODULE.METER, entityId: row.id, action: AUDIT_ACTION.CREATE, oldValue: null, newValue: row, performedBy: actorId },
         manager,
       );
       return row;
-    });
+    }));
     return this.findOneSubMeter(saved.id);
   }
 
@@ -668,7 +718,7 @@ export class MeterService {
     // check in the service (the one place that actually knows both the caller's real grants and
     // which fields the request would change), not the route decorator (which can only express "any
     // of these codes may call this handler at all").
-    const nonMappingFieldsRequested = (['serialNumber', 'mBusAddress', 'floor', 'meterMake', 'meterModel', 'installationDate', 'customerAccountNumber'] as const)
+    const nonMappingFieldsRequested = (['serialNumber', 'mBusAddress', 'floor', 'meterMake', 'meterModel', 'installationDate', 'customerAccountNumber', 'meterType', 'meterSize', 'communicationType', 'unitOfMeasure', 'technicalDetails'] as const)
       .some((field) => dto[field] !== undefined);
     if (nonMappingFieldsRequested) {
       const hasFullEdit = !!actorRoleIds?.length && (await this.rolePermissions.rolesHaveAction(actorRoleIds, ACTION_CODES.METER_INVENTORY_EDIT, actorId));
@@ -687,16 +737,19 @@ export class MeterService {
         if (!newUnit) throw new BadRequestException(`Unit ${dto.unitId} not found`);
       }
     }
-    if (dto.serialNumber !== undefined) meter.serialNumber = dto.serialNumber;
+    const serialChanged = dto.serialNumber !== undefined;
+    if (serialChanged) meter.serialNumber = canonicalSerial(dto.serialNumber);
     if (dto.mBusAddress !== undefined) meter.mBusAddress = dto.mBusAddress;
     if (dto.floor !== undefined) meter.floor = dto.floor;
     if (dto.meterMake !== undefined) meter.meterMake = dto.meterMake;
     if (dto.meterModel !== undefined) meter.meterModel = dto.meterModel;
     if (dto.installationDate !== undefined) meter.installationDate = dto.installationDate;
     if (dto.customerAccountNumber !== undefined) meter.customerAccountNumber = dto.customerAccountNumber;
+    Object.assign(meter, await this.masterData.normalise(dto as unknown as Record<string, unknown>));
     if (actorId) meter.lastModifiedByUser = { id: actorId } as any;
 
-    const saved = await this.dataSource.transaction(async (manager) => {
+    const write = () => this.dataSource.transaction(async (manager) => {
+      if (serialChanged) await this.duplicates.assertSerialFree(MeterKind.SUB, meter.serialNumber, id, manager);
       if (newUnit !== undefined) {
         // history + pointer first; the entity is then brought in step so the save below cannot write the old pointer back
         await this.meterAssignments.remap(manager, meter, newUnit, actorId);
@@ -704,6 +757,7 @@ export class MeterService {
       }
       return manager.save(SubMeter, meter);
     });
+    const saved = serialChanged ? await this.duplicates.withSerialLock([meter.serialNumber], write) : await write();
 
     await this.auditService.record({ moduleName: AUDIT_MODULE.METER, entityId: id, action: AUDIT_ACTION.UPDATE, oldValue, newValue: saved, performedBy: actorId });
     return this.findOneSubMeter(id);
@@ -768,34 +822,22 @@ export class MeterService {
   }
 
 
-  private async getColumns(meterType: MeterImportType): Promise<ColumnConfig[]> {
-    const key = meterType === MeterImportType.MASTER ? MASTER_METER_COLUMNS_KEY : SUB_METER_COLUMNS_KEY;
+  private async getColumns(kind: MeterKind): Promise<ColumnConfig[]> {
+    const key = kind === MeterKind.MASTER ? MASTER_METER_COLUMNS_KEY : SUB_METER_COLUMNS_KEY;
     return this.attributeService.getJsonValueByKey<ColumnConfig>(key);
   }
 
 
-  async getImportTemplate(meterType: MeterImportType): Promise<Buffer> {
-    const columns = (await this.getColumns(meterType)).filter((c) => c.enabled);
-    if (columns.length === 0) throw new BadRequestException(ERROR_MESSAGES.NO_IMPORT_COLUMNS_CONFIGURED);
 
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet(meterType === MeterImportType.MASTER ? 'Master Meters' : 'Sub Meters');
-    sheet.columns = columns.map((c) => ({ header: c.displayLabel, key: c.internalField, width: 24 }));
-    sheet.getRow(1).font = { bold: true };
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer);
-  }
-
-
-  async exportMeters(meterType: MeterImportType, query: SubMeterQueryDto): Promise<Buffer> {
-    const columns = (await this.getColumns(meterType)).filter((c) => c.enabled);
+  async exportMeters(kind: MeterKind, query: SubMeterQueryDto): Promise<Buffer> {
+    const columns = (await this.getColumns(kind)).filter((c) => c.enabled);
     if (columns.length === 0) throw new BadRequestException('No export columns are configured for this meter type');
 
     const rows =
-      meterType === MeterImportType.MASTER ? await this.buildMasterMeterExportRows(query) : await this.buildSubMeterExportRows(query);
+      kind === MeterKind.MASTER ? await this.buildMasterMeterExportRows(query) : await this.buildSubMeterExportRows(query);
 
     const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet(meterType === MeterImportType.MASTER ? 'Master Meters' : 'Sub Meters');
+    const sheet = workbook.addWorksheet(kind === MeterKind.MASTER ? 'Master Meters' : 'Sub Meters');
     sheet.columns = columns.map((c) => ({ header: c.displayLabel, key: c.internalField, width: 24 }));
     sheet.getRow(1).font = { bold: true };
     sheet.addRows(rows);
@@ -803,19 +845,19 @@ export class MeterService {
     return Buffer.from(buffer);
   }
 
-  private async buildMasterMeterExportRows(query: Pick<MeterQueryDto, 'propertyId' | 'communityId' | 'status' | 'search'>, ids?: number[]) {
+  private async buildMasterMeterExportRows(query: Pick<MeterQueryDto, 'propertyId' | 'communityId' | 'status' | 'search' | 'meterType' | 'manufacturer' | 'sourceId'>) {
     const qb = this.masterMeters
       .createQueryBuilder('m')
       .leftJoinAndSelect('m.property', 'property')
       .leftJoinAndSelect('property.community', 'community');
-    if (ids) qb.andWhere('m.id IN (:...ids)', { ids: ids.length ? ids : [0] });
     if (query.propertyId) qb.andWhere('property.id = :propertyId', { propertyId: query.propertyId });
     if (query.communityId) qb.andWhere('community.id = :communityId', { communityId: query.communityId });
     if (query.status) qb.andWhere('m.status = :status', { status: query.status });
     applySearch(qb, MASTER_METER_SEARCH_COLUMNS, query.search);
+    this.applyMeterFilters(qb, 'm', query);
     const rows = await qb.getMany();
     return rows.map((m) => ({
-      masterMeterId: m.businessCode,
+      masterMeterId: m.masterMeterCode,
       serialNumber: m.serialNumber,
       dtuId: m.dtuId,
       community: m.property?.community?.name,
@@ -828,24 +870,24 @@ export class MeterService {
     }));
   }
 
-  private async buildSubMeterExportRows(query: Pick<SubMeterQueryDto, 'propertyId' | 'communityId' | 'status' | 'search' | 'mapping'>, ids?: number[]) {
+  private async buildSubMeterExportRows(query: Pick<SubMeterQueryDto, 'propertyId' | 'communityId' | 'status' | 'search' | 'mapping' | 'meterType' | 'manufacturer' | 'sourceId'>) {
     const qb = this.subMeters
       .createQueryBuilder('s')
       .leftJoinAndSelect('s.property', 'property')
       .leftJoinAndSelect('property.community', 'community')
       .leftJoinAndSelect('s.unit', 'unit')
       .leftJoinAndSelect('s.masterMeter', 'masterMeter');
-    if (ids) qb.andWhere('s.id IN (:...ids)', { ids: ids.length ? ids : [0] });
     if (query.propertyId) qb.andWhere('property.id = :propertyId', { propertyId: query.propertyId });
     if (query.communityId) qb.andWhere('community.id = :communityId', { communityId: query.communityId });
     if (query.status) qb.andWhere('s.status = :status', { status: query.status });
     applySearch(qb, SUB_METER_SEARCH_COLUMNS, query.search);
+    this.applyMeterFilters(qb, 's', query);
     if (query.mapping) qb.andWhere(subMeterMappingCondition(query.mapping));
     const rows = await qb.getMany();
     return rows.map((s) => ({
-      subMeterId: s.businessCode,
+      subMeterId: s.subMeterCode,
       serialNumber: s.serialNumber,
-      masterMeterId: s.masterMeter?.businessCode,
+      masterMeterId: s.masterMeter?.masterMeterCode,
       community: s.property?.community?.name,
       property: s.property?.name,
       unitNumber: s.unit?.unitNumber ?? '',
@@ -860,641 +902,71 @@ export class MeterService {
   }
 
 
-  async importMeters(
-    meterType: MeterImportType,
-    fileBuffer: Buffer,
-    fileName: string,
-    mimeType: string | undefined,
-    actorId?: number,
-  ): Promise<ImportSummary> {
-    const batchId = generateBatchId();
-    const startedAt = Date.now();
-    try {
-      return await this.runImport(meterType, fileBuffer, fileName, mimeType, actorId, batchId, startedAt);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Import failed';
-      await this.auditService.record({
-        moduleName: AUDIT_MODULE.METER,
-        entityId: 0,
-        action: AUDIT_ACTION.IMPORT_FAILED,
-        oldValue: null,
-        newValue: { batchId, fileName, importType: meterType, durationMs: Date.now() - startedAt, error: message },
-        performedBy: actorId,
-      });
-      throw err;
-    }
-  }
-
-  private async runImport(
-    meterType: MeterImportType,
-    fileBuffer: Buffer,
-    fileName: string,
-    mimeType: string | undefined,
-    actorId: number | undefined,
-    batchId: string,
-    startedAt: number,
-  ): Promise<ImportSummary> {
-    if (!fileBuffer || fileBuffer.length === 0) throw new BadRequestException('Uploaded file is empty');
-    if (fileBuffer.length > MAX_IMPORT_FILE_SIZE_BYTES) {
-      throw new BadRequestException(`Uploaded file exceeds the ${MAX_IMPORT_FILE_SIZE_BYTES / BYTES_PER_MB}MB import size limit`);
-    }
-    if (!/\.xlsx$/i.test(fileName)) {
-      throw new BadRequestException('Only .xlsx files are accepted for import');
-    }
-    if (mimeType && !ACCEPTED_IMPORT_MIME_TYPES.has(mimeType)) {
-      throw new BadRequestException(`Unsupported file type "${mimeType}" — only .xlsx (Excel) files are accepted`);
-    }
-
-    const columns = (await this.getColumns(meterType)).filter((c) => c.enabled);
-    if (columns.length === 0) throw new BadRequestException(ERROR_MESSAGES.NO_IMPORT_COLUMNS_CONFIGURED);
-
-    const workbook = new ExcelJS.Workbook();
-    try {
-      await workbook.xlsx.load(fileBuffer as any);
-    } catch {
-      throw new BadRequestException('Uploaded file is not a valid Excel (.xlsx) workbook');
-    }
-    const sheet = workbook.worksheets[0];
-    if (!sheet || sheet.rowCount === 0) throw new BadRequestException('Uploaded file has no worksheet');
-
-    const headerToField = new Map<string, string>();
-    for (const c of columns) headerToField.set(c.displayLabel.trim().toLowerCase(), c.internalField);
-
-    const fieldColumnIndex = new Map<string, number>();
-    const unrecognizedHeaders: string[] = [];
-    const headerRow = sheet.getRow(1);
-    headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
-      const raw = cell.value;
-      if (typeof raw !== 'string') return;
-      const trimmed = raw.trim();
-      if (!trimmed) return;
-      const field = headerToField.get(trimmed.toLowerCase());
-      if (field) fieldColumnIndex.set(field, colNumber);
-      else unrecognizedHeaders.push(trimmed);
-    });
-
-    if (unrecognizedHeaders.length > 0) {
-      throw new BadRequestException(
-        `Unrecognized column(s): ${unrecognizedHeaders.join(', ')}. Only columns configured in Attributes > Meter Management are accepted.`,
-      );
-    }
-
-    const missingMandatory = columns.filter((c) => c.mandatory && !fieldColumnIndex.has(c.internalField));
-    if (missingMandatory.length > 0) {
-      throw new BadRequestException(`Missing required column(s): ${missingMandatory.map((c) => c.displayLabel).join(', ')}`);
-    }
-
-    const seenInFile = {
-      serialNumber: new Set<string>(),
-      dtuId: new Set<string>(),
-      businessCode: new Set<string>(),
-    };
-    const seenMBusAddressByScope = new Map<number, Set<string>>();
-
-    const existingSerialNumbers =
-      meterType === MeterImportType.MASTER
-        ? new Set((await this.masterMeters.find({ where: {}, select: ['serialNumber'] })).map((m) => m.serialNumber).filter((v): v is string => !!v))
-        : new Set((await this.subMeters.find({ where: {}, select: ['serialNumber'] })).map((s) => s.serialNumber).filter((v): v is string => !!v));
-    const existingDtuIds =
-      meterType === MeterImportType.MASTER
-        ? new Set((await this.masterMeters.find({ where: {}, select: ['dtuId'] })).map((m) => m.dtuId).filter((v): v is string => !!v))
-        : new Set<string>();
-    const existingMBusAddressByScope =
-      meterType === MeterImportType.MASTER
-        ? (await this.masterMeters.createQueryBuilder('m').select(['m.property_id AS propertyId', 'm.m_bus_address AS mBusAddress']).where('m.m_bus_address IS NOT NULL').getRawMany<{ propertyId: number; mBusAddress: string }>())
-            .reduce((map, r) => {
-              if (!map.has(r.propertyId)) map.set(r.propertyId, new Set());
-              map.get(r.propertyId)!.add(r.mBusAddress);
-              return map;
-            }, new Map<number, Set<string>>())
-        : (await this.subMeters.createQueryBuilder('s').select(['s.master_meter_id AS masterMeterId', 's.m_bus_address AS mBusAddress']).where('s.m_bus_address IS NOT NULL').getRawMany<{ masterMeterId: number; mBusAddress: string }>())
-            .reduce((map, r) => {
-              if (!map.has(r.masterMeterId)) map.set(r.masterMeterId, new Set());
-              map.get(r.masterMeterId)!.add(r.mBusAddress);
-              return map;
-            }, new Map<number, Set<string>>());
-    const existingBusinessCodes = new Set(
-      (await this.masterMeters.find({ where: {}, select: ['businessCode'] }))
-        .map((m) => m.businessCode)
-        .concat((await this.subMeters.find({ where: {}, select: ['businessCode'] })).map((s) => s.businessCode))
-        .filter((v): v is string => !!v),
-    );
-    const propertiesWithMasterMeter =
-      meterType === MeterImportType.MASTER
-        ? new Set(
-            (await this.masterMeters.createQueryBuilder('m').select('m.property_id', 'propertyId').getRawMany<{ propertyId: number }>()).map(
-              (r) => r.propertyId,
-            ),
-          )
-        : new Set<number>();
-    const propertiesClaimedInFile = new Set<number>();
-
-    const validRows: ImportRow[] = [];
-    const failedRecords: ImportFailedRecord[] = [];
-
-    for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
-      const row = sheet.getRow(rowNumber);
-      const isBlank = !row.values || (Array.isArray(row.values) && (row.values as unknown[]).every((v) => v === null || v === undefined));
-      if (isBlank) continue;
-
-      const record: ImportRow = {};
-      const rowIssues: Array<{ message: string; reasonType: ImportFailureReason }> = [];
-
-      for (const col of columns) {
-        const idx = fieldColumnIndex.get(col.internalField);
-        const cellValue = idx !== undefined ? row.getCell(idx).value : null;
-        if (col.internalField === 'installationDate') {
-          const parsed = parseExcelDateCell(cellValue);
-          if (!parsed.ok) {
-            rowIssues.push({ message: `${col.displayLabel} is not a valid date`, reasonType: ImportFailureReason.OTHER });
-            record[col.internalField] = cellValue !== null && cellValue !== undefined ? String(cellValue).trim() : null;
-          } else {
-            record[col.internalField] = parsed.value;
-          }
-        } else {
-          record[col.internalField] = cellValue !== null && cellValue !== undefined ? String(cellValue).trim() : null;
-        }
-      }
-
-      for (const col of columns.filter((c) => c.mandatory)) {
-        if (!record[col.internalField]) {
-          rowIssues.push({ message: `${col.displayLabel} is required`, reasonType: ImportFailureReason.MISSING_REQUIRED });
-        }
-      }
-
-      if (record.status && !Object.values(MeterStatus).includes(record.status.toLowerCase())) {
-        rowIssues.push({
-          message: `Status "${record.status}" is invalid — must be one of: ${Object.values(MeterStatus).join(', ')}`,
-          reasonType: ImportFailureReason.OTHER,
-        });
-      }
-
-      for (const field of ['meterMake', 'meterModel'] as const) {
-        const value = record[field];
-        if (value && value.length > FREE_TEXT_MAX_LENGTH) {
-          rowIssues.push({
-            message: `${columnLabel(columns, field)} exceeds ${FREE_TEXT_MAX_LENGTH} characters`,
-            reasonType: ImportFailureReason.OTHER,
-          });
-        }
-      }
-
-      const idField = meterType === MeterImportType.MASTER ? 'masterMeterId' : 'subMeterId';
-      const uploadedCode: string | null = record[idField];
-      if (uploadedCode && uploadedCode.length > BUSINESS_CODE_MAX_LENGTH) {
-        rowIssues.push({
-          message: `${columnLabel(columns, idField)} exceeds ${BUSINESS_CODE_MAX_LENGTH} characters`,
-          reasonType: ImportFailureReason.OTHER,
-        });
-      }
-
-      let resolvedCommunityId: number | undefined;
-      if (record.community) {
-        const community = await this.communities
-          .createQueryBuilder('c')
-          .where('c.name = :name OR c.code = :name', { name: record.community })
-          .getOne();
-        if (!community) rowIssues.push({ message: `Community "${record.community}" not found`, reasonType: ImportFailureReason.NOT_FOUND });
-        else resolvedCommunityId = community.id;
-      }
-
-      if (record.property) {
-        const property = await this.properties
-          .createQueryBuilder('p')
-          .leftJoinAndSelect('p.community', 'community')
-          .where('p.name = :name OR p.code = :name', { name: record.property })
-          .getOne();
-        if (!property) {
-          rowIssues.push({ message: `Property "${record.property}" not found`, reasonType: ImportFailureReason.NOT_FOUND });
-        } else if (resolvedCommunityId !== undefined && property.community.id !== resolvedCommunityId) {
-          rowIssues.push({
-            message: `Property "${record.property}" does not belong to Community "${record.community}"`,
-            reasonType: ImportFailureReason.MISMATCH,
-          });
-        } else {
-          record._resolvedPropertyId = property.id;
-        }
-      }
-
-      if (meterType === MeterImportType.MASTER && record._resolvedPropertyId !== undefined) {
-        if (propertiesWithMasterMeter.has(record._resolvedPropertyId)) {
-          rowIssues.push({
-            message: `Property "${record.property}" already has a Master Meter`,
-            reasonType: ImportFailureReason.DUPLICATE,
-          });
-        } else if (propertiesClaimedInFile.has(record._resolvedPropertyId)) {
-          rowIssues.push({
-            message: `Property "${record.property}" is claimed by more than one row in this file`,
-            reasonType: ImportFailureReason.DUPLICATE,
-          });
-        } else {
-          propertiesClaimedInFile.add(record._resolvedPropertyId);
-        }
-      }
-
-      if (meterType === MeterImportType.SUB) {
-        if (record.masterMeterId) {
-          const master = await this.masterMeters
-            .createQueryBuilder('m')
-            .leftJoinAndSelect('m.property', 'property')
-            .where('m.businessCode = :code', { code: record.masterMeterId })
-            .getOne();
-          if (!master) {
-            rowIssues.push({ message: `Master Meter "${record.masterMeterId}" not found`, reasonType: ImportFailureReason.NOT_FOUND });
-          } else if (record._resolvedPropertyId !== undefined && master.property.id !== record._resolvedPropertyId) {
-            rowIssues.push({
-              message: `Master Meter "${record.masterMeterId}" does not belong to Property "${record.property}"`,
-              reasonType: ImportFailureReason.MISMATCH,
-            });
-          } else {
-            record._resolvedMasterMeterId = master.id;
-          }
-        }
-        // Registration and assignment are separate steps (same rule as POST sub-meters): the file's Unit column is read but NEVER used to put the meter on a unit — an imported sub
-        // meter is created in stock, and put on a unit afterwards through the Meter Assignment workflow. The value is not dropped silently: it comes back in the import result
-        // (and its audit row) as a notice on the imported row. Not a failure, so it no longer blocks the row (an unknown unit, or one that already has a meter, only matters to an assignment).
-        if (record.unitNumber) {
-          const unit = record._resolvedPropertyId
-            ? await this.units.findOne({ where: { unitNumber: record.unitNumber, property: { id: record._resolvedPropertyId } } })
-            : null;
-          record._unitNotice = unit
-            ? `Unit "${record.unitNumber}" was not assigned: the meter was registered in stock. Put it on the unit with the Meter Assignment workflow (Meter Operations).`
-            : `Unit "${record.unitNumber}" was not found under Property "${record.property}" and was not assigned: the meter was registered in stock. Put it on a unit with the Meter Assignment workflow (Meter Operations).`;
-        }
-      }
-
-      for (const [field, existingSet] of [
-        ['serialNumber', existingSerialNumbers],
-        ['dtuId', existingDtuIds],
-      ] as const) {
-        const value = record[field];
-        if (!value) continue;
-        const seenSet = seenInFile[field];
-        if (seenSet.has(value)) {
-          rowIssues.push({ message: `Duplicate ${columnLabel(columns, field)} "${value}" (also used by an earlier row in this file)`, reasonType: ImportFailureReason.DUPLICATE });
-        } else if (existingSet.has(value)) {
-          rowIssues.push({ message: `Duplicate ${columnLabel(columns, field)} "${value}" (already exists in the system)`, reasonType: ImportFailureReason.DUPLICATE });
-        } else {
-          seenSet.add(value);
-        }
-      }
-
-      const mBusScopeId = meterType === MeterImportType.MASTER ? record._resolvedPropertyId : record._resolvedMasterMeterId;
-      if (record.mBusAddress && mBusScopeId !== undefined) {
-        const seenInScope = seenMBusAddressByScope.get(mBusScopeId);
-        const existingInScope = existingMBusAddressByScope.get(mBusScopeId);
-        if (seenInScope?.has(record.mBusAddress)) {
-          rowIssues.push({
-            message: `Duplicate ${columnLabel(columns, 'mBusAddress')} "${record.mBusAddress}" (also used by an earlier row in this file for the same ${meterType === MeterImportType.MASTER ? 'Property' : 'Master Meter'})`,
-            reasonType: ImportFailureReason.DUPLICATE,
-          });
-        } else if (existingInScope?.has(record.mBusAddress)) {
-          rowIssues.push({
-            message: `Duplicate ${columnLabel(columns, 'mBusAddress')} "${record.mBusAddress}" (already used by another meter on the same ${meterType === MeterImportType.MASTER ? 'Property' : 'Master Meter'})`,
-            reasonType: ImportFailureReason.DUPLICATE,
-          });
-        } else {
-          if (!seenMBusAddressByScope.has(mBusScopeId)) seenMBusAddressByScope.set(mBusScopeId, new Set());
-          seenMBusAddressByScope.get(mBusScopeId)!.add(record.mBusAddress);
-        }
-      }
-
-      if (uploadedCode) {
-        if (seenInFile.businessCode.has(uploadedCode)) {
-          rowIssues.push({
-            message: `Duplicate ${columnLabel(columns, idField)} "${uploadedCode}" (also used by an earlier row in this file)`,
-            reasonType: ImportFailureReason.DUPLICATE,
-          });
-        } else if (existingBusinessCodes.has(uploadedCode)) {
-          rowIssues.push({
-            message: `Duplicate ${columnLabel(columns, idField)} "${uploadedCode}" (already exists in the system)`,
-            reasonType: ImportFailureReason.DUPLICATE,
-          });
-        } else {
-          seenInFile.businessCode.add(uploadedCode);
-        }
-      }
-
-      if (rowIssues.length > 0) {
-        failedRecords.push({
-          rowNumber,
-          reason: rowIssues.map((i) => i.message).join('; '),
-          reasonType: rowIssues[0].reasonType,
-          values: Object.fromEntries(columns.map((c) => [c.internalField, record[c.internalField] ?? null])),
-        });
-      } else {
-        record._rowNumber = rowNumber;
-        validRows.push(record);
-      }
-    }
-
-    const totalRows = validRows.length + failedRecords.length;
-    if (totalRows === 0) throw new BadRequestException('Uploaded file has no data rows');
-    if (validRows.length === 0) {
-      throw new BadRequestException(
-        `No valid rows to import — all ${failedRecords.length} row(s) had errors: ${failedRecords.map((e) => `row ${e.rowNumber}: ${e.reason}`).join(' | ')}`,
-      );
-    }
-
-    const { created, failed: commitFailures, notices } = await this.commitRows(meterType, validRows, actorId, columns);
-    const allFailedRecords = [...failedRecords, ...commitFailures];
-    const durationMs = Date.now() - startedAt;
-    const duplicateRows = allFailedRecords.filter((r) => r.reasonType === ImportFailureReason.DUPLICATE).length;
-
-    const summary: ImportSummary = {
-      batchId,
-      fileName,
-      importType: meterType,
-      totalRows,
-      successfulRows: created.length,
-      failedRows: allFailedRecords.length,
-      skippedRows: 0, // Nothing is currently skipped independently of failing — see entities/import-result.types.ts.
-      duplicateRows,
-      warnings: notices.length, // non-blocking: the rows that were imported but whose Unit value was not used (see ImportWarningRecord); every other issue is still a hard failure
-      durationMs,
-      importedIds: created.map((c) => c.id),
-      importedCodes: created.map((c) => c.businessCode).filter((v): v is string => !!v),
-      failedRecords: allFailedRecords,
-      warningRecords: notices,
-    };
-
-    await this.auditService.record({
-      moduleName: AUDIT_MODULE.METER,
-      entityId: created[0]?.id ?? 0,
-      action: AUDIT_ACTION.IMPORT,
-      oldValue: null,
-      newValue: summary,
-      performedBy: actorId,
-    });
-    return summary;
-  }
-
-
-  private async loadImportHistoryRows(fetchLimit: number) {
-    const logs = await this.auditService.findByModule(AUDIT_MODULE.METER, [AUDIT_ACTION.IMPORT, AUDIT_ACTION.IMPORT_FAILED], fetchLimit);
-    const performerIds = [...new Set(logs.map((l) => l.performedBy).filter((id): id is number => !!id))];
-    const performers = performerIds.length
-      ? await this.users.find({ where: performerIds.map((id) => ({ id })) })
-      : [];
-    const performerName = new Map(performers.map((u) => [u.id, `${u.firstName} ${u.lastName}`.trim()]));
-
-    return logs.map((log) => {
-      let summary: Partial<ImportSummary> & { error?: string } = {};
-      try {
-        summary = log.newValue ? JSON.parse(log.newValue) : {};
-      } catch {
-        summary = {};
-      }
-      const isRejected = log.action === AUDIT_ACTION.IMPORT_FAILED;
-      return {
-        id: log.id,
-        batchId: summary.batchId ?? null,
-        fileName: summary.fileName ?? null,
-        importType: summary.importType ?? null,
-        importedAt: log.createdAt,
-        importedBy: log.performedBy ? performerName.get(log.performedBy) ?? `User #${log.performedBy}` : 'System',
-        totalRows: summary.totalRows ?? 0,
-        successfulRows: summary.successfulRows ?? 0,
-        failedRows: summary.failedRows ?? 0,
-        durationMs: summary.durationMs ?? 0,
-        status: isRejected
-          ? ('failed' as const)
-          : (summary.failedRows ?? 0) > 0 && (summary.successfulRows ?? 0) === 0
-            ? ('failed' as const)
-            : (summary.failedRows ?? 0) > 0
-              ? ('partial' as const)
-              : ('success' as const),
-      };
-    });
-  }
-
-  async getImportHistory(limit = 50) {
-    return this.loadImportHistoryRows(limit);
-  }
-
-  private static readonly IMPORT_HISTORY_SCAN_LIMIT = 500;
-
-  private static readonly IMPORT_HISTORY_SORTABLE: ReadonlySet<string> = new Set(IMPORT_HISTORY_SORT_FIELDS);
-
-  async getImportHistoryPage(filters: {
-    type?: 'master_meter' | 'sub_meter';
-    status?: 'success' | 'failed' | 'partial';
-    page?: number;
-    pageSize?: number;
-    sortBy?: string;
-    sortOrder?: SortOrder;
-  }) {
-    const page = filters.page && filters.page > 0 ? filters.page : 1;
-    const pageSize = filters.pageSize && filters.pageSize > 0 ? Math.min(filters.pageSize, MAX_LIMIT) : DEFAULT_LIMIT;
-    const sortBy = MeterService.IMPORT_HISTORY_SORTABLE.has(filters.sortBy ?? '') ? filters.sortBy! : 'importedAt';
-    const sortOrder = filters.sortOrder ?? SORT_ORDER.DESC;
-
-    const allRows = await this.loadImportHistoryRows(MeterService.IMPORT_HISTORY_SCAN_LIMIT);
-
-    const filteredRows = allRows.filter((row) => {
-      if (filters.type) {
-        const rowType = row.importType === MeterImportType.MASTER ? 'master_meter' : row.importType === MeterImportType.SUB ? 'sub_meter' : null;
-        if (rowType !== filters.type) return false;
-      }
-      if (filters.status && row.status !== filters.status) return false;
-      return true;
-    });
-
-    const direction = sortOrder === SORT_ORDER.ASC ? 1 : -1;
-    const sortedRows = [...filteredRows].sort((a, b) => {
-      const aValue = a[sortBy as keyof typeof a];
-      const bValue = b[sortBy as keyof typeof b];
-      if (aValue == null && bValue == null) return 0;
-      if (aValue == null) return 1;
-      if (bValue == null) return -1;
-      if (typeof aValue === 'number' && typeof bValue === 'number') return (aValue - bValue) * direction;
-      return String(aValue).localeCompare(String(bValue)) * direction;
-    });
-
-    const total = sortedRows.length;
-    const totalPages = Math.max(1, Math.ceil(total / pageSize));
-    const start = (page - 1) * pageSize;
-    const items = sortedRows.slice(start, start + pageSize);
-
-    return {
-      items,
-      pagination: { page, limit: pageSize, total, totalPages },
-    };
-  }
-
-  async getImportHistoryMetaFilters() {
-    return {
-      types: [
-        { value: 'master_meter', label: MeterImportType.MASTER },
-        { value: 'sub_meter', label: MeterImportType.SUB },
-      ],
-      statuses: [
-        { value: 'success', label: 'Success' },
-        { value: 'failed', label: 'Failed' },
-        { value: 'partial', label: 'Partial' },
-      ],
-    };
-  }
-
-
-  async buildImportErrorReport(meterType: MeterImportType, failedRecords: ImportFailedRecord[], batchId?: string): Promise<Buffer> {
-    const columns = (await this.getColumns(meterType)).filter((c) => c.enabled);
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Failed Records');
-    const generatedAt = new Date().toISOString();
-    sheet.columns = [
-      { header: 'Row Number', key: '_rowNumber', width: 12 },
-      ...columns.map((c) => ({ header: c.displayLabel, key: c.internalField, width: 22 })),
-      { header: 'Reason Type', key: '_reasonType', width: 18 },
-      { header: 'Failure Reason', key: '_reason', width: 50 },
-      { header: 'Batch ID', key: '_batchId', width: 22 },
-      { header: 'Generated At', key: '_generatedAt', width: 24 },
-    ];
-    sheet.getRow(1).font = { bold: true };
-    for (const record of failedRecords) {
-      const sanitizedValues = Object.fromEntries(
-        Object.entries(record.values).map(([key, value]) => [key, sanitizeForExcel(value)]),
-      );
-      sheet.addRow({
-        _rowNumber: record.rowNumber,
-        ...sanitizedValues,
-        _reasonType: record.reasonType,
-        _reason: sanitizeForExcel(record.reason),
-        _batchId: batchId ?? '',
-        _generatedAt: generatedAt,
-      });
-    }
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer);
-  }
-
-  async buildImportSuccessReport(meterType: MeterImportType, ids: number[]): Promise<Buffer> {
-    const columns = (await this.getColumns(meterType)).filter((c) => c.enabled);
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet('Imported Records');
-    sheet.columns = columns.map((c) => ({ header: c.displayLabel, key: c.internalField, width: 22 }));
-    sheet.getRow(1).font = { bold: true };
-
-    if (ids.length > 0) {
-      const rows =
-        meterType === MeterImportType.MASTER
-          ? await this.buildMasterMeterExportRows({}, ids)
-          : await this.buildSubMeterExportRows({}, ids);
-      sheet.addRows(rows);
-    }
-
-    const buffer = await workbook.xlsx.writeBuffer();
-    return Buffer.from(buffer);
-  }
-
-  private async commitRows(
-    meterType: MeterImportType,
-    rows: ImportRow[],
-    actorId: number | undefined,
-    columns: ColumnConfig[],
-  ): Promise<{ created: Array<MasterMeter | SubMeter>; failed: ImportFailedRecord[]; notices: ImportWarningRecord[] }> {
-    const created: Array<MasterMeter | SubMeter> = [];
-    const failed: ImportFailedRecord[] = [];
-    const notices: ImportWarningRecord[] = [];
-
-    if (meterType === MeterImportType.MASTER) {
-      for (const r of rows) {
-        try {
-          const saved = await this.dataSource.transaction(async (manager) => {
-            const entity = manager.create(MasterMeter, {
-              businessCode: r.masterMeterId,
-              serialNumber: r.serialNumber ?? null,
-              dtuId: r.dtuId ?? null,
-              property: { id: r._resolvedPropertyId } as any,
-              mBusAddress: r.mBusAddress ?? null,
-              status: r.status?.toLowerCase?.() === 'inactive' ? MeterStatus.INACTIVE : MeterStatus.ACTIVE,
-              meterMake: r.meterMake ?? null,
-              meterModel: r.meterModel ?? null,
-              installationDate: r.installationDate || null,
-              createdByUser: actorId ? ({ id: actorId } as any) : null,
-            });
-            return manager.save(MasterMeter, entity);
-          });
-          created.push(saved);
-        } catch (err) {
-          failed.push(this.toCommitFailure(r, err, columns));
-        }
-      }
-    } else {
-      for (const r of rows) {
-        try {
-          const saved = await this.dataSource.transaction(async (manager) => {
-            const entity = manager.create(SubMeter, {
-              businessCode: r.subMeterId,
-              serialNumber: r.serialNumber ?? null,
-              masterMeter: { id: r._resolvedMasterMeterId } as any,
-              property: { id: r._resolvedPropertyId } as any,
-              // never from the file: an imported sub meter is registered in stock (no unit, no assignment) exactly like POST sub-meters; the Meter Assignment workflow puts it on a unit
-              unit: null,
-              mBusAddress: r.mBusAddress ?? null,
-              status: r.status?.toLowerCase?.() === 'inactive' ? MeterStatus.INACTIVE : MeterStatus.ACTIVE,
-              floor: r.floor ? Number(r.floor) : null,
-              meterMake: r.meterMake ?? null,
-              meterModel: r.meterModel ?? null,
-              installationDate: r.installationDate || null,
-              customerAccountNumber: r.customerAccountNumber ?? null,
-              createdByUser: actorId ? ({ id: actorId } as any) : null,
-            });
-            return manager.save(SubMeter, entity);
-          });
-          created.push(saved);
-          // the Unit the file named is reported back, not used (see the validation above): the row is imported, in stock, and this tells the user to assign it
-          if (r._unitNotice) {
-            notices.push({ rowNumber: r._rowNumber, meterCode: saved.businessCode ?? null, field: 'unitNumber', value: String(r.unitNumber), message: r._unitNotice });
-          }
-        } catch (err) {
-          failed.push(this.toCommitFailure(r, err, columns));
-        }
-      }
-    }
-    return { created, failed, notices };
-  }
-
-  private static readonly COMMIT_DUPLICATE_INDEX_MESSAGES: Record<string, string> = {
+  /** What a unique index violated on a registration (Register meter) says, by index name. */
+  private static readonly DUPLICATE_INDEX_MESSAGES: Record<string, string> = {
     UQ_master_meters_serial_number: 'Serial Number is already used by another Master Meter',
+    UQ_master_meters_serial_key: 'Serial Number is already used by another Master Meter',
     UQ_master_meters_dtu_id: 'DTU ID is already used by another Master Meter',
     UQ_master_meters_property_mbus: 'M-Bus Address is already used by another Master Meter on the same Property',
     UQ_master_meters_property_id: 'This Property already has a Master Meter',
     UQ_sub_meters_serial_number: 'Serial Number is already used by another Sub Meter',
+    UQ_sub_meters_serial_key: 'Serial Number is already used by another Sub Meter',
     UQ_sub_meters_master_meter_mbus: 'M-Bus Address is already used by another Sub Meter on the same Master Meter',
   };
-
-  private toCommitFailure(row: ImportRow, err: unknown, columns: ColumnConfig[]): ImportFailedRecord {
-    const message = err instanceof Error ? err.message : 'Failed to save this record';
-    const isDuplicateKey = /duplicate entry/i.test(message) || (err as { code?: string })?.code === MYSQL_ERROR_CODE.DUP_ENTRY;
-    const violatedIndex = Object.keys(MeterService.COMMIT_DUPLICATE_INDEX_MESSAGES).find((indexName) => message.includes(indexName));
-    const reason = violatedIndex
-      ? `${MeterService.COMMIT_DUPLICATE_INDEX_MESSAGES[violatedIndex]} — created by another import running at the same time`
-      : isDuplicateKey
-        ? 'This record could not be saved because a matching record was created by another import at the same time'
-        : `This record could not be saved: ${message}`;
-    return {
-      rowNumber: row._rowNumber,
-      reason,
-      reasonType: isDuplicateKey ? ImportFailureReason.DUPLICATE : ImportFailureReason.OTHER,
-      values: Object.fromEntries(columns.map((c) => [c.internalField, row[c.internalField] ?? null])),
-    };
-  }
 
   private toDuplicateKeyException(err: unknown): Error {
     const message = err instanceof Error ? err.message : String(err);
     const isDuplicateKey = /duplicate entry/i.test(message) || (err as { code?: string })?.code === MYSQL_ERROR_CODE.DUP_ENTRY;
     if (!isDuplicateKey) return err instanceof Error ? err : new Error(message);
 
-    const violatedIndex = Object.keys(MeterService.COMMIT_DUPLICATE_INDEX_MESSAGES).find((indexName) => message.includes(indexName));
-    return new BadRequestException(violatedIndex ? MeterService.COMMIT_DUPLICATE_INDEX_MESSAGES[violatedIndex] : 'This record could not be saved because it duplicates an existing one');
+    const violatedIndex = Object.keys(MeterService.DUPLICATE_INDEX_MESSAGES).find((indexName) => message.includes(indexName));
+    return new BadRequestException(violatedIndex ? MeterService.DUPLICATE_INDEX_MESSAGES[violatedIndex] : 'This record could not be saved because it duplicates an existing one');
   }
 
 
-  private mapMasterMeterResponse(m: MasterMeter) {
+  /** The list filters both inventories share beyond place, status and search: meter type, manufacturer and integration source (meters it created, or meters linked to it). `alias` is the list's own: m or s. */
+  private applyMeterFilters(qb: { andWhere: (where: string, params?: Record<string, unknown>) => unknown }, alias: 'm' | 's', query: Pick<MeterFilterQueryDto, 'meterType' | 'manufacturer' | 'sourceId'>): void {
+    if (query.meterType) qb.andWhere(`${alias}.meter_type = :meterType`, { meterType: query.meterType });
+    if (query.manufacturer) qb.andWhere(`${alias}.meter_make LIKE :manufacturer`, { manufacturer: likeContainsPattern(query.manufacturer.trim()) });
+    if (query.sourceId) {
+      const entityType = alias === 'm' ? 'master_meters' : 'sub_meters';
+      qb.andWhere(
+        `(${alias}.origin_source_id = :sourceId OR EXISTS (SELECT 1 FROM entity_source_mappings esm WHERE esm.entity_type = :esmEntityType AND esm.entity_id = ${alias}.id AND esm.source_id = :sourceId))`,
+        { sourceId: query.sourceId, esmEntityType: entityType },
+      );
+    }
+  }
+
+  /** id -> name of the integration sources behind the given meters (one query for a whole page). */
+  private async sourceNames(ids: Array<number | null | undefined>): Promise<Map<number, string>> {
+    const wanted = [...new Set(ids.filter((id): id is number => typeof id === 'number'))];
+    const names = new Map<number, string>();
+    if (wanted.length === 0) return names;
+    const rows: Array<{ id: number | string; name: string }> = await this.dataSource.query('SELECT id, name FROM integration_sources WHERE id IN (?)', [wanted]);
+    for (const row of rows) names.set(Number(row.id), row.name);
+    return names;
+  }
+
+  /** The fields the two inventories share beyond identity: where the record came from and the extra master data (list values as codes). */
+  private inventoryFields(m: MasterMeter | SubMeter, names?: Map<number, string>) {
     return {
+      origin: m.origin,
+      originSourceId: m.originSourceId ?? null,
+      originSourceName: m.originSourceId ? (names?.get(m.originSourceId) ?? null) : null,
+      meterType: m.meterType ?? null,
+      meterSize: m.meterSize ?? null,
+      communicationType: m.communicationType ?? null,
+      unitOfMeasure: m.unitOfMeasure ?? null,
+      technicalDetails: m.technicalDetails ?? null,
+      registeredOn: m.createdAt,
+    };
+  }
+
+  private mapMasterMeterResponse(m: MasterMeter, sourceNames?: Map<number, string>) {
+    return {
+      ...this.inventoryFields(m, sourceNames),
       id: m.id,
-      code: m.businessCode,
+      masterMeterCode: m.masterMeterCode ?? null,
       serialNumber: m.serialNumber,
       dtuId: m.dtuId,
       propertyId: m.property?.id ?? null,
@@ -1511,13 +983,14 @@ export class MeterService {
   }
 
   /** `current` is the assignment that is open now (MeterAssignmentService.currentBySubMeterIds): when the meter was mapped and commissioned. */
-  private mapSubMeterResponse(s: SubMeter, current?: CurrentAssignmentSummary) {
+  private mapSubMeterResponse(s: SubMeter, current?: CurrentAssignmentSummary, sourceNames?: Map<number, string>) {
     return {
+      ...this.inventoryFields(s, sourceNames),
       id: s.id,
-      code: s.businessCode,
+      subMeterCode: s.subMeterCode ?? null,
       serialNumber: s.serialNumber,
       masterMeterId: s.masterMeter?.id ?? null,
-      masterMeterCode: s.masterMeter?.businessCode ?? null,
+      masterMeterCode: s.masterMeter?.masterMeterCode ?? null,
       propertyId: s.property?.id ?? null,
       propertyName: s.property?.name ?? null,
       communityName: s.property?.community?.name ?? null,
@@ -1827,6 +1300,8 @@ export class MeterService {
     dto: SetReadingApprovalDto,
     approve: boolean,
     actorId?: number,
+    /** `canApproveHighRisk`: the reviewer also holds the senior permission — a HIGH / CRITICAL risk reading is approved only by such a reviewer, with a note. */
+    options: { canApproveHighRisk?: boolean } = {},
   ): Promise<{ updated: number; skipped: number; blocked: ReadingReviewBlock[] }> {
     if (dto.readingIds.length === 0) return { updated: 0, skipped: 0, blocked: [] };
 
@@ -1854,6 +1329,8 @@ export class MeterService {
           hasUnit: unitIds.get(reading.id) != null,
           billing: billing.get(reading.id) ?? null,
           hasReason: !!note,
+          riskLevel: reading.riskLevel ?? null,
+          canApproveHighRisk: options.canApproveHighRisk === true,
         });
         if (verdict.kind === 'unchanged') {
           unchanged += 1;
@@ -1969,6 +1446,8 @@ export class MeterService {
           { moduleName: AUDIT_MODULE.METER_READING, entityId: reading.id, action: verdict.audit, oldValue, newValue: this.reviewSnapshot(reading), performedBy: actorId ?? null },
           manager,
         );
+        // the corrected value is judged again by the automatic checks (findings, risk) — it stays pending: approving it is a separate, deliberate step
+        await this.reevaluation.reevaluateInside(manager, [reading.id], { reason: 'value corrected by a reviewer', actorId, relink: false, keepPending: true });
       }
       return {
         id: reading.id,
@@ -2530,6 +2009,9 @@ export class MeterService {
       anomalyCode: reading.anomalyCode ?? null,
       anomalySeverity: reading.anomalySeverity ?? null,
       anomalyMessage: reading.anomalyMessage ?? null,
+      // how risky the automatic checks judged the reading (worst finding plus a third of the rest, 0–100) and the level it falls in: HIGH and CRITICAL need the senior approval permission
+      riskScore: reading.riskScore ?? null,
+      riskLevel: reading.riskLevel ?? null,
       approvalStatus: reading.approvalStatus,
       approvedAt: reading.approvedAt?.toISOString() ?? null,
       approvedBy: reading.approvedBy ?? null,
@@ -2539,7 +2021,7 @@ export class MeterService {
       reviewNote: reading.reviewNote ?? null,
       originalReadingValue: reading.originalReadingValue === null || reading.originalReadingValue === undefined ? null : Number(reading.originalReadingValue),
       corrected: reading.originalReadingValue !== null && reading.originalReadingValue !== undefined,
-      subMeterBusinessCode: reading.subMeter?.businessCode ?? null,
+      subMeterCode: reading.subMeter?.subMeterCode ?? null,
       // where the reading came from; one that predates source registration but came from an ingested file is the original SFTP ingestion's
       sourceId: reading.source?.id ?? null,
       sourceCode: reading.source?.code ?? (reading.sourceFile ? LEGACY_SFTP_SOURCE_CODE : null),
@@ -2595,7 +2077,7 @@ export class MeterService {
 
     if (query.communityId) qb.andWhere('community.id = :communityId', { communityId: query.communityId });
     if (query.propertyId) qb.andWhere('property.id = :propertyId', { propertyId: query.propertyId });
-    applySearch(qb, ['s.business_code'], query.search);
+    applySearch(qb, ['s.subMeterCode'], query.search);
 
     const missingMeters = await qb.getMany();
     if (missingMeters.length === 0) return [];
@@ -2639,7 +2121,7 @@ export class MeterService {
 
       return {
         id: null,
-        meterId: s.businessCode,
+        meterId: s.subMeterCode,
         readingDate: date ?? query.endDate ?? '',
         unit: null,
         openingReading: null,
@@ -2651,6 +2133,8 @@ export class MeterService {
         anomalyCode: null,
         anomalySeverity: null,
         anomalyMessage: null,
+        riskScore: null,
+        riskLevel: null,
         approvalStatus: null,
         approvedAt: null,
         approvedBy: null,
@@ -2659,7 +2143,7 @@ export class MeterService {
         reviewNote: null,
         originalReadingValue: null,
         corrected: false,
-        subMeterBusinessCode: s.businessCode ?? null,
+        subMeterCode: s.subMeterCode ?? null,
         sourceId: null,
         sourceCode: null,
         sourceName: null,
@@ -2667,10 +2151,11 @@ export class MeterService {
         unitId: unit?.id ?? null,
         unitNumber: unit?.unitNumber ?? null,
         floorNumber: unit?.floorNumber ?? null,
-        propertyId: s.property.id,
-        propertyName: s.property.name,
-        communityId: s.property.community.id,
-        communityName: s.property.community.name,
+        // (inner-joined above: a sub meter with no property is not in this list)
+        propertyId: s.property!.id,
+        propertyName: s.property!.name,
+        communityId: s.property!.community.id,
+        communityName: s.property!.community.name,
         customerId: currentCustomer?.id ?? null,
         customerBusinessCode: currentCustomer?.businessCode ?? null,
         customerName: currentCustomer?.fullName ?? null,

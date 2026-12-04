@@ -67,7 +67,8 @@ export function validateSourceFields(
     add(issue.path.startsWith('auth.') ? issue.path : `config.${issue.path}`, issue.message);
   }
 
-  const policy = fields.retryPolicy;
+  // retries belong to a source that is pulled; a pushed or streamed one has no run to retry (a policy stored on one by an older form is not checked, nor used)
+  const policy = adapter.mode === 'pull' ? fields.retryPolicy : null;
   if (policy) {
     const { maxAttempts, baseDelayMs, maxDelayMs } = policy;
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 10) add('retryPolicy.maxAttempts', 'Attempts must be 1-10.');

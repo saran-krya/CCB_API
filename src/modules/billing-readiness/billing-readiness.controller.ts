@@ -31,6 +31,13 @@ export class BillingReadinessController {
   }
 
   // Same permission as the properties list it explains: BILLING_READINESS_VIEW covers the whole Billing Readiness sub-module.
+  @Get('properties/:propertyId/missing-readings')
+  @Permission(ACTION_CODES.BILLING_READINESS_VIEW)
+  @ApiOperation({ summary: 'The days of the property\'s current reading period a reading was expected and has not arrived, per unit — read-only; nothing is estimated' })
+  getMissingReadings(@Param('propertyId', ParseIntPipe) propertyId: number) {
+    return this.unitReadiness.getMissingReadings(propertyId);
+  }
+
   @Get('properties/:propertyId/units')
   @Permission(ACTION_CODES.BILLING_READINESS_VIEW)
   @ApiOperation({ summary: 'Why each unit of a property is (not) ready: the property status broken down by unit, with the reason and the action that fixes it — read-only, computed live' })

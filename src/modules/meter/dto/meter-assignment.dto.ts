@@ -1,10 +1,11 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
 import { SortableBy } from '../../../common/dto/sortable-by.decorator';
 import { queryBoolean } from '../../../common/utils/query-boolean.transform';
 import { ASSIGNMENT_END_REASON, ASSIGNMENT_NOTE_MAX_LENGTH, AssignmentEndReason, MAX_ASSIGNMENT_READING } from '../meter-assignment.constants';
+import type { AliasSyncResult } from '../meter-alias-sync';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATE_MESSAGE = (field: string) => `${field} must be a date written YYYY-MM-DD`;
@@ -58,6 +59,20 @@ export class UnassignMeterDto {
   reason!: string;
 }
 
+/** The identifier a reading source uses for the NEW meter's device (its own id, which is not CCB's code). */
+export class NewMeterIdentifierDto {
+  @ApiProperty({ description: 'The meter reading source that knows the new device by this identifier.' })
+  @Type(() => Number)
+  @IsInt()
+  sourceId!: number;
+
+  @ApiProperty({ description: 'The identifier the source uses for the new device.' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  externalId!: string;
+}
+
 export class ReplaceMeterDto {
   @ApiProperty({ description: 'The meter that takes over the unit: registered in inventory as stock (no unit), active, same property.' })
   @Type(() => Number)
@@ -84,6 +99,18 @@ export class ReplaceMeterDto {
   @Min(0)
   @Max(MAX_ASSIGNMENT_READING)
   newMeterInitialReading?: number;
+
+  @ApiPropertyOptional({
+    type: [NewMeterIdentifierDto],
+    description:
+      'The new device\'s identifier at each reading source that knew the old one (optional). The old meter\'s identifiers are closed on the replacement date either way; a source with no identifier given for the new meter gets a PENDING mapping task, and readings under the new device\'s id stay unlinked until it is mapped.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => NewMeterIdentifierDto)
+  newMeterExternalIds?: NewMeterIdentifierDto[];
 
   @ApiProperty({ description: 'Why the meter is being replaced (fault, end of life, upgrade ...).' })
   @IsString()
@@ -224,4 +251,6 @@ export class MeterAssignmentResponseDto {
 export class ReplaceMeterResponseDto {
   @ApiProperty({ type: MeterAssignmentResponseDto, description: 'The outgoing meter\'s assignment, now closed.' }) ended!: MeterAssignmentResponseDto;
   @ApiProperty({ type: MeterAssignmentResponseDto, description: 'The replacement meter\'s new, open assignment on the same unit.' }) started!: MeterAssignmentResponseDto;
+  @ApiPropertyOptional({ description: 'What happened to the reading sources\' identifiers: the old meter\'s closed, the new meter\'s mapped, and the sources that still wait for the new device\'s identifier.' })
+  aliasSync?: AliasSyncResult;
 }

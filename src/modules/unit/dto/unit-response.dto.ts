@@ -5,7 +5,7 @@ import { OccupancyStatus, UnitStatus, UnitType } from '../entities/unit.entity';
 export class UnitListDto {
   @ApiProperty() id!: number;
   @ApiProperty() unitNumber!: string;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiPropertyOptional({ description: "The code the unit's source gives it (units.unit_code)." }) unitCode!: string | null;
   @ApiProperty() floorNumber!: number;
   @ApiProperty({ enum: UnitType }) unitType!: UnitType;
   @ApiPropertyOptional({ description: 'sq ft' }) unitSize!: number | null;
@@ -18,17 +18,18 @@ export class UnitListDto {
   @ApiProperty() communityName!: string;
 }
 
-/** The Units list's statistics: every unit, and how many are occupied and vacant. */
+/** The Units list's statistics: every unit, and how many are occupied, vacant and of unknown occupancy ("Unknown / Not Registered"). */
 export class UnitStatsDto {
   @ApiProperty() totalUnits!: number;
   @ApiProperty() occupiedUnits!: number;
   @ApiProperty() vacantUnits!: number;
+  @ApiProperty({ description: 'Units whose occupancy nobody has confirmed (a move-in or move-out has never been recorded).' }) unknownUnits!: number;
 }
 
 export class UnitDetailDto {
   @ApiProperty() id!: number;
   @ApiProperty() unitNumber!: string;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiPropertyOptional({ description: "The code the unit's source gives it (units.unit_code)." }) unitCode!: string | null;
   @ApiProperty() floorNumber!: number;
   @ApiProperty({ enum: UnitType }) unitType!: UnitType;
   @ApiPropertyOptional({ description: 'sq ft' }) unitSize!: number | null;

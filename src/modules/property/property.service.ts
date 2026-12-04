@@ -45,7 +45,7 @@ import { SORT_ORDER } from '../../common/constants/sort.constants';
 interface PropertyImportRow {
   community: string;
   name: string;
-  code: string;
+  propertyCode: string;
   propertyType: string;
   numberOfFloors: string;
   status: string;
@@ -76,7 +76,8 @@ export class PropertyService {
   /** `actor`: optional — when given (Phase 2's sync orchestrator passes SYSTEM_ACTOR), the audit entry uses
    *  it instead of `actorId`. Every existing caller omits it and behaves byte-for-byte as before. */
   async create(dto: CreatePropertyDto, actorId?: number, actor?: Actor) {
-    const existing = await this.properties.findOne({ where: { code: dto.code } });
+    // a deleted property keeps its code (unique index), so it counts as taken
+    const existing = await this.properties.findOne({ where: { propertyCode: dto.propertyCode }, withDeleted: true });
     if (existing) throw new ConflictException(ERROR_MESSAGES.PROPERTY_CODE_ALREADY_EXISTS);
 
     const community = await this.communities.findOneEntity(dto.communityId);
@@ -90,14 +91,12 @@ export class PropertyService {
         status: dto.status ?? PropertyStatus.ACTIVE,
       });
       const saved = await manager.save(Property, property);
-      saved.businessCode = `PRP-${String(saved.id).padStart(6, '0')}`;
-      await manager.save(Property, saved);
 
       await this.audit.record({
         moduleName: AUDIT_MODULE.PROPERTIES,
         entityId: saved.id,
         action: AUDIT_ACTION.CREATE,
-        newValue: { name: saved.name, code: saved.code, status: saved.status, communityId: saved.community?.id },
+        newValue: { name: saved.name, propertyCode: saved.propertyCode, status: saved.status, communityId: saved.community?.id },
         performedBy: actorId,
       }, undefined, actor);
 
@@ -128,7 +127,7 @@ export class PropertyService {
 
     const qb = this.properties
       .createQueryBuilder('p')
-      .select(['p.id', 'p.name', 'p.code', 'p.businessCode', 'p.propertyType', 'p.numberOfFloors', 'p.status', 'p.createdAt'])
+      .select(['p.id', 'p.name', 'p.propertyCode', 'p.propertyType', 'p.numberOfFloors', 'p.status', 'p.createdAt'])
       .leftJoin('p.community', 'community')
       .addSelect(['community.id', 'community.name'])
       .loadRelationCountAndMap('p.totalUnits', 'p.units', 'u', (sub) =>
@@ -146,8 +145,7 @@ export class PropertyService {
     const items: PropertyListDto[] = result.items.map((p: any) => ({
       id: p.id,
       name: p.name,
-      code: p.code,
-      businessCode: p.businessCode ?? null,
+      propertyCode: p.propertyCode,
       propertyType: p.propertyType,
       numberOfFloors: p.numberOfFloors,
       totalUnits: p.totalUnits ?? 0,
@@ -183,7 +181,8 @@ export class PropertyService {
           SUM(CASE WHEN unit_type IN ('apartment','studio') THEN 1 ELSE 0 END)   AS residentialUnits,
           SUM(CASE WHEN unit_type IN ('office','shop','garage') THEN 1 ELSE 0 END) AS commercialUnits,
           SUM(CASE WHEN occupancy_status = 'occupied' THEN 1 ELSE 0 END)         AS occupiedUnits,
-          SUM(CASE WHEN occupancy_status = 'vacant'   THEN 1 ELSE 0 END)         AS vacantUnits
+          SUM(CASE WHEN occupancy_status = 'vacant'   THEN 1 ELSE 0 END)         AS vacantUnits,
+          SUM(CASE WHEN occupancy_status = 'unknown'  THEN 1 ELSE 0 END)         AS unknownUnits
         FROM units
         WHERE property_id = ? AND deleted_at IS NULL
       `,
@@ -195,8 +194,7 @@ export class PropertyService {
     return {
       id: property.id,
       name: property.name,
-      code: property.code,
-      businessCode: property.businessCode ?? null,
+      propertyCode: property.propertyCode,
       propertyType: property.propertyType,
       numberOfFloors: property.numberOfFloors,
       status: property.status,
@@ -218,6 +216,7 @@ export class PropertyService {
       commercialUnits: Number(row.commercialUnits ?? 0),
       occupiedUnits: Number(row.occupiedUnits ?? 0),
       vacantUnits: Number(row.vacantUnits ?? 0),
+      unknownUnits: Number(row.unknownUnits ?? 0),
       totalSubMeters: 0,
       mappedMeters: 0,
       unmappedMeters: 0,
@@ -246,16 +245,17 @@ export class PropertyService {
     });
     if (!property) throw new NotFoundException(ERROR_MESSAGES.PROPERTY_NOT_FOUND);
 
-    if (dto.code && dto.code !== property.code) {
-      const exists = await this.properties.findOne({ where: { code: dto.code } });
-      if (exists) throw new ConflictException(ERROR_MESSAGES.PROPERTY_CODE_ALREADY_EXISTS);
+    if (dto.propertyCode && dto.propertyCode !== property.propertyCode) {
+      // a deleted property keeps its code (unique index), so it counts as taken
+      const exists = await this.properties.findOne({ where: { propertyCode: dto.propertyCode }, withDeleted: true });
+      if (exists && exists.id !== id) throw new ConflictException(ERROR_MESSAGES.PROPERTY_CODE_ALREADY_EXISTS);
     }
 
     if (dto.communityId && dto.communityId !== property.community?.id) {
       property.community = await this.communities.findOneEntity(dto.communityId);
     }
 
-    const oldValue = { name: property.name, code: property.code, status: property.status };
+    const oldValue = { name: property.name, propertyCode: property.propertyCode, status: property.status };
     Object.assign(property, dto);
     const saved = await this.properties.save(property);
 
@@ -264,7 +264,7 @@ export class PropertyService {
       entityId: id,
       action: AUDIT_ACTION.UPDATE,
       oldValue,
-      newValue: { name: saved.name, code: saved.code, status: saved.status },
+      newValue: { name: saved.name, propertyCode: saved.propertyCode, status: saved.status },
       performedBy: actorId,
     }, undefined, actor);
 
@@ -280,8 +280,8 @@ export class PropertyService {
   /** Phase 4 ("Client Data Management") bulk import — same thin shape as
    *  CommunityService.importCommunities (see that method's own doc comment, community.service.ts):
    *  `parseImportWorkbook` does only the mechanical xlsx parsing, and every row's actual validation and
-   *  creation goes through the EXISTING `create()` above, reusing its duplicate-code check, business-code
-   *  generation, and audit logging rather than re-deriving any of it. Each row is created and audited
+   *  creation goes through the EXISTING `create()` above, reusing its duplicate-code check
+   *  and audit logging rather than re-deriving any of it. Each row is created and audited
    *  independently: one bad row never blocks any other row.
    *
    *  The one thing this method does that `create()` doesn't: resolve the 'Community' template column —
@@ -297,7 +297,7 @@ export class PropertyService {
     const columns: ImportColumn<PropertyImportRow>[] = [
       { header: 'Community', field: 'community', required: true },
       { header: 'Name', field: 'name', required: true },
-      { header: 'Code', field: 'code', required: true },
+      { header: 'Code', field: 'propertyCode', required: true },
       { header: 'Property Type', field: 'propertyType' },
       { header: 'Number Of Floors', field: 'numberOfFloors' },
       { header: 'Status', field: 'status' },
@@ -314,7 +314,7 @@ export class PropertyService {
     ];
     const rows = await parseImportWorkbook<PropertyImportRow>(fileBuffer, fileName, mimeType, columns);
 
-    const resolveCommunity = createImportParentResolver(codeNameLookup('Community', this.dataSource.getRepository(Community)));
+    const resolveCommunity = createImportParentResolver(codeNameLookup('Community', this.dataSource.getRepository(Community), 'communityCode'));
 
     const failedRecords: ImportFailedRecord[] = [];
     const importedIds: number[] = [];
@@ -331,7 +331,7 @@ export class PropertyService {
       const dto = plainToInstance(CreatePropertyDto, {
         communityId: community.entity.id,
         name: row.values.name ?? undefined,
-        code: row.values.code ?? undefined,
+        propertyCode: row.values.propertyCode ?? undefined,
         propertyType: row.values.propertyType ?? undefined,
         numberOfFloors: row.values.numberOfFloors ?? undefined,
         status: row.values.status ?? undefined,

@@ -52,7 +52,6 @@ interface UnitImportRow {
   floorNumber: string;
   unitType: string;
   unitSize: string;
-  occupancyStatus: string;
   status: string;
   bedrooms: string;
   bathrooms: string;
@@ -65,6 +64,13 @@ interface UnitImportRow {
   amenities: string;
   description: string;
 }
+
+/** The unit code a source sent, EXACTLY as sent — undefined when it sent none (nothing, null, or only spaces). Only a sync carries one: no request DTO declares it and the global pipe forbids undeclared fields. */
+const sentUnitCode = (dto: object): string | undefined => {
+  const value = (dto as { unitCode?: unknown }).unitCode;
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined;
+};
+const UNIT_CODE_ALREADY_EXISTS = 'Unit code already exists';
 
 const UNIT_IMPORT_TRUE_VALUES = new Set(['true', 'yes', '1']);
 const UNIT_IMPORT_FALSE_VALUES = new Set(['false', 'no', '0']);
@@ -113,6 +119,12 @@ export class UnitService {
   async create(dto: CreateUnitDto, actorId?: number, actor?: Actor) {
     const property = await this.properties.findOneEntity(dto.propertyId);
 
+    // The unit code its source sent (units.unit_code) must be free.
+    const sentUnit = sentUnitCode(dto);
+    if (sentUnit !== undefined && (await this.units.findOne({ where: { unitCode: sentUnit }, withDeleted: true }))) { // a deleted unit keeps its code (unique index)
+      throw new ConflictException(`${UNIT_CODE_ALREADY_EXISTS}: ${sentUnit}`);
+    }
+
     const existing = await this.units.findOne({
       where: { unitNumber: dto.unitNumber, property: { id: dto.propertyId } },
     });
@@ -124,14 +136,15 @@ export class UnitService {
       const unit = manager.create(Unit, {
         ...dto,
         property,
-        occupancyStatus: dto.occupancyStatus ?? OccupancyStatus.VACANT,
+        // A new unit is NOT vacant: nobody has said whether anyone lives there, and CCB does not guess. It starts "Unknown / Not Registered" whatever the caller sent, and only a confirmed move-in or
+        // move-out (UnitOccupancyService) ever changes it — registering a customer, mapping one to the unit, or a source sync never does.
+        occupancyStatus: OccupancyStatus.UNKNOWN,
         status: dto.status ?? UnitStatus.ACTIVE,
         balcony: dto.balcony ?? false,
         parkingSpaces: dto.parkingSpaces ?? 0,
       });
+      // the unit code the source sent is stored by this insert exactly as sent; a unit whose source sent none has NO code (never a stand-in: not the unit number, not the provider's id)
       const saved = await manager.save(Unit, unit);
-      saved.businessCode = `UNT-${String(saved.id).padStart(6, '0')}`;
-      await manager.save(Unit, saved);
 
       await this.audit.record({
         moduleName: AUDIT_MODULE.UNITS,
@@ -160,12 +173,14 @@ export class UnitService {
       .select('COUNT(*)', 'total')
       .addSelect('SUM(CASE WHEN u.occupancy_status = :occupied THEN 1 ELSE 0 END)', 'occupied')
       .addSelect('SUM(CASE WHEN u.occupancy_status = :vacant THEN 1 ELSE 0 END)', 'vacant')
-      .setParameters({ occupied: OccupancyStatus.OCCUPIED, vacant: OccupancyStatus.VACANT })
-      .getRawOne<{ total: string; occupied: string | null; vacant: string | null }>();
+      .addSelect('SUM(CASE WHEN u.occupancy_status = :unknown THEN 1 ELSE 0 END)', 'unknown')
+      .setParameters({ occupied: OccupancyStatus.OCCUPIED, vacant: OccupancyStatus.VACANT, unknown: OccupancyStatus.UNKNOWN })
+      .getRawOne<{ total: string; occupied: string | null; vacant: string | null; unknown: string | null }>();
     return {
       totalUnits: Number(row?.total ?? 0),
       occupiedUnits: Number(row?.occupied ?? 0),
       vacantUnits: Number(row?.vacant ?? 0),
+      unknownUnits: Number(row?.unknown ?? 0),
     };
   }
 
@@ -174,7 +189,7 @@ export class UnitService {
 
     const qb = this.units
       .createQueryBuilder('u')
-      .select(['u.id', 'u.unitNumber', 'u.businessCode', 'u.floorNumber', 'u.unitType', 'u.unitSize', 'u.occupancyStatus', 'u.status', 'u.createdAt'])
+      .select(['u.id', 'u.unitNumber', 'u.unitCode', 'u.floorNumber', 'u.unitType', 'u.unitSize', 'u.occupancyStatus', 'u.status', 'u.createdAt'])
       .leftJoin('u.property', 'property')
       .addSelect(['property.id', 'property.name'])
       .leftJoin('property.community', 'community')
@@ -193,7 +208,7 @@ export class UnitService {
     const items: UnitListDto[] = result.items.map((u: any) => ({
       id: u.id,
       unitNumber: u.unitNumber,
-      businessCode: u.businessCode ?? null,
+      unitCode: u.unitCode ?? null,
       floorNumber: u.floorNumber,
       unitType: u.unitType,
       unitSize: u.unitSize != null ? Number(u.unitSize) : null,
@@ -221,7 +236,7 @@ export class UnitService {
     return {
       id: unit.id,
       unitNumber: unit.unitNumber,
-      businessCode: unit.businessCode ?? null,
+      unitCode: unit.unitCode ?? null,
       floorNumber: unit.floorNumber,
       unitType: unit.unitType,
       unitSize: unit.unitSize != null ? Number(unit.unitSize) : null,
@@ -236,15 +251,15 @@ export class UnitService {
       ownerId: unit.ownerId ?? null,
       tenantId: unit.tenantId ?? null,
       subMeterId: unit.subMeter?.id ?? null,
-      subMeterCode: unit.subMeter?.businessCode ?? null,
+      subMeterCode: unit.subMeter?.subMeterCode ?? null,
       masterMeterId: unit.subMeter?.masterMeter?.id ?? null,
-      masterMeterCode: unit.subMeter?.masterMeter?.businessCode ?? null,
+      masterMeterCode: unit.subMeter?.masterMeter?.masterMeterCode ?? null,
       amenities: unit.amenities ?? null,
       description: unit.description ?? null,
       createdDate: unit.createdAt?.toISOString() ?? '',
       propertyId: unit.property.id,
       propertyName: unit.property.name,
-      propertyCode: unit.property.code,
+      propertyCode: unit.property.propertyCode,
       communityId: unit.property.community.id,
       communityName: unit.property.community.name,
       customers,
@@ -272,7 +287,7 @@ export class UnitService {
       subMeter: unit.subMeter
         ? {
             id: unit.subMeter.id,
-            businessCode: unit.subMeter.businessCode ?? null,
+            subMeterCode: unit.subMeter.subMeterCode ?? null,
             status: unit.subMeter.status,
             floor: unit.subMeter.floor ?? null,
             meterMake: unit.subMeter.meterMake ?? null,
@@ -283,7 +298,7 @@ export class UnitService {
       masterMeter: unit.subMeter?.masterMeter
         ? {
             id: unit.subMeter.masterMeter.id,
-            businessCode: unit.subMeter.masterMeter.businessCode ?? null,
+            masterMeterCode: unit.subMeter.masterMeter.masterMeterCode ?? null,
             status: unit.subMeter.masterMeter.status,
           }
         : null,
@@ -325,15 +340,24 @@ export class UnitService {
     });
     if (!unit) throw new NotFoundException(ERROR_MESSAGES.UNIT_NOT_FOUND);
 
-    if (dto.propertyId && dto.propertyId !== unit.property?.id) {
-      unit.property = await this.properties.findOneEntity(dto.propertyId);
+    // the unit code a source sent (units.unit_code) must be free
+    const sentUnit = sentUnitCode(dto);
+    if (sentUnit !== undefined && sentUnit !== unit.unitCode) {
+      const taken = await this.units.findOne({ where: { unitCode: sentUnit }, withDeleted: true }); // a deleted unit keeps its code (unique index)
+      if (taken && taken.id !== id) throw new ConflictException(`${UNIT_CODE_ALREADY_EXISTS}: ${sentUnit}`);
+    }
+
+    const reparenting = Boolean(dto.propertyId && dto.propertyId !== unit.property?.id);
+    if (reparenting) {
+      unit.property = await this.properties.findOneEntity(dto.propertyId as number);
     }
 
     const targetPropertyId = dto.propertyId ?? unit.property?.id;
 
-    if (dto.unitNumber && dto.unitNumber !== unit.unitNumber) {
+    // The number must stay free in the property the unit will be IN: when it is renamed, and also when it is moved to another property under the number it already has.
+    if ((dto.unitNumber && dto.unitNumber !== unit.unitNumber) || reparenting) {
       const exists = await this.units.findOne({
-        where: { unitNumber: dto.unitNumber, property: { id: targetPropertyId } },
+        where: { unitNumber: dto.unitNumber ?? unit.unitNumber, property: { id: targetPropertyId } },
       });
       if (exists && exists.id !== id) {
         throw new ConflictException(ERROR_MESSAGES.UNIT_NUMBER_ALREADY_EXISTS);
@@ -348,7 +372,10 @@ export class UnitService {
       status: unit.status,
     };
 
-    Object.assign(unit, dto);
+    // Occupancy is never taken from an update: only a confirmed move-in / move-out changes it (UnitOccupancyService). A stray value in the payload is dropped, not applied.
+    const { occupancyStatus: _ignoredOccupancy, ...safeDto } = dto as UpdateUnitDto & { occupancyStatus?: unknown };
+    void _ignoredOccupancy;
+    Object.assign(unit, safeDto);
     // Unlike Community/Property, Unit has no dedicated status-update endpoint (verified —
     // status travels only through this general update() path), so there is no alternative place to record
     // "who manually set this" other than here, and only when the caller actually touched it.
@@ -382,7 +409,7 @@ export class UnitService {
   /** Phase 4 ("Client Data Management") bulk import — mirrors CommunityService.importCommunities() (see
    *  its own doc comment for the full reasoning): `parseImportWorkbook` only does the mechanical xlsx
    *  parsing, and every row's actual validation and creation goes through the EXISTING `create()` above —
-   *  reusing its property-existence check, duplicate unit-number check, business-code generation, and
+   *  reusing its property-existence check, duplicate unit-number check, and
    *  audit logging, not re-deriving any of it. The one piece of logic genuinely new here (beyond
    *  `plainToInstance` + `validate()`) is resolving the template's "Property" column — a name or code,
    *  since a spreadsheet can't carry a numeric FK — to the `propertyId` CreateUnitDto needs; `create()`
@@ -391,7 +418,7 @@ export class UnitService {
    *  a duplicate unit number) never blocks any other row.
    *
    *  The Property column resolves through the shared createImportParentResolver (bulk-import.util.ts): by
-   *  Property.code first (globally unique), else by Property.name only when exactly one Property carries it.
+   *  Property.propertyCode first (globally unique), else by Property.name only when exactly one Property carries it.
    *  Property names repeat across Communities ("Tower A"), so an ambiguous name fails the row and asks for
    *  the code — a unit is never attached to a guessed Property. */
   async importUnits(fileBuffer: Buffer, fileName: string, mimeType: string | undefined, actorId?: number): Promise<ImportSummary> {
@@ -402,7 +429,6 @@ export class UnitService {
       { header: 'Floor Number', field: 'floorNumber', required: true },
       { header: 'Unit Type', field: 'unitType', required: true },
       { header: 'Unit Size', field: 'unitSize' },
-      { header: 'Occupancy Status', field: 'occupancyStatus' },
       { header: 'Status', field: 'status' },
       { header: 'Bedrooms', field: 'bedrooms' },
       { header: 'Bathrooms', field: 'bathrooms' },
@@ -420,7 +446,7 @@ export class UnitService {
     const failedRecords: ImportFailedRecord[] = [];
     const importedIds: number[] = [];
 
-    const resolveProperty = createImportParentResolver(codeNameLookup('Property', this.propertiesRepo));
+    const resolveProperty = createImportParentResolver(codeNameLookup('Property', this.propertiesRepo, 'propertyCode'));
 
     for (const row of rows) {
       const property = await resolveProperty(row.values.property);
@@ -435,7 +461,6 @@ export class UnitService {
         floorNumber: row.values.floorNumber ?? undefined,
         unitType: row.values.unitType ?? undefined,
         unitSize: row.values.unitSize ?? undefined,
-        occupancyStatus: row.values.occupancyStatus ?? undefined,
         status: row.values.status ?? undefined,
         bedrooms: row.values.bedrooms ?? undefined,
         bathrooms: row.values.bathrooms ?? undefined,

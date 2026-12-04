@@ -5,8 +5,7 @@ import { PropertyStatus, PropertyType } from '../entities/property.entity';
 export class PropertyListDto {
   @ApiProperty() id!: number;
   @ApiProperty() name!: string;
-  @ApiProperty() code!: string;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiProperty({ description: "The property's code (properties.property_code; what a provider sends as `propertyCode`)." }) propertyCode!: string;
   @ApiProperty({ enum: PropertyType }) propertyType!: PropertyType;
   @ApiProperty() numberOfFloors!: number;
   @ApiProperty() totalUnits!: number;
@@ -40,8 +39,7 @@ export class PropertyUnitDto {
 export class PropertyDetailDto {
   @ApiProperty() id!: number;
   @ApiProperty() name!: string;
-  @ApiProperty() code!: string;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiProperty({ description: "The property's code (properties.property_code; what a provider sends as `propertyCode`)." }) propertyCode!: string;
   @ApiProperty({ enum: PropertyType }) propertyType!: PropertyType;
   @ApiProperty() numberOfFloors!: number;
   @ApiProperty({ enum: PropertyStatus }) status!: PropertyStatus;
@@ -63,6 +61,7 @@ export class PropertyDetailDto {
   @ApiProperty() commercialUnits!: number;
   @ApiProperty() occupiedUnits!: number;
   @ApiProperty() vacantUnits!: number;
+  @ApiProperty({ description: 'Units whose occupancy nobody has confirmed (Unknown / Not Registered).' }) unknownUnits!: number;
   @ApiProperty() totalSubMeters!: number;
   @ApiProperty() mappedMeters!: number;
   @ApiProperty() unmappedMeters!: number;

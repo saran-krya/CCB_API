@@ -12,15 +12,28 @@ import { Column, Entity, PrimaryColumn } from 'typeorm';
  * `sourceId` is the primary key (not a separate auto-increment id): at most one row can ever exist per
  * source, by construction, and claiming the lock is a single `INSERT` whose success or
  * `ER_DUP_ENTRY` failure IS the atomic decision — no separate read-then-write.
+ *
+ * A run that is alive keeps `heartbeatAt` fresh; a lock whose heartbeat has stopped is abandoned (the process that held it died) and may be taken over — after minutes, not after the hour a fixed
+ * `lockedAt` age needed. The takeover marks the execution that was running as failed ("interrupted"), so it never stays "running" for ever.
  */
 @Entity('sync_source_locks')
 export class SyncSourceLock {
   @PrimaryColumn({ name: 'source_id' })
   sourceId!: number;
 
-  /** When this lock was claimed (or last reclaimed from a stale holder) — used to detect and recover from a
-   *  lock orphaned by a crashed process (see `STALE_LOCK_MS` in sync-orchestrator.service.ts), not for any
-   *  other purpose. */
+  /** When this lock was claimed (or last reclaimed from a stale holder). */
   @Column({ name: 'locked_at', type: 'datetime', precision: 6 })
   lockedAt!: Date;
+
+  /** The last moment the holder said it was still working. NULL on a lock written before heartbeats existed: `lockedAt` then stands in for it. */
+  @Column({ name: 'heartbeat_at', type: 'datetime', precision: 6, nullable: true })
+  heartbeatAt!: Date | null;
+
+  /** The execution that holds the lock, once it exists (set right after the execution row is created). */
+  @Column({ name: 'execution_id', type: 'int', nullable: true })
+  executionId!: number | null;
+
+  /** Which process holds it (host and process id), for the diagnosis of a stuck lock. */
+  @Column({ name: 'owner', type: 'varchar', length: 80, nullable: true })
+  owner!: string | null;
 }

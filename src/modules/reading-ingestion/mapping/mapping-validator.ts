@@ -1,6 +1,6 @@
 import { isValidDateFormat, isValidTimeZone } from './date-parser';
 import { isSafeRegex } from './field-mapper';
-import { FieldRule, MappingConfig, MappingIssue, METER_KEY_STRATEGIES, PAYLOAD_FORMATS, TransformStep } from './mapping.types';
+import { currentMeterKeyStrategy, FieldRule, MappingConfig, MappingIssue, METER_KEY_STRATEGIES, PAYLOAD_FORMATS, TransformStep } from './mapping.types';
 import { isValidPath, parsePath } from './safe-path';
 import { buildConversionTable } from './unit-normalization';
 
@@ -28,7 +28,7 @@ export function standardFileMapping(options: { strict: boolean; format?: 'csv' |
       value: { from: 'reading_value' },
       unit: { from: 'unit' },
     },
-    meterKey: { strategy: 'business_code' },
+    meterKey: { strategy: 'sub_meter_code' },
     date: { format: 'YYYY-MM-DD', timezone: 'Asia/Dubai', pick: 'only' },
     value: { semantics: 'cumulative_register', decimalSeparator: '.' },
     units: { mode: options.strict ? 'strict' : 'passthrough', conversions: {} },
@@ -182,8 +182,9 @@ export function validateMapping(input: unknown, options: { allowPassthrough: boo
   const meterKey = isRecord(input.meterKey) ? input.meterKey : {};
   if (input.meterKey !== undefined && !isRecord(input.meterKey)) issues.push({ path: '$.meterKey', message: 'must be { "strategy": … }.' });
   onlyKeys(meterKey, ['strategy'], '$.meterKey', issues);
-  const strategy = (meterKey.strategy as string | undefined) ?? 'business_code';
-  if (!METER_KEY_STRATEGIES.includes(strategy as never)) issues.push({ path: '$.meterKey.strategy', message: `must be one of ${METER_KEY_STRATEGIES.join(', ')}.` });
+  // a saved source may still say `business_code` (the sub meter code's old name): it is read as `sub_meter_code`, and written back that way
+  const strategy = meterKey.strategy === undefined ? 'sub_meter_code' : currentMeterKeyStrategy(meterKey.strategy);
+  if (!strategy) issues.push({ path: '$.meterKey.strategy', message: `must be one of ${METER_KEY_STRATEGIES.join(', ')}.` });
 
   const date = isRecord(input.date) ? input.date : null;
   if (!date) issues.push({ path: '$.date', message: 'is required: { "format", "timezone" }.' });

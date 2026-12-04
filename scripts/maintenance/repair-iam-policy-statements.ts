@@ -9,8 +9,8 @@
  *     resource — such a code can never be granted through the API (IamService.validateStatements rejects
  *     it), so it is either corruption or a retired code, and it grants nothing;
  *   - if valid codes remain, the statement keeps them; if none remain, the (now empty) statement is deleted.
- * It never touches a code the catalog allows — including IMPORT_CENTER_VIEW, whose problem was an inactive
- * action flag, repaired by migration 1793800000000 — and never changes which policies are attached to which
+ * It never touches a code the catalog allows — including one whose only problem was an inactive action
+ * flag (migration 1793800000000 repaired such a row) — and never changes which policies are attached to which
  * roles. A policy left with no statements is only REPORTED (name and id) for a person to rename or delete in
  * the Policy editor; its name (for example "RENAME ME (original name lost…)") is left as the visible flag.
  *

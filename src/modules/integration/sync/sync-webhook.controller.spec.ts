@@ -1,10 +1,12 @@
-import { BadRequestException, Logger, RawBodyRequest, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Logger, RawBodyRequest, UnauthorizedException } from '@nestjs/common';
 import type { Request } from 'express';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { SyncWebhookController } from './sync-webhook.controller';
 import { MappedEntityType } from '../entities/entity-source-mapping.entity';
 import { WebhookEventStatus } from '../entities/webhook-event.entity';
 import { encryptSecret } from '../../../common/utils/encryption.util';
+import { ProviderProfileRegistry } from '../provider-profile/provider-profile.registry';
+import { webhookSignature } from './webhook-signature.util';
 
 /**
  * Phase 2's inbound webhook endpoint (see the controller's own doc comment for why it is `@Public()` —
@@ -29,14 +31,21 @@ describe('SyncWebhookController — Phase 2 inbound webhook endpoint', () => {
   const ENTITY_TYPE = MappedEntityType.PROPERTY;
   const SECRET = 'whsec_test_only_1f8f7c3e9a';
 
+  let originalLegacy: string | undefined;
+
   beforeAll(() => {
     originalKey = process.env.ENCRYPTION_KEY;
     process.env.ENCRYPTION_KEY = Buffer.alloc(32, 3).toString('base64');
+    // The tests of the original behaviour below sign the original way (the raw body alone), which is accepted only while this switch is on; the version-2 block at the end turns it off.
+    originalLegacy = process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE;
+    process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE = 'true';
   });
 
   afterAll(() => {
     if (originalKey === undefined) delete process.env.ENCRYPTION_KEY;
     else process.env.ENCRYPTION_KEY = originalKey;
+    if (originalLegacy === undefined) delete process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE;
+    else process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE = originalLegacy;
   });
 
   beforeEach(() => {
@@ -53,7 +62,7 @@ describe('SyncWebhookController — Phase 2 inbound webhook endpoint', () => {
       create: jest.fn((entity) => entity),
     };
     orchestrator = { processWebhookEvent: jest.fn() };
-    controller = new SyncWebhookController(sourcesRepo as never, webhookEventsRepo as never, orchestrator as never);
+    controller = new SyncWebhookController(sourcesRepo as never, webhookEventsRepo as never, orchestrator as never, new ProviderProfileRegistry());
   });
 
   /** A real, correctly-encrypted source row — the only way to produce a genuine HMAC signature is to go
@@ -80,6 +89,45 @@ describe('SyncWebhookController — Phase 2 inbound webhook endpoint', () => {
   function req(rawBody: Buffer): RawBodyRequest<Request> {
     return { rawBody } as unknown as RawBodyRequest<Request>;
   }
+
+  describe('provider profiles — a source whose provider cannot run accepts no delivery', () => {
+    it.each([
+      ['a planned provider', 'salesforce_crm', null],
+      ['an unknown provider', 'acme_pms', null],
+      ['a profile version the registry does not hold', 'custom_pms', 9],
+    ])('answers a correctly signed delivery for %s with the same uniform 401, stores no event and calls nothing', async (_label, providerKey, profileVersion) => {
+      const { payload, rawBody, signature } = buildSignedRequest(SECRET);
+      sourcesRepo.findOne.mockResolvedValue(enabledSource(SECRET, { providerKey, profileVersion }));
+
+      const error = await controller.handleWebhook(SOURCE_ID_PARAM, ENTITY_TYPE, 'evt-profile', signature, req(rawBody), payload).catch((e) => e);
+
+      expect(error).toBeInstanceOf(UnauthorizedException);
+      // the very answer of a source that does not exist or is disabled: a sender learns nothing about the source or its provider
+      expect((error as UnauthorizedException).message).toBe('Unable to process this webhook.');
+      expect((error as UnauthorizedException).getStatus()).toBe(401);
+      expect(webhookEventsRepo.save).not.toHaveBeenCalled();
+      expect(orchestrator.processWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('reads the provider of the source it is asked about', async () => {
+      sourcesRepo.findOne.mockResolvedValue(null);
+      await controller.handleWebhook(SOURCE_ID_PARAM, ENTITY_TYPE, 'evt-1', 'deadbeef', req(Buffer.from('{}')), {}).catch(() => undefined);
+      expect(sourcesRepo.findOne).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ sourceType: true, providerKey: true, profileVersion: true }) }));
+    });
+
+    it.each([
+      ['a system-category provider', { providerKey: 'custom_pms', profileVersion: 1 }],
+      ['the default provider', { providerKey: 'generic_rest_api', profileVersion: null }],
+      ['a source that predates provider profiles', { providerKey: null, profileVersion: null }],
+    ])('still accepts a signed delivery for %s', async (_label, binding) => {
+      const { payload, rawBody, signature } = buildSignedRequest(SECRET);
+      sourcesRepo.findOne.mockResolvedValue(enabledSource(SECRET, binding));
+      orchestrator.processWebhookEvent.mockResolvedValue({ id: 77 });
+
+      await expect(controller.handleWebhook(SOURCE_ID_PARAM, ENTITY_TYPE, 'evt-ok', signature, req(rawBody), payload)).resolves.toEqual({ status: 'processed', executionId: 77 });
+      expect(orchestrator.processWebhookEvent).toHaveBeenCalledTimes(1);
+    });
+  });
 
   describe('entity type validation', () => {
     it('throws BadRequestException for an entity type that is not a MappedEntityType value, and never even looks up the source', async () => {
@@ -287,7 +335,7 @@ describe('SyncWebhookController — Phase 2 inbound webhook endpoint', () => {
     it('returns a duplicate status and does NOT call orchestrator.processWebhookEvent when (source, externalEventId) was already recorded', async () => {
       const { payload, rawBody, signature } = buildSignedRequest(SECRET);
       sourcesRepo.findOne.mockResolvedValue(enabledSource(SECRET));
-      webhookEventsRepo.findOne.mockResolvedValue({ id: 5, externalEventId: 'evt-dup', source: { id: SOURCE_ID } });
+      webhookEventsRepo.findOne.mockResolvedValue({ id: 5, externalEventId: 'evt-dup', source: { id: SOURCE_ID }, payloadHash: createHash('sha256').update(rawBody).digest('hex') });
 
       const result = await controller.handleWebhook(SOURCE_ID_PARAM, ENTITY_TYPE, 'evt-dup', signature, req(rawBody), payload);
 
@@ -345,4 +393,158 @@ describe('SyncWebhookController — Phase 2 inbound webhook endpoint', () => {
       expect(finalSaveArg.processedAt).toBeInstanceOf(Date);
     });
   });
+
+  describe('version 2 signature — event id and timestamp are signed, a captured delivery cannot be replayed', () => {
+    const nowSeconds = (): string => String(Math.floor(Date.now() / 1000));
+    const v2 = (rawBody: Buffer, eventId: string, timestamp: string = nowSeconds(), secret: string = SECRET) => ({ timestamp, signature: webhookSignature(secret, timestamp, eventId, rawBody) });
+    const GENERIC_401 = 'Unable to process this webhook.';
+
+    beforeEach(() => {
+      delete process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE; // the default: only version 2
+      delete process.env.WEBHOOK_TOLERANCE_SECONDS;
+      sourcesRepo.findOne.mockResolvedValue(enabledSource(SECRET));
+      webhookEventsRepo.findOne.mockResolvedValue(null);
+      orchestrator.processWebhookEvent.mockResolvedValue({ id: 901 });
+    });
+    afterEach(() => {
+      process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE = 'true'; // back to what the rest of the file expects
+      delete process.env.WEBHOOK_TOLERANCE_SECONDS;
+    });
+
+    const deliver = (rawBody: Buffer, payload: Record<string, unknown>, eventId: string, signature: string, timestamp?: string) =>
+      controller.handleWebhook(SOURCE_ID_PARAM, ENTITY_TYPE, eventId, signature, req(rawBody), payload, timestamp);
+
+    it('accepts a delivery signed over the timestamp, the event id and the exact bytes, and records the sender\'s timestamp', async () => {
+      const payload = { id: 'p-1', fields: { name: 'Tower' } };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const { timestamp, signature } = v2(rawBody, 'evt-v2');
+
+      await expect(deliver(rawBody, payload, 'evt-v2', signature, timestamp)).resolves.toEqual({ status: 'processed', executionId: 901 });
+
+      const received = webhookEventsRepo.create.mock.calls[0][0];
+      expect(received.eventTimestamp).toBeInstanceOf(Date);
+      expect(Math.abs((received.eventTimestamp as Date).getTime() - Number(timestamp) * 1000)).toBeLessThan(1000);
+    });
+
+    it('accepts a millisecond or an ISO 8601 timestamp as well as seconds', async () => {
+      const payload = { id: 'p-1', fields: {} };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      for (const [index, timestamp] of [String(Date.now()), new Date().toISOString()].entries()) {
+        const eventId = `evt-ts-${index}`;
+        const { signature } = v2(rawBody, eventId, timestamp);
+        await expect(deliver(rawBody, payload, eventId, signature, timestamp)).resolves.toMatchObject({ status: 'processed' });
+      }
+    });
+
+    it('refuses a delivery with no timestamp — the legacy signature (the body alone) is off unless WEBHOOK_ALLOW_LEGACY_SIGNATURE=true', async () => {
+      const { payload, rawBody, signature } = buildSignedRequest(SECRET);
+      const error = await deliver(rawBody, payload, 'evt-legacy', signature).catch((e) => e);
+      expect(error).toBeInstanceOf(UnauthorizedException);
+      expect(error.message).toBe(GENERIC_401);
+      expect(orchestrator.processWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('still accepts the legacy signature when the switch is on, and says so in the log', async () => {
+      process.env.WEBHOOK_ALLOW_LEGACY_SIGNATURE = 'true';
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const { payload, rawBody, signature } = buildSignedRequest(SECRET);
+      await expect(deliver(rawBody, payload, 'evt-legacy-on', signature)).resolves.toMatchObject({ status: 'processed' });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('legacy signature'));
+      warn.mockRestore();
+    });
+
+    it('refuses a captured delivery replayed under a NEW event id: the id is inside the signature, so a new one breaks it', async () => {
+      const payload = { id: 'p-1', fields: { name: 'Tower' } };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const captured = v2(rawBody, 'evt-original');
+
+      const error = await deliver(rawBody, payload, 'evt-replayed-as-new', captured.signature, captured.timestamp).catch((e) => e);
+
+      expect(error).toBeInstanceOf(UnauthorizedException);
+      expect(error.message).toBe(GENERIC_401);
+      expect(orchestrator.processWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a genuine delivery whose timestamp is outside the window (stale or far in the future), with the same answer as a forged one', async () => {
+      const payload = { id: 'p-1', fields: {} };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const tenMinutesAgo = String(Math.floor(Date.now() / 1000) - 600);
+      const anHourAhead = String(Math.floor(Date.now() / 1000) + 3600);
+      for (const timestamp of [tenMinutesAgo, anHourAhead]) {
+        const { signature } = v2(rawBody, 'evt-window', timestamp);
+        const error = await deliver(rawBody, payload, 'evt-window', signature, timestamp).catch((e) => e);
+        expect(error).toBeInstanceOf(UnauthorizedException);
+        expect(error.message).toBe(GENERIC_401);
+      }
+      expect(orchestrator.processWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('lets the window be widened by WEBHOOK_TOLERANCE_SECONDS (a sender whose clock drifts), within sensible bounds', async () => {
+      const payload = { id: 'p-1', fields: {} };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const tenMinutesAgo = String(Math.floor(Date.now() / 1000) - 600);
+      const { signature } = v2(rawBody, 'evt-wide', tenMinutesAgo);
+      process.env.WEBHOOK_TOLERANCE_SECONDS = '900';
+      await expect(deliver(rawBody, payload, 'evt-wide', signature, tenMinutesAgo)).resolves.toMatchObject({ status: 'processed' });
+      process.env.WEBHOOK_TOLERANCE_SECONDS = '5'; // below the minimum: ignored, the default five minutes applies
+      const { signature: second } = v2(rawBody, 'evt-narrow', tenMinutesAgo);
+      await expect(deliver(rawBody, payload, 'evt-narrow', second, tenMinutesAgo)).rejects.toThrow(UnauthorizedException);
+    });
+
+    it.each(['yesterday', '12345', '2026-13-45T99:00:00Z', '1e12'])('refuses a timestamp that is not one (%s)', async (timestamp) => {
+      const payload = { id: 'p-1', fields: {} };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const { signature } = v2(rawBody, 'evt-bad-ts', timestamp);
+      await expect(deliver(rawBody, payload, 'evt-bad-ts', signature, timestamp)).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('refuses a signature made with the wrong secret, or over a different body, with the one answer', async () => {
+      const payload = { id: 'p-1', fields: {} };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const wrongSecret = v2(rawBody, 'evt-x', undefined, 'someone-elses-secret');
+      const otherBody = v2(Buffer.from(JSON.stringify({ id: 'p-2' })), 'evt-x');
+      for (const bad of [wrongSecret, otherBody]) {
+        const error = await deliver(rawBody, payload, 'evt-x', bad.signature, bad.timestamp).catch((e) => e);
+        expect(error).toBeInstanceOf(UnauthorizedException);
+        expect(error.message).toBe(GENERIC_401);
+      }
+    });
+
+    it('answers a repeat of the same event with the same body as a duplicate — nothing is processed twice', async () => {
+      const payload = { id: 'p-1', fields: { name: 'Tower' } };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const { timestamp, signature } = v2(rawBody, 'evt-twice');
+      webhookEventsRepo.findOne.mockResolvedValue({ id: 5, externalEventId: 'evt-twice', payloadHash: createHash('sha256').update(rawBody).digest('hex') });
+
+      await expect(deliver(rawBody, payload, 'evt-twice', signature, timestamp)).resolves.toMatchObject({ status: 'duplicate' });
+      expect(orchestrator.processWebhookEvent).not.toHaveBeenCalled();
+    });
+
+    it('refuses — and does not process — the same event id arriving with a DIFFERENT, genuinely signed body', async () => {
+      const first = Buffer.from(JSON.stringify({ id: 'p-1', fields: { name: 'Tower' } }));
+      const changed = { id: 'p-1', fields: { name: 'Tower (changed)' } };
+      const changedRaw = Buffer.from(JSON.stringify(changed));
+      const { timestamp, signature } = v2(changedRaw, 'evt-reused');
+      webhookEventsRepo.findOne.mockResolvedValue({ id: 5, externalEventId: 'evt-reused', payloadHash: createHash('sha256').update(first).digest('hex') });
+
+      await expect(deliver(changedRaw, changed, 'evt-reused', signature, timestamp)).rejects.toThrow(ConflictException);
+      await expect(deliver(changedRaw, changed, 'evt-reused', signature, timestamp)).rejects.toThrow(/different payload/);
+      expect(orchestrator.processWebhookEvent).not.toHaveBeenCalled();
+      expect(webhookEventsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('never puts the secret or the signature into the log when it refuses', async () => {
+      const debug = jest.spyOn(Logger.prototype, 'debug').mockImplementation(() => undefined);
+      const payload = { id: 'p-1', fields: {} };
+      const rawBody = Buffer.from(JSON.stringify(payload));
+      const { timestamp, signature } = v2(rawBody, 'evt-log', undefined, 'wrong-secret');
+      await deliver(rawBody, payload, 'evt-log', signature, timestamp).catch(() => undefined);
+      const logged = debug.mock.calls.map((call) => String(call[0])).join('\n');
+      expect(logged).toMatch(/rejected: bad_signature/);
+      expect(logged).not.toContain(SECRET);
+      expect(logged).not.toContain(signature);
+      debug.mockRestore();
+    });
+  });
+
 });

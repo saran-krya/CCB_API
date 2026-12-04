@@ -54,6 +54,8 @@ export interface FileRecordView {
   /** The SFTP file log row behind the record: its readings can be opened (`sourceFileId`). */
   sftpFileId: number | null;
   batchId: number | null;
+  /** Only a batch: its raw payload was deleted by the source's retention policy, so it can no longer be run again. Null for everything else. */
+  purged: boolean | null;
 }
 
 export interface FilesPageView {
@@ -229,6 +231,7 @@ export class ReadingFilesService {
       details: { transport: 'sftp', ...(item.moved_to_folder ? { movedTo: item.moved_to_folder } : {}) },
       sftpFileId: item.id,
       batchId: null,
+      purged: null,
     };
   }
 
@@ -259,6 +262,7 @@ export class ReadingFilesService {
       details: businessSourceRefs(p.sourceRefs),
       sftpFileId: null,
       batchId: p.id,
+      purged: p.purgedAt !== null && p.purgedAt !== undefined,
     };
   }
 

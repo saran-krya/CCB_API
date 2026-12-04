@@ -39,7 +39,7 @@ import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants'
  *  `plainToInstance` + `validate()` before ever reaching `create()`. */
 interface CommunityImportRow {
   name: string;
-  code: string;
+  communityCode: string;
   status: string;
   description: string;
   location: string;
@@ -72,7 +72,8 @@ export class CommunityService {
           COUNT(DISTINCT p.id) AS totalProperties,
           COUNT(DISTINCT u.id) AS totalUnits,
           SUM(CASE WHEN u.occupancy_status = 'occupied' THEN 1 ELSE 0 END) AS occupiedUnits,
-          SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacantUnits
+          SUM(CASE WHEN u.occupancy_status = 'vacant' THEN 1 ELSE 0 END) AS vacantUnits,
+          SUM(CASE WHEN u.occupancy_status = 'unknown' THEN 1 ELSE 0 END) AS unknownUnits
         FROM properties p
         LEFT JOIN units u ON u.property_id = p.id AND u.deleted_at IS NULL
         WHERE p.deleted_at IS NULL
@@ -86,6 +87,7 @@ export class CommunityService {
       totalUnits: Number(row.totalUnits ?? 0),
       occupiedUnits: Number(row.occupiedUnits ?? 0),
       vacantUnits: Number(row.vacantUnits ?? 0),
+      unknownUnits: Number(row.unknownUnits ?? 0),
     };
   }
 
@@ -99,12 +101,13 @@ export class CommunityService {
   ) {
     const isBulk = Array.isArray(dto);
     const payload = isBulk ? dto : [dto];
-    const codes = payload.map((x) => x.code);
+    const codes = payload.map((x) => x.communityCode);
 
-    const existing = await this.communities.find({ where: { code: In(codes) } });
+    // a deleted community keeps its code (unique index), so it counts as taken
+    const existing = await this.communities.find({ where: { communityCode: In(codes) }, withDeleted: true });
     if (existing.length) {
       throw new ConflictException(
-        `Community code already exists: ${existing.map((x) => x.code).join(', ')}`,
+        `Community code already exists: ${existing.map((x) => x.communityCode).join(', ')}`,
       );
     }
 
@@ -118,18 +121,13 @@ export class CommunityService {
       );
       const saved = await manager.save(Community, entities);
 
-      for (const c of saved) {
-        c.businessCode = `COM-${String(c.id).padStart(6, '0')}`;
-      }
-      await manager.save(Community, saved);
-
       await Promise.all(
         saved.map((c) =>
           this.audit.record({
             moduleName: AUDIT_MODULE.COMMUNITIES,
             entityId: c.id,
             action: AUDIT_ACTION.CREATE,
-            newValue: { name: c.name, code: c.code, status: c.status },
+            newValue: { name: c.name, communityCode: c.communityCode, status: c.status },
             performedBy: actorId,
           }, undefined, actor),
         ),
@@ -145,7 +143,7 @@ export class CommunityService {
     const qb = this.communities
       .createQueryBuilder('c')
       .select([
-        'c.id', 'c.name', 'c.code', 'c.businessCode', 'c.status',
+        'c.id', 'c.name', 'c.communityCode', 'c.status',
         'c.location', 'c.city', 'c.state', 'c.country', 'c.createdAt',
       ])
       .loadRelationCountAndMap('c.totalProperties', 'c.properties', 'p', (sub) =>
@@ -177,8 +175,7 @@ export class CommunityService {
     const items: CommunityListDto[] = result.items.map((c: any) => ({
       id: c.id,
       name: c.name,
-      code: c.code,
-      businessCode: c.businessCode ?? null,
+      communityCode: c.communityCode,
       location: c.location ?? null,
       totalProperties: c.totalProperties ?? 0,
       totalUnits: totalUnitsMap[c.id] ?? 0,
@@ -198,7 +195,7 @@ export class CommunityService {
     const [properties, statsRows] = await Promise.all([
       this.properties.find({
         where: { community: { id } },
-        select: { id: true, name: true, code: true, propertyType: true, numberOfFloors: true, status: true },
+        select: { id: true, name: true, propertyCode: true, propertyType: true, numberOfFloors: true, status: true },
         order: { createdAt: SORT_ORDER.DESC },
       }),
       this.dataSource.query<any[]>(
@@ -208,7 +205,8 @@ export class CommunityService {
           SUM(CASE WHEN u.unit_type IN ('apartment','studio') THEN 1 ELSE 0 END)     AS residentialUnits,
           SUM(CASE WHEN u.unit_type IN ('office','shop','garage') THEN 1 ELSE 0 END) AS commercialUnits,
           SUM(CASE WHEN u.occupancy_status = 'occupied' THEN 1 ELSE 0 END)           AS occupiedUnits,
-          SUM(CASE WHEN u.occupancy_status = 'vacant'   THEN 1 ELSE 0 END)           AS vacantUnits
+          SUM(CASE WHEN u.occupancy_status = 'vacant'   THEN 1 ELSE 0 END)           AS vacantUnits,
+          SUM(CASE WHEN u.occupancy_status = 'unknown'  THEN 1 ELSE 0 END)           AS unknownUnits
         FROM properties p
         LEFT JOIN units u ON u.property_id = p.id AND u.deleted_at IS NULL
         WHERE p.community_id = ? AND p.deleted_at IS NULL
@@ -233,8 +231,7 @@ export class CommunityService {
     return {
       id: community.id,
       name: community.name,
-      code: community.code,
-      businessCode: community.businessCode ?? null,
+      communityCode: community.communityCode,
       status: community.status,
       description: community.description ?? null,
       createdDate: community.createdAt?.toISOString() ?? '',
@@ -253,6 +250,7 @@ export class CommunityService {
       commercialUnits: Number(row.commercialUnits ?? 0),
       occupiedUnits: Number(row.occupiedUnits ?? 0),
       vacantUnits: Number(row.vacantUnits ?? 0),
+      unknownUnits: Number(row.unknownUnits ?? 0),
       totalMasterMeters: 0,
       totalSubMeters: 0,
       mappedMeters: 0,
@@ -260,7 +258,7 @@ export class CommunityService {
       properties: properties.map((p) => ({
         id: p.id,
         name: p.name,
-        code: p.code,
+        propertyCode: p.propertyCode,
         propertyType: p.propertyType,
         numberOfFloors: p.numberOfFloors,
         status: p.status,
@@ -275,12 +273,13 @@ export class CommunityService {
   async update(id: number, dto: UpdateCommunityDto, actorId?: number, actor?: Actor) {
     const community = await this.findOneEntity(id);
 
-    if (dto.code && dto.code !== community.code) {
-      const exists = await this.communities.findOne({ where: { code: dto.code } });
-      if (exists) throw new ConflictException('Community code already exists');
+    if (dto.communityCode && dto.communityCode !== community.communityCode) {
+      // a deleted community keeps its code (unique index), so it counts as taken
+      const exists = await this.communities.findOne({ where: { communityCode: dto.communityCode }, withDeleted: true });
+      if (exists && exists.id !== id) throw new ConflictException('Community code already exists');
     }
 
-    const oldValue = { name: community.name, code: community.code, status: community.status };
+    const oldValue = { name: community.name, communityCode: community.communityCode, status: community.status };
     Object.assign(community, dto);
     const saved = await this.communities.save(community);
 
@@ -289,7 +288,7 @@ export class CommunityService {
       entityId: id,
       action: AUDIT_ACTION.UPDATE,
       oldValue,
-      newValue: { name: saved.name, code: saved.code, status: saved.status },
+      newValue: { name: saved.name, communityCode: saved.communityCode, status: saved.status },
       performedBy: actorId,
     }, undefined, actor);
 
@@ -305,15 +304,15 @@ export class CommunityService {
   /** Phase 4 ("Client Data Management") bulk import — see src/common/utils/bulk-import.util.ts's own doc
    *  comment for why this is deliberately thin: `parseImportWorkbook` does only the mechanical xlsx
    *  parsing, and every row's actual validation and creation goes through the EXISTING `create()` above
-   *  (the same method the single-record form uses) — reusing its duplicate-code check, business-code
-   *  generation, and audit logging, not re-deriving any of it. Each row is created and audited
+   *  (the same method the single-record form uses) — reusing its duplicate-code check
+   *  and audit logging, not re-deriving any of it. Each row is created and audited
    *  independently: one bad row (a validation failure, a duplicate code) never blocks any other row,
    *  mirroring the Meter importer's own partial-success philosophy (meter.service.ts). */
   async importCommunities(fileBuffer: Buffer, fileName: string, mimeType: string | undefined, actorId?: number): Promise<ImportSummary> {
     const batchId = generateImportBatchId('IMP-COM');
     const columns: ImportColumn<CommunityImportRow>[] = [
       { header: 'Name', field: 'name', required: true },
-      { header: 'Code', field: 'code', required: true },
+      { header: 'Code', field: 'communityCode', required: true },
       { header: 'Status', field: 'status' },
       { header: 'Description', field: 'description' },
       { header: 'Location', field: 'location' },
@@ -334,7 +333,7 @@ export class CommunityService {
     for (const row of rows) {
       const dto = plainToInstance(CreateCommunityDto, {
         name: row.values.name ?? undefined,
-        code: row.values.code ?? undefined,
+        communityCode: row.values.communityCode ?? undefined,
         status: row.values.status ?? undefined,
         description: row.values.description ?? undefined,
         location: row.values.location ?? undefined,

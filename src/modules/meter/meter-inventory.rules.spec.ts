@@ -59,6 +59,17 @@ describe('meter inventory rules', () => {
       expect(buildInventorySummary(undefined, undefined).sub.total).toBe(0);
     });
 
+    it('says who created the records: CCB or an external source (the rest of the summary is unchanged)', () => {
+      const summary = buildInventorySummary({ total: '68', active: '68', inactive: '0', external: '3' }, { total: '1832', active: '1830', inactive: '2', external: '40' });
+      expect(summary.origin).toEqual({ master: { ccb: 65, external: 3 }, sub: { ccb: 1792, external: 40 } });
+      expect(summary.master).toEqual({ total: 68, active: 68, inactive: 0 });
+    });
+
+    it('counts every meter as CCB-created while nothing is external (a database that never synced meters)', () => {
+      expect(buildInventorySummary({ total: 4 }, { total: 9 }).origin).toEqual({ master: { ccb: 4, external: 0 }, sub: { ccb: 9, external: 0 } });
+      expect(buildInventorySummary(undefined, undefined).origin).toEqual({ master: { ccb: 0, external: 0 }, sub: { ccb: 0, external: 0 } });
+    });
+
     it('never reports a negative "not commissioned"', () => {
       expect(buildInventorySummary({}, { mapped: 3, commissioned: 5 }).sub.notCommissioned).toBe(0);
     });

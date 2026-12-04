@@ -3,7 +3,7 @@ import { READING_SOURCE_AUDIT_ACTION } from '../../audit/audit.constants';
 import { EXCEPTION_TYPE, RECORD_STATUS } from './meter-master.constants';
 import { MeterMasterResolutionService } from './meter-master-resolution.service';
 
-const METER = { id: 4, businessCode: 'SMT-4', serialNumber: 'SN-4', status: 'active', assignment: { unitId: 14, unitNumber: '104', propertyId: 1, propertyName: 'Azure', effectiveFrom: '2025-03-01' }, mappedExternalIds: [] };
+const METER = { id: 4, subMeterCode: 'SMT-4', serialNumber: 'SN-4', status: 'active', assignment: { unitId: 14, unitNumber: '104', propertyId: 1, propertyName: 'Azure', effectiveFrom: '2025-03-01' }, mappedExternalIds: [] };
 const pending = (over: Record<string, unknown> = {}) => ({
   id: 20,
   source: { id: 3, code: 'provider-a' },

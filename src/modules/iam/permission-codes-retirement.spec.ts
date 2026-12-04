@@ -36,12 +36,13 @@ describe('Unenforced permission codes — retired, and the remaining ones are a 
     }
   });
 
-  it('what Community / Property / Unit still offer is exactly view (+ cooling service for Unit) plus the closed create / import codes', () => {
+  it('what Community / Property / Unit still offer is exactly view plus the closed create / import codes (and, for Unit, the two occupancy confirmations)', () => {
     const offered = (resource: string) => RESOURCES.find((r) => r.code === resource)!.actionCodes.slice().sort();
     expect(offered('COMMUNITY')).toEqual([ACTION_CODES.CREATE_COMMUNITY, ACTION_CODES.IMPORT_COMMUNITY, ACTION_CODES.VIEW_COMMUNITY].sort());
     expect(offered('PROPERTY')).toEqual([ACTION_CODES.CREATE_PROPERTY, ACTION_CODES.IMPORT_PROPERTY, ACTION_CODES.VIEW_PROPERTY].sort());
+    // UNIT_MOVE_IN / UNIT_MOVE_OUT are the ONLY way a unit's occupancy changes (an authorized, confirmed move-in / move-out — modules/unit/unit-occupancy.service.ts); the sync, a registration or a mapping never moves it.
     expect(offered('UNIT')).toEqual(
-      [ACTION_CODES.CREATE_UNIT, ACTION_CODES.IMPORT_UNIT, ACTION_CODES.VIEW_UNIT].sort(),
+      [ACTION_CODES.CREATE_UNIT, ACTION_CODES.IMPORT_UNIT, ACTION_CODES.VIEW_UNIT, ACTION_CODES.UNIT_MOVE_IN, ACTION_CODES.UNIT_MOVE_OUT].sort(),
     );
   });
 

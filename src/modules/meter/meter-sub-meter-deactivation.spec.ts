@@ -4,6 +4,9 @@ import { BadRequestException, ConflictException, NotFoundException } from '@nest
 import { DataSource } from 'typeorm';
 import { MeterService } from './meter.service';
 import { MeterAssignmentService } from './meter-assignment.service';
+import { MeterDuplicateService } from './meter-duplicate.service';
+import { ReadingReevaluationService } from '../reading-source/reading-reevaluation.service';
+import { MeterMasterDataService } from './meter-master-data.service';
 import { MeterStatus } from './entities/meter-status.enum';
 import { MasterMeter } from './entities/master-meter.entity';
 import { SubMeter } from './entities/sub-meter.entity';
@@ -66,6 +69,9 @@ describe('MeterService.setSubMeterStatus', () => {
         { provide: DataSource, useValue: { transaction } },
         { provide: RolePermissionsService, useValue: {} },
         { provide: MeterAssignmentService, useValue: {} },
+        { provide: MeterMasterDataService, useValue: { normalise: jest.fn(async () => ({})) } },
+        { provide: MeterDuplicateService, useValue: {} },
+        { provide: ReadingReevaluationService, useValue: { reevaluate: jest.fn().mockResolvedValue([]) } },
       ],
     }).compile();
     service = moduleRef.get(MeterService);

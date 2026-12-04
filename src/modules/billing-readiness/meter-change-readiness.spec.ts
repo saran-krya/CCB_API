@@ -132,7 +132,8 @@ describe('MeterChangeReadinessService — readiness asks billing\'s own rules', 
     assignmentLog = [];
     readingLog = [];
     readingQueries = [];
-    const assignmentsRepo = { createQueryBuilder: jest.fn(() => qb((ids) => assignments.filter((a) => ids.includes(a.unitId)).map(assignmentRow), assignmentLog)) };
+    // manager.query: the verified meter events of the chain (none in these scenarios), read through the repository's manager
+    const assignmentsRepo = { createQueryBuilder: jest.fn(() => qb((ids) => assignments.filter((a) => ids.includes(a.unitId)).map(assignmentRow), assignmentLog)), manager: { query: jest.fn().mockResolvedValue([]) } };
     const readingsRepo = {
       createQueryBuilder: jest.fn(() =>
         qb((ids, grouped) => {
@@ -223,9 +224,9 @@ describe('BillingReadinessService.getReadiness — addendum item 13 (meter chang
 
   const build = async () => {
     const units = [unitOf(1), unitOf(2), unitOf(3)];
-    const propertiesRepo = { find: jest.fn().mockResolvedValue([{ id: 41, name: 'Tower', businessCode: 'PRP-41', community: { id: 14, name: 'Community' } }]) };
+    const propertiesRepo = { find: jest.fn().mockResolvedValue([{ id: 41, name: 'Tower', propertyCode: 'PRP-41', community: { id: 14, name: 'Community' } }]) };
     const unitsRepo = { createQueryBuilder: jest.fn().mockReturnValue(unitsQb(units)) };
-    const subMetersRepo = { find: jest.fn().mockResolvedValue(mappedUnits.map((id) => ({ unit: { id }, businessCode: `SM-${id}` }))) };
+    const subMetersRepo = { find: jest.fn().mockResolvedValue(mappedUnits.map((id) => ({ unit: { id }, subMeterCode: `SM-${id}` }))) };
     // the first readings query is the per-unit count, the second the anomaly count (the order evaluateProperty asks them in)
     const meterReadingsRepo = { createQueryBuilder: jest.fn().mockReturnValueOnce(qbCounts(readingCounts)).mockReturnValueOnce(qbCounts(anomalies)) };
     evaluate = jest.fn().mockResolvedValue(new Map<number, MeterChangeVerdict>());
@@ -336,9 +337,9 @@ describe('BillingReadinessService.evaluateHistoricalCycle — addendum item 13',
     const moduleRef = await Test.createTestingModule({
       providers: [
         BillingReadinessService,
-        { provide: getRepositoryToken(Property), useValue: { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Tower', businessCode: 'PRP-41', community: { id: 14 } }) } },
+        { provide: getRepositoryToken(Property), useValue: { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Tower', propertyCode: 'PRP-41', community: { id: 14 } }) } },
         { provide: getRepositoryToken(Unit), useValue: { createQueryBuilder: jest.fn().mockReturnValue(unitsQb(units)) } },
-        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(units.map((u) => ({ unit: u, businessCode: `SM-${u.id}` }))) } },
+        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(units.map((u) => ({ unit: u, subMeterCode: `SM-${u.id}` }))) } },
         // per-unit reading counts: 2050 has ONE reading (the old rule would refuse it), 2051 has three, 2052 has two
         { provide: getRepositoryToken(MeterReading), useValue: { createQueryBuilder: jest.fn().mockReturnValue(qbCounts([{ unitId: 2050, count: '1' }, { unitId: 2051, count: '3' }, { unitId: 2052, count: '2' }])) } },
         { provide: getRepositoryToken(BillRun), useValue: { findOne: jest.fn().mockResolvedValue(null) } },

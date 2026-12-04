@@ -10,6 +10,10 @@ import { ReadingSourceCoreModule } from '../reading-source/reading-source-core.m
 import { Unit } from '../unit/entities/unit.entity';
 import { MeterMasterImport } from './entities/meter-master-import.entity';
 import { MeterMasterRecord } from './entities/meter-master-record.entity';
+import { MeterReplacementMapping } from '../reading-ingestion/entities/meter-replacement-mapping.entity';
+import { User } from '../user/entities/user.entity';
+import { ReplacementMappingController } from './replacement-mapping.controller';
+import { ReplacementMappingService } from './replacement-mapping.service';
 import { MeterMasterImportController } from './meter-master-import.controller';
 import { MeterMasterImportService } from './meter-master-import.service';
 import { MeterMasterQueryService } from './meter-master-query.service';
@@ -26,10 +30,10 @@ import { MeterMatchingService } from './meter-matching.service';
   imports: [
     ReadingIngestionModule,
     ReadingSourceCoreModule,
-    TypeOrmModule.forFeature([MeterMasterImport, MeterMasterRecord, MeterExternalId, ReadingSource, SubMeter, MeterAssignment, Property, Unit]),
+    TypeOrmModule.forFeature([MeterMasterImport, MeterMasterRecord, MeterExternalId, MeterReplacementMapping, ReadingSource, SubMeter, MeterAssignment, Property, Unit, User]),
   ],
-  controllers: [MeterMasterImportController],
-  providers: [MeterMatchingService, MeterMappingService, MeterMasterImportService, MeterMasterQueryService, MeterMasterResolutionService],
-  exports: [MeterMappingService, MeterMatchingService],
+  controllers: [MeterMasterImportController, ReplacementMappingController],
+  providers: [MeterMatchingService, MeterMappingService, MeterMasterImportService, MeterMasterQueryService, MeterMasterResolutionService, ReplacementMappingService],
+  exports: [MeterMappingService, MeterMatchingService, MeterMasterResolutionService, ReplacementMappingService],
 })
 export class MeterMasterImportModule {}

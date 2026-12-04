@@ -15,9 +15,9 @@ import { aliasColumns } from '../../../common/utils/sort.util';
 import { CommunityStatus } from '../entities/community.entity';
 
 /** The fields the Communities list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. Only columns the list query SELECTs (TypeORM cannot page a query ordered by a column it does not select). */
-export const COMMUNITY_SORT_COLUMNS = aliasColumns('c', ['name', 'code', 'businessCode', 'status', 'city', 'location', 'createdAt']);
+export const COMMUNITY_SORT_COLUMNS = aliasColumns('c', ['name', 'communityCode', 'status', 'city', 'location', 'createdAt']);
 /** What the Communities `search` looks in — every word must match one of these. */
-export const COMMUNITY_SEARCH_COLUMNS = ['c.name', 'c.code', 'c.businessCode', 'c.city', 'c.location'] as const;
+export const COMMUNITY_SEARCH_COLUMNS = ['c.name', 'c.communityCode', 'c.city', 'c.location'] as const;
 
 export class CreateCommunityDto {
   @ApiProperty({ example: 'Azizi Rivera' })
@@ -28,7 +28,7 @@ export class CreateCommunityDto {
   @ApiProperty({ example: 'AZR' })
   @IsString()
   @MaxLength(50)
-  code!: string;
+  communityCode!: string;
 
   @ApiPropertyOptional({ enum: CommunityStatus, default: CommunityStatus.ACTIVE })
   @IsEnum(CommunityStatus)

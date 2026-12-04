@@ -10,7 +10,7 @@ import { MeterStatus } from '../entities/meter-status.enum';
  *  genuinely useful to a Customer. */
 export class MySubMeterDto {
   @ApiProperty() id!: number;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiPropertyOptional() subMeterCode!: string | null;
   @ApiProperty({ enum: MeterStatus }) status!: MeterStatus;
   @ApiPropertyOptional() floor!: number | null;
   @ApiPropertyOptional() meterMake!: string | null;
@@ -20,7 +20,7 @@ export class MySubMeterDto {
 
 export class MyMasterMeterDto {
   @ApiProperty() id!: number;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiPropertyOptional() masterMeterCode!: string | null;
   @ApiProperty({ enum: MeterStatus }) status!: MeterStatus;
 }
 

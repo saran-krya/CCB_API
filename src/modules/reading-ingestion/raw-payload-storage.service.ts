@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomBytes } from 'crypto';
 import { createReadStream } from 'fs';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'fs/promises';
 import { dirname, join, resolve, sep } from 'path';
@@ -53,12 +54,15 @@ export class FileSystemRawPayloadStorage implements RawPayloadStorage {
       /* not there yet */
     }
     await mkdir(dirname(target), { recursive: true });
-    const temp = `${target}.tmp-${process.pid}-${Date.now()}`;
+    // a temp name of its own for every write: two deliveries of the same bytes at the same moment must not share one (the second rename would find nothing to rename)
+    const temp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
     await writeFile(temp, input.content);
     try {
       await rename(temp, target);
     } catch (err) {
       await unlink(temp).catch(() => undefined);
+      // another delivery of the same bytes got there first: a name is its content hash, so the file that is there is this one
+      if (await stat(target).then(() => true, () => false)) return { ref };
       throw err;
     }
     return { ref };

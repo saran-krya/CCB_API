@@ -40,8 +40,8 @@ describe('the e-mail event catalogue', () => {
     expect(findEmailEvent('NOT_AN_EVENT')).toBeUndefined();
   });
 
-  it('has the eleven events that send today and the eleven reserved contracts', () => {
-    expect(ACTIVE_EMAIL_EVENTS).toHaveLength(11);
+  it('has the twelve events that send today and the eleven reserved contracts', () => {
+    expect(ACTIVE_EMAIL_EVENTS).toHaveLength(12);
     const reserved = EMAIL_EVENTS.filter((event) => event.reserved).map((event) => event.code).sort();
     expect(reserved).toEqual(
       [
@@ -73,9 +73,9 @@ describe('the e-mail event catalogue', () => {
     expect(EMAIL_EVENTS.filter((event) => event.mandatory).map((event) => event.code).sort()).toEqual([...MANDATORY].sort());
   });
 
-  it('only the staff workflow notices ask the notification policy (customer and transactional mail never does)', () => {
+  it('only the staff notices (the workflow notices and the integration alert) ask the notification policy (customer and transactional mail never does)', () => {
     const withPolicy = EMAIL_EVENTS.filter((event) => event.notificationPolicy && !event.reserved).map((event) => event.code);
-    expect(withPolicy.sort()).toEqual([EMAIL_EVENT.WORKFLOW_ESCALATED, EMAIL_EVENT.WORKFLOW_SLA_BREACHED].sort());
+    expect(withPolicy.sort()).toEqual([EMAIL_EVENT.INTEGRATION_ALERT, EMAIL_EVENT.WORKFLOW_ESCALATED, EMAIL_EVENT.WORKFLOW_SLA_BREACHED].sort());
     for (const event of EMAIL_EVENTS.filter((entry) => entry.notificationPolicy)) expect(event.notificationPolicy?.channel).toBe('email');
   });
 
@@ -93,6 +93,7 @@ describe('the e-mail event catalogue', () => {
       CUSTOMER_DEPOSIT_PAYMENT_LINK: 'customer security deposit',
       WORKFLOW_SLA_BREACHED: 'workflow SLA breach',
       WORKFLOW_ESCALATED: 'workflow escalation',
+      INTEGRATION_ALERT: 'integration alert',
     });
   });
 
@@ -119,7 +120,10 @@ describe('the e-mail event catalogue', () => {
       }
       expect(loaded).toBeDefined();
       const seeded = Object.fromEntries(loaded!.AddEmailEventBindings1799100000000.INITIAL_BINDINGS);
-      expect(seeded).toEqual(Object.fromEntries(ACTIVE_EMAIL_EVENTS.map((event) => [event.code, event.defaultTemplateKey])));
+      // The seed is a frozen copy of the events that sent when the migration was written. An event added since is not in it: it needs no row,
+      // because a missing assignment means the event's built-in template and EmailEventBindingService.ensureBindings writes the row at start.
+      const ADDED_AFTER_THE_MIGRATION: string[] = [EMAIL_EVENT.INTEGRATION_ALERT];
+      expect(seeded).toEqual(Object.fromEntries(ACTIVE_EMAIL_EVENTS.filter((event) => !ADDED_AFTER_THE_MIGRATION.includes(event.code)).map((event) => [event.code, event.defaultTemplateKey])));
     });
   });
 

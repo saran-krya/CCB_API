@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
 import { readingNumber } from '../meter/reading-consumption.util';
+import { queryVerifiedEvents } from '../meter/verified-events.query';
 import { MeterReading, ReadingApprovalStatus } from '../sftp/entities/meter-reading.entity';
 import {
   Blocked,
@@ -54,8 +55,10 @@ export class MeterChangeReadinessService {
 
     if (chainUnits.size > 0) {
       const factsByUnit = await this.loadChainReadings([...chainUnits.keys()], period);
+      // a verified reset / roll-over inside a meter's stretch is measured around, exactly as bill generation does
+      const events = await queryVerifiedEvents(this.assignments.manager, [...new Set([...chainUnits.values()].flatMap((p) => p.segments.map((s) => s.assignment.subMeterId)))], period.end);
       for (const [unitId, plan] of chainUnits) {
-        const result = computeChainConsumption(plan.segments, factsByUnit.get(unitId) ?? [], period);
+        const result = computeChainConsumption(plan.segments, factsByUnit.get(unitId) ?? [], period, events);
         verdicts.set(unitId, result.kind === 'ok' ? { kind: 'ok', consumption: result.consumption } : result);
       }
     }
@@ -77,7 +80,7 @@ export class MeterChangeReadinessService {
       .select('a.id', 'id')
       .addSelect('a.unit_id', 'unitId')
       .addSelect('a.sub_meter_id', 'subMeterId')
-      .addSelect('sm.business_code', 'subMeterCode')
+      .addSelect('sm.sub_meter_code', 'subMeterCode')
       .addSelect("DATE_FORMAT(a.effective_from, '%Y-%m-%d')", 'effectiveFrom')
       .addSelect("DATE_FORMAT(a.effective_to, '%Y-%m-%d')", 'effectiveTo')
       .addSelect('a.initial_reading', 'initialReading')
@@ -121,7 +124,7 @@ export class MeterChangeReadinessService {
       .select('r.id', 'id')
       .addSelect('r.unit_id', 'unitId')
       .addSelect('r.sub_meter_id', 'subMeterId')
-      .addSelect('sm.business_code', 'subMeterCode')
+      .addSelect('sm.sub_meter_code', 'subMeterCode')
       .addSelect("DATE_FORMAT(r.reading_date, '%Y-%m-%d')", 'readingDate')
       .addSelect('r.reading_value', 'readingValue')
       .addSelect('r.approval_status', 'approvalStatus')
@@ -149,7 +152,8 @@ export class MeterChangeReadinessService {
           subMeterCode: r.subMeterCode ?? null,
           readingDate: r.readingDate,
           readingValue: readingNumber(r.readingValue),
-          rejected: r.approvalStatus === ReadingApprovalStatus.REJECTED,
+          // not used by a bill: rejected, or not approved yet (see PeriodReadingFact.rejected)
+          rejected: r.approvalStatus !== ReadingApprovalStatus.APPROVED,
         },
       ]);
     }
@@ -163,17 +167,19 @@ export class MeterChangeReadinessService {
       .leftJoin('r.subMeter', 'sm')
       .select('r.unit_id', 'unitId')
       .addSelect('r.sub_meter_id', 'subMeterId')
-      .addSelect('sm.business_code', 'subMeterCode')
+      .addSelect('sm.sub_meter_code', 'subMeterCode')
       .addSelect('COUNT(*)', 'readings')
       .addSelect("MIN(DATE_FORMAT(r.reading_date, '%Y-%m-%d'))", 'firstDate')
       .addSelect("MAX(DATE_FORMAT(r.reading_date, '%Y-%m-%d'))", 'lastDate')
       .where('r.unit_id IN (:...unitIds)', { unitIds })
       .andWhere('r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart: period.start, periodEnd: period.end })
       .andWhere('r.sub_meter_id IS NOT NULL')
+      .andWhere('r.approval_status = :approved', { approved: ReadingApprovalStatus.APPROVED })
+      .andWhere('r.reading_value IS NOT NULL')
       .andWhere('r.deleted_at IS NULL')
       .groupBy('r.unit_id')
       .addGroupBy('r.sub_meter_id')
-      .addGroupBy('sm.business_code')
+      .addGroupBy('sm.sub_meter_code')
       .getRawMany<{ unitId: number | string; subMeterId: number | string; subMeterCode: string | null; readings: number | string; firstDate: string; lastDate: string }>();
     const byUnit = new Map<number, MeterReadingGroup[]>();
     for (const r of rows) {

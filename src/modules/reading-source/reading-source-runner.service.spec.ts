@@ -205,6 +205,14 @@ describe('ReadingSourceRunnerService (retries, backoff, circuit breaker, authent
     expect(waits[1]).toBeLessThanOrEqual(2000);
   });
 
+  it('waits at least as long as the source asked (Retry-After) before retrying a rate-limited request — never sooner than our own backoff either', async () => {
+    poll.mockRejectedValueOnce(new AdapterError('transient', 'The API answered HTTP 429 (it is limiting requests).', 45_000)).mockRejectedValueOnce(new AdapterError('transient', 'The API answered HTTP 503.', 100));
+    const report = await run();
+    expect(report.run).toMatchObject({ status: RunStatus.SUCCEEDED, attempts: 3 });
+    expect(waits[0]).toBe(45_000);
+    expect(waits[1]).toBeGreaterThanOrEqual(1000); // a tiny Retry-After never shortens the backoff
+  });
+
   it('gives up after the allowed attempts: the run is UNREACHABLE and the source retries soon (growing pause), still unpaused', async () => {
     poll.mockRejectedValue(new AdapterError('transient', 'ETIMEDOUT'));
     const report = await run();

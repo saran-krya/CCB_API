@@ -29,7 +29,7 @@ class FakeDb {
   constructor(over: Record<string, unknown> = {}) {
     this.assignment = {
       id: 31,
-      subMeter: { id: 21, businessCode: 'SMT-021' },
+      subMeter: { id: 21, subMeterCode: 'SMT-021' },
       unit: { id: 10, unitNumber: '101' },
       effectiveFrom: '2026-01-01',
       effectiveTo: '2026-10-16',

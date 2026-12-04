@@ -15,6 +15,8 @@ export interface ResolvedMeterHierarchy {
   assignments?: AssignmentWindow[];
   /** The commissioning of the meter on its CURRENT unit (date + baseline reading), when recorded. */
   commissioning?: { date: string; value: number } | null;
+  /** The unit of measure the meter is registered with (as stored), for the unit-mismatch check. */
+  unitOfMeasure?: string | null;
 }
 
 @Injectable()
@@ -36,7 +38,7 @@ export class MeterHierarchyResolverService {
       .innerJoinAndSelect('s.property', 'property')
       .innerJoinAndSelect('property.community', 'community')
       .leftJoinAndSelect('s.unit', 'unit')
-      .where('s.business_code IN (:...distinctIds)', { distinctIds })
+      .where('s.sub_meter_code IN (:...distinctIds)', { distinctIds })
       .getMany();
 
     // one query for the whole file: the assignment history of every meter in it, so a reading is attributed to the unit the meter measured ON
@@ -44,15 +46,17 @@ export class MeterHierarchyResolverService {
     const windows = await this.loadWindows(subMeters.map((s) => s.id));
 
     for (const subMeter of subMeters) {
-      if (!subMeter.businessCode) continue;
+      // a sub meter whose master meter has not been placed at a property has no location to attribute a reading to: its readings stay unresolved
+      if (!subMeter.subMeterCode || !subMeter.property) continue;
       const own = windows.get(subMeter.id);
-      resolved.set(subMeter.businessCode, {
+      resolved.set(subMeter.subMeterCode, {
         subMeterId: subMeter.id,
         unitId: subMeter.unit?.id ?? null,
         propertyId: subMeter.property.id,
         communityId: subMeter.property.community.id,
         assignments: own?.windows ?? [],
         commissioning: own?.commissioning ?? null,
+        unitOfMeasure: subMeter.unitOfMeasure ?? null,
       });
     }
 
@@ -79,6 +83,7 @@ export class MeterHierarchyResolverService {
       .addSelect("DATE_FORMAT(a.effective_to, '%Y-%m-%d')", 'effectiveTo')
       .addSelect("DATE_FORMAT(a.commissioned_on, '%Y-%m-%d')", 'commissionedOn')
       .addSelect('a.initial_reading', 'initialReading')
+      .addSelect('a.end_reason', 'endReason')
       .where('sm.id IN (:...subMeterIds)', { subMeterIds })
       .orderBy('a.effective_from', 'ASC')
       .addOrderBy('a.id', 'ASC')
@@ -89,11 +94,12 @@ export class MeterHierarchyResolverService {
         effectiveTo: string | null;
         commissionedOn: string | null;
         initialReading: string | null;
+        endReason: string | null;
       }>();
 
     for (const r of rows) {
       const entry = result.get(Number(r.subMeterId)) ?? { windows: [], commissioning: null };
-      entry.windows.push({ unitId: Number(r.unitId), effectiveFrom: r.effectiveFrom, effectiveTo: r.effectiveTo ?? null });
+      entry.windows.push({ unitId: Number(r.unitId), effectiveFrom: r.effectiveFrom, effectiveTo: r.effectiveTo ?? null, endReason: r.endReason ?? null });
       // the baseline that counts is the one of the assignment that is open now
       if (!r.effectiveTo && r.commissionedOn && r.initialReading !== null) {
         entry.commissioning = { date: r.commissionedOn, value: Number(r.initialReading) };

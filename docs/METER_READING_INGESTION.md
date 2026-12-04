@@ -68,7 +68,7 @@ A mapping is plain JSON stored on the source and validated strictly on save (unk
     "value":       { "from": "kwh" },
     "unit":        { "from": "unit" }
   },
-  "meterKey": { "strategy": "business_code" },
+  "meterKey": { "strategy": "sub_meter_code" },
   "date":     { "format": "YYYY-MM-DD", "timezone": "Asia/Dubai", "pick": "only" },
   "value":    { "semantics": "cumulative_register", "decimalSeparator": "." },
   "units":    { "mode": "strict", "conversions": { "MWh": 1000, "Wh": 0.001 } },
@@ -78,7 +78,7 @@ A mapping is plain JSON stored on the source and validated strictly on save (unk
 
 * **format** `csv | xlsx | json | xml`; `csv` options `delimiter, encoding, hasHeader, headers, skipLines, quote`; `xlsx` options `sheet, headerRow`; `recordsPath` (json/xml) locates the list of readings.
 * **fields** — each is `{ from }` (column header or path), `{ fromFileName }` (a named group of `fileName.pattern`) or `{ const }`, with an optional `default` and `transforms`: `trim, upper, lower, strip, replace, prefix, suffix, substring, extract` (a fixed list; regular expressions are length-limited and checked).
-* **meterKey.strategy** — how the source's identifier is matched to a CCB meter: `business_code`, `serial_number`, `m_bus_address`, or `alias` (identifiers you register per source). An identifier that matches more than one meter is rejected, never guessed.
+* **meterKey.strategy** — how the source's identifier is matched to a CCB meter: `sub_meter_code` (the default; a saved `business_code` is read as this), `serial_number`, `m_bus_address`, or `alias` (identifiers you register per source). An identifier that matches more than one meter is rejected, never guessed.
 * **date.format** — tokens `YYYY YY MM DD HH mm ss SSS`, or `iso`, `epoch_s`, `epoch_ms`; `timezone` is an IANA zone and decides which *day* a reading belongs to; `pick` (`only | last_in_day | first_in_day`) chooses THE daily reading when a source sends several timestamped values per meter per day.
 * **value** — only `cumulative_register` is supported: a consumption delta is rejected, never guessed.
 * **units** — `strict` (all sources except legacy): every value is converted to kWh with a configured factor or the row is rejected; `defaultUnit` is used only when the source sends none (otherwise a row without a unit is rejected). `kWh` itself is always known.

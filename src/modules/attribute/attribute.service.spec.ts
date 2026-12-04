@@ -485,3 +485,58 @@ describe('AttributeService.ensureCriticalDefaults — import column label relabe
     );
   });
 });
+
+describe('AttributeService.ensureCriticalDefaults — the retired automatic meter assignment switches', () => {
+  let service: AttributeService;
+  let stored: Map<string, { key: string }>;
+  let attributesRepo: { findOne: jest.Mock; delete: jest.Mock; update: jest.Mock; create: jest.Mock; save: jest.Mock; createQueryBuilder: jest.Mock };
+
+  beforeEach(async () => {
+    stored = new Map();
+    attributesRepo = {
+      findOne: jest.fn(async ({ where: { key } }: { where: { key: string } }) => stored.get(key) ?? null),
+      delete: jest.fn().mockResolvedValue(undefined),
+      update: jest.fn().mockResolvedValue(undefined),
+      create: jest.fn().mockImplementation((entity) => entity),
+      save: jest.fn(async (entity: { key: string }) => {
+        stored.set(entity.key, entity);
+        return entity;
+      }),
+      createQueryBuilder: jest.fn().mockReturnValue({
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        execute: jest.fn().mockResolvedValue(undefined),
+      }),
+    };
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        AttributeService,
+        { provide: getRepositoryToken(Attribute), useValue: attributesRepo },
+        { provide: AuditService, useValue: { record: jest.fn() } },
+        { provide: ConfigService, useValue: { get: jest.fn().mockReturnValue(30) } },
+        { provide: RolePermissionsService, useValue: { rolesHaveAction: jest.fn() } },
+        { provide: RedisService, useValue: { del: jest.fn() } },
+      ],
+    }).compile();
+    service = moduleRef.get(AttributeService);
+  });
+
+  it('deletes the three retired switches wherever they exist', async () => {
+    await service.ensureCriticalDefaults();
+
+    const where = attributesRepo.delete.mock.calls[0][0] as { key: { value: string[] } };
+    expect(where.key.value).toEqual(expect.arrayContaining(['METER_AUTO_ASSIGN_ENABLED', 'METER_AUTO_COMMISSION_ENABLED', 'METER_AUTO_ASSIGN_NATURAL_KEYS']));
+  });
+
+  it('never seeds one back: a database without the rows does not get them, so a MISSING switch can never be read as ON', async () => {
+    await service.ensureCriticalDefaults();
+
+    expect(stored.size).toBeGreaterThan(20); // the seed really ran
+    expect([...stored.keys()].filter((key) => key.startsWith('METER_AUTO_'))).toEqual([]);
+  });
+
+  it('the application defines no attribute key for automatic meter assignment or commissioning', () => {
+    expect(Object.values(ATTRIBUTE_KEY).filter((key) => /AUTO_(ASSIGN|COMMISSION)/.test(String(key)))).toEqual([]);
+  });
+});

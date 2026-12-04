@@ -4,6 +4,9 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { MeterService } from './meter.service';
 import { MeterAssignmentService } from './meter-assignment.service';
+import { MeterDuplicateService } from './meter-duplicate.service';
+import { ReadingReevaluationService } from '../reading-source/reading-reevaluation.service';
+import { MeterMasterDataService } from './meter-master-data.service';
 import { MasterMeter } from './entities/master-meter.entity';
 import { SubMeter } from './entities/sub-meter.entity';
 import { Community } from '../community/entities/community.entity';
@@ -40,7 +43,7 @@ describe('MeterService sub-meter mapping consistency', () => {
 
   beforeEach(async () => {
     subMeters = { findOne: jest.fn() };
-    masterMeters = { findOne: jest.fn().mockResolvedValue({ id: 10, businessCode: 'MMT-10', property: TOWER_A }) };
+    masterMeters = { findOne: jest.fn().mockResolvedValue({ id: 10, masterMeterCode: 'MMT-10', property: TOWER_A }) };
     properties = { findOne: jest.fn().mockResolvedValue(TOWER_A) };
     units = { findOne: jest.fn().mockResolvedValue({ id: 101, unitNumber: '101', property: TOWER_A }) };
     manager = {
@@ -74,6 +77,10 @@ describe('MeterService sub-meter mapping consistency', () => {
         { provide: DataSource, useValue: { transaction } },
         { provide: RolePermissionsService, useValue: { rolesHaveAction } },
         { provide: MeterAssignmentService, useValue: meterAssignments },
+        { provide: MeterMasterDataService, useValue: { normalise: jest.fn(async () => ({})) } },
+        // the serial lock and the cross-kind check are not what this spec is about: the lock just runs the work, the check finds nothing
+        { provide: MeterDuplicateService, useValue: { withSerialLock: jest.fn(async (_serials: unknown, work: () => Promise<unknown>) => work()), assertSerialFree: jest.fn(async () => undefined) } },
+        { provide: ReadingReevaluationService, useValue: { reevaluate: jest.fn().mockResolvedValue([]) } },
       ],
     }).compile();
     service = moduleRef.get(MeterService);
@@ -104,7 +111,7 @@ describe('MeterService sub-meter mapping consistency', () => {
     });
 
     it('refuses a master meter that belongs to another property, naming both, before anything is written', async () => {
-      masterMeters.findOne.mockResolvedValue({ id: 10, businessCode: 'MMT-10', property: TOWER_B });
+      masterMeters.findOne.mockResolvedValue({ id: 10, masterMeterCode: 'MMT-10', property: TOWER_B });
 
       const error = await create().catch((e) => e);
 

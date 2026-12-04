@@ -52,12 +52,19 @@ describe('IntegrationSourceController authorization', () => {
   });
 
   it('the connection routes — the connection test and the webhook secret — take the platform permission or full access (MANAGE); neither VIEW nor SYNC reaches them', () => {
-    for (const name of ['testConnection', 'regenerateWebhookSecret'] as const) {
+    for (const name of ['testConnection', 'validateSyncContract', 'validateStoredSyncContract', 'regenerateWebhookSecret'] as const) {
       const codes = permissionsOf(name) as string[];
       expect(codes).toEqual([ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE]);
       expect(codes).not.toContain(ACTION_CODES.INTEGRATION_SOURCE_VIEW);
       expect(codes).not.toContain(ACTION_CODES.INTEGRATION_SOURCE_SYNC);
     }
+  });
+
+  it('the connection test is rate-limited per client (it is a real outbound request to a host the caller names); the other routes keep the global limit', () => {
+    const limitOf = (name: keyof IntegrationSourceController) => Reflect.getMetadata('THROTTLER:LIMITdefault', route(name)) as (() => number) | undefined;
+    // every route that sends the provider a request on behalf of the caller is metered the same way: the connection test and the two sync contract validations
+    for (const name of ['testConnection', 'validateSyncContract', 'validateStoredSyncContract'] as const) expect(limitOf(name)?.()).toBe(20);
+    for (const name of ['findAll', 'findOne', 'create', 'update', 'remove'] as const) expect(limitOf(name)).toBeUndefined();
   });
 
   it('every CRUD route exists', () => {

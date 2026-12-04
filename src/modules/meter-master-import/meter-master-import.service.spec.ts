@@ -14,7 +14,7 @@ const FILE = [
   'E4,S4,AZR,104', //            the same identifier with different details…
   'E4,S9,AZR,104', //            …twice in one file
 ].join('\n');
-const METER = { id: 1, businessCode: 'SMT-1', serialNumber: 'S1', status: 'active', assignment: { unitId: 11, unitNumber: '101', propertyId: 1, propertyName: 'Azure', effectiveFrom: '2025-01-01' }, mappedExternalIds: [] };
+const METER = { id: 1, subMeterCode: 'SMT-1', serialNumber: 'S1', status: 'active', assignment: { unitId: 11, unitNumber: '101', propertyId: 1, propertyName: 'Azure', effectiveFrom: '2025-01-01' }, mappedExternalIds: [] };
 
 /** A tiny in-memory repository: enough of TypeORM's surface for the import service. */
 function fakeRepo<T extends { id?: number }>() {

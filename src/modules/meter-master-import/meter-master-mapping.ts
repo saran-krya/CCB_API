@@ -19,11 +19,11 @@ export interface MasterFieldRule {
 
 export interface MasterMatchingConfig {
   /** What the provider's property reference is compared with. */
-  propertyKey: 'property_code' | 'business_code' | 'property_name';
-  /** What the provider's unit reference is compared with (within the property, except a business code, which is unique on its own). */
-  unitKey: 'unit_number' | 'business_code';
+  propertyKey: 'property_code' | 'property_name';
+  /** What the provider's unit reference is compared with (within the property, except a unit code, which is unique on its own). */
+  unitKey: 'unit_number' | 'unit_code';
   /** Only when configured: the CCB meter field the record's additional identifier is compared with (exactly, and it must match one meter). */
-  additionalIdentifier?: 'business_code' | 'm_bus_address';
+  additionalIdentifier?: 'sub_meter_code' | 'm_bus_address';
   /** A record without a serial number may be matched on its verified property / unit alone (the unit's active meter). Default true. */
   unitOnly: boolean;
 }
@@ -136,17 +136,21 @@ export function validateMasterMapping(input: unknown): { ok: boolean; config?: M
     else {
       const m = input.matching;
       unknownKeys(m, ['propertyKey', 'unitKey', 'additionalIdentifier', 'unitOnly'], 'mapping.matching', issues);
+      // a saved mapping may still say `business_code` (the generic code every entity once had): it is read as the entity's own code and written back that way
       if (m.propertyKey !== undefined) {
-        if (m.propertyKey === 'property_code' || m.propertyKey === 'business_code' || m.propertyKey === 'property_name') matching.propertyKey = m.propertyKey;
-        else issues.push({ path: 'mapping.matching.propertyKey', message: 'The provider\'s property reference is compared with property_code, business_code or property_name.' });
+        if (m.propertyKey === 'property_code' || m.propertyKey === 'business_code') matching.propertyKey = 'property_code';
+        else if (m.propertyKey === 'property_name') matching.propertyKey = 'property_name';
+        else issues.push({ path: 'mapping.matching.propertyKey', message: 'The provider\'s property reference is compared with property_code or property_name.' });
       }
       if (m.unitKey !== undefined) {
-        if (m.unitKey === 'unit_number' || m.unitKey === 'business_code') matching.unitKey = m.unitKey;
-        else issues.push({ path: 'mapping.matching.unitKey', message: 'The provider\'s unit reference is compared with unit_number or business_code.' });
+        if (m.unitKey === 'unit_number') matching.unitKey = 'unit_number';
+        else if (m.unitKey === 'unit_code' || m.unitKey === 'business_code') matching.unitKey = 'unit_code';
+        else issues.push({ path: 'mapping.matching.unitKey', message: 'The provider\'s unit reference is compared with unit_number or unit_code.' });
       }
       if (m.additionalIdentifier !== undefined && m.additionalIdentifier !== null && m.additionalIdentifier !== '') {
-        if (m.additionalIdentifier === 'business_code' || m.additionalIdentifier === 'm_bus_address') matching.additionalIdentifier = m.additionalIdentifier;
-        else issues.push({ path: 'mapping.matching.additionalIdentifier', message: 'An additional identifier is compared with a CCB meter\'s business_code or m_bus_address.' });
+        if (m.additionalIdentifier === 'sub_meter_code' || m.additionalIdentifier === 'business_code') matching.additionalIdentifier = 'sub_meter_code';
+        else if (m.additionalIdentifier === 'm_bus_address') matching.additionalIdentifier = 'm_bus_address';
+        else issues.push({ path: 'mapping.matching.additionalIdentifier', message: 'An additional identifier is compared with a CCB meter\'s sub_meter_code or m_bus_address.' });
       }
       if (m.unitOnly !== undefined) {
         if (typeof m.unitOnly === 'boolean') matching.unitOnly = m.unitOnly;

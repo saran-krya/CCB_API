@@ -80,11 +80,11 @@ describe('BillingReadinessService.evaluateHistoricalCycle', () => {
   // 24 units: unit 2050 has the one qualifying reading (SMT-AZG-003), the other 23 do not.
   const ALL_UNITS = Array.from({ length: 24 }, (_, i) => makeUnit(2048 + i, `AZG-T01-${String(i + 1).padStart(2, '0')}`));
   const SUB_METER_MAP = new Map(
-    ALL_UNITS.map((u, i) => [u.id, { unit: u, businessCode: `SMT-AZG-${String(i + 1).padStart(3, '0')}` } as unknown as SubMeter]),
+    ALL_UNITS.map((u, i) => [u.id, { unit: u, subMeterCode: `SMT-AZG-${String(i + 1).padStart(3, '0')}` } as unknown as SubMeter]),
   );
 
   beforeEach(async () => {
-    propertiesRepo = { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Grand Tower A', businessCode: 'PRP-000041', community: { id: 14, name: 'Azizi Grand' } }) };
+    propertiesRepo = { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Grand Tower A', propertyCode: 'PRP-000041', community: { id: 14, name: 'Azizi Grand' } }) };
     unitsRepo = { createQueryBuilder: jest.fn().mockReturnValue(unitsQbStub(ALL_UNITS)) };
     subMetersRepo = { find: jest.fn().mockResolvedValue(Array.from(SUB_METER_MAP.values())) };
     meterReadingsRepo = { createQueryBuilder: jest.fn() };
@@ -316,9 +316,9 @@ describe('BillingReadinessService.checkRecoveredReadingEligibility', () => {
   const ALL_UNITS_2 = Array.from({ length: 24 }, (_, i) => makeUnit2(2048 + i, `AZG-T01-${String(i + 1).padStart(2, '0')}`));
 
   beforeEach(async () => {
-    propertiesRepo = { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Grand Tower A', businessCode: 'PRP-000041', community: { id: 14, name: 'Azizi Grand' } }) };
+    propertiesRepo = { findOne: jest.fn().mockResolvedValue({ id: 41, name: 'Grand Tower A', propertyCode: 'PRP-000041', community: { id: 14, name: 'Azizi Grand' } }) };
     unitsRepo = { createQueryBuilder: jest.fn().mockReturnValue(unitsQbStub(ALL_UNITS_2)) };
-    subMetersRepo = { find: jest.fn().mockResolvedValue(ALL_UNITS_2.map((u, i) => ({ unit: u, businessCode: `SMT-AZG-${String(i + 1).padStart(3, '0')}` } as unknown as SubMeter))) };
+    subMetersRepo = { find: jest.fn().mockResolvedValue(ALL_UNITS_2.map((u, i) => ({ unit: u, subMeterCode: `SMT-AZG-${String(i + 1).padStart(3, '0')}` } as unknown as SubMeter))) };
     // count: 2 (an opening and a closing) — the real minimum to qualify; see the describe block
   // above's own doc comment on why 1 reading, the real Grand Tower A value, must NOT qualify.
   meterReadingsRepo = { createQueryBuilder: jest.fn().mockReturnValue(qbStub2([{ unitId: 2050, count: '2' }])) };

@@ -1,20 +1,53 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsDateString, IsEmpty, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Max, MaxLength, Min, MinLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayNotEmpty, IsArray, IsBoolean, IsDateString, IsEmpty, IsEnum, IsIn, IsInt, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { BasePaginationDto } from '../../../common/dto/base-pagination.dto';
 import { SortableBy } from '../../../common/dto/sortable-by.decorator';
 import { queryBoolean } from '../../../common/utils/query-boolean.transform';
 import { MeterStatus } from '../entities/meter-status.enum';
-import { ImportFailureReason } from '../entities/import-result.types';
 import { CommunityStatus } from '../../community/entities/community.entity';
 import { PropertyStatus } from '../../property/entities/property.entity';
 import { UnitStatus } from '../../unit/entities/unit.entity';
-import { DEFAULT_PAGE, MIN_PAGE } from '../../../common/constants/pagination.constants';
-import { SORT_ORDER_VALUES, SORT_ORDER, SortOrder } from '../../../common/constants/sort.constants';
 import { SUB_METER_MAPPING_FILTERS, SubMeterMappingFilter } from '../meter-inventory.rules';
 import { DEACTIVATION_REASON_MAX_LENGTH } from '../master-meter-lifecycle.rules';
+import { MeterKind } from '../meter-origin.constants';
 
-export class CreateMasterMeterDto {
+/**
+ * The master-data fields a meter carries beyond its identity. Meter type, size, communication type and unit of measure are values of managed lists (Settings > Lists): the service checks
+ * each against the ACTIVE list before it is stored, and stores the list value's code. `null` clears a field; leaving it out leaves it as it is.
+ */
+export class MeterMasterDataFieldsDto {
+  @ApiPropertyOptional({ description: 'Code (or label) of an active value of the Meter type list.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  meterType?: string | null;
+
+  @ApiPropertyOptional({ description: 'Code (or label) of an active value of the Meter size list.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  meterSize?: string | null;
+
+  @ApiPropertyOptional({ description: 'Code (or label) of an active value of the Communication type list.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  communicationType?: string | null;
+
+  @ApiPropertyOptional({ description: 'Code (or label) of an active value of the Unit of measure list.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  unitOfMeasure?: string | null;
+
+  @ApiPropertyOptional({ description: 'Free-form technical details: an object of named values (up to 8 KB).' })
+  @IsOptional()
+  @IsObject()
+  technicalDetails?: Record<string, unknown> | null;
+}
+
+export class CreateMasterMeterDto extends MeterMasterDataFieldsDto {
   // required: a meter is identified (and matched to a provider's meter) by its serial number; the unique index stays the last word on duplicates
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
@@ -51,7 +84,7 @@ export class CreateMasterMeterDto {
   installationDate?: string;
 }
 
-export class UpdateMasterMeterDto {
+export class UpdateMasterMeterDto extends MeterMasterDataFieldsDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
@@ -107,7 +140,7 @@ export class SetSubMeterStatusDto extends SetMeterStatusDto {
   reason?: string;
 }
 
-export class CreateSubMeterDto {
+export class CreateSubMeterDto extends MeterMasterDataFieldsDto {
   // required: a meter is identified (and matched to a provider's meter) by its serial number; the unique index stays the last word on duplicates
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
@@ -158,7 +191,7 @@ export class CreateSubMeterDto {
   customerAccountNumber?: string;
 }
 
-export class UpdateSubMeterDto {
+export class UpdateSubMeterDto extends MeterMasterDataFieldsDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
@@ -205,7 +238,7 @@ export class UpdateSubMeterDto {
  */
 export const MASTER_METER_SORT_COLUMNS = {
   id: 'm.id',
-  code: 'm.businessCode',
+  masterMeterCode: 'm.masterMeterCode',
   serialNumber: 'm.serialNumber',
   dtuId: 'm.dtuId',
   propertyName: 'property.name',
@@ -216,9 +249,9 @@ export const MASTER_METER_SORT_COLUMNS = {
 } as const;
 export const SUB_METER_SORT_COLUMNS = {
   id: 's.id',
-  code: 's.businessCode',
+  subMeterCode: 's.subMeterCode',
   serialNumber: 's.serialNumber',
-  masterMeterCode: 'masterMeter.businessCode',
+  masterMeterCode: 'masterMeter.masterMeterCode',
   propertyName: 'property.name',
   communityName: 'community.name',
   unitNumber: 'unit.unitNumber',
@@ -227,8 +260,8 @@ export const SUB_METER_SORT_COLUMNS = {
   createdAt: 's.createdAt',
 } as const;
 /** What the meter lists' `search` looks in — every word must match one of these (a meter is found by what an operator has in hand: its code, serial number, unit or master meter). */
-export const MASTER_METER_SEARCH_COLUMNS = ['m.business_code', 'm.serial_number', 'm.dtu_id'] as const;
-export const SUB_METER_SEARCH_COLUMNS = ['s.business_code', 's.serial_number', 'unit.unit_number', 'masterMeter.business_code'] as const;
+export const MASTER_METER_SEARCH_COLUMNS = ['m.master_meter_code', 'm.serial_number', 'm.dtu_id'] as const;
+export const SUB_METER_SEARCH_COLUMNS = ['s.sub_meter_code', 's.serial_number', 'unit.unit_number', 'masterMeter.master_meter_code'] as const;
 
 /** The filters both meter lists share. Not sortable by itself: each list narrows `sortBy` to its own fields (validation inherited from a parent class would AND the two lists' allowlists together). */
 export class MeterFilterQueryDto extends BasePaginationDto {
@@ -249,6 +282,26 @@ export class MeterFilterQueryDto extends BasePaginationDto {
   @Transform(({ value }) => (value === '' ? undefined : value))
   @IsEnum(MeterStatus)
   status?: MeterStatus;
+
+  @ApiPropertyOptional({ description: 'Meter type list code.' })
+  @IsOptional()
+  @Transform(({ value }) => (value === '' ? undefined : value))
+  @IsString()
+  @MaxLength(50)
+  meterType?: string;
+
+  @ApiPropertyOptional({ description: 'Manufacturer: part of the make, any case.' })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' && value.trim() === '' ? undefined : value))
+  @IsString()
+  @MaxLength(100)
+  manufacturer?: string;
+
+  @ApiPropertyOptional({ description: 'Integration source: meters it created, or meters linked to it.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  sourceId?: number;
 }
 
 /** The master meter list (and its export). */
@@ -261,8 +314,8 @@ export class MeterQueryDto extends MeterFilterQueryDto {
 const emptyStringToUndefined = ({ value }: { value: unknown }) => (value === '' ? undefined : value);
 
 /** The sort allowlists of the Meter Management drill-down lists (`sortBy` → column). The lists' query contract: anything else is a 400. */
-export const METER_COMMUNITY_OVERVIEW_SORT_COLUMNS = { name: 'c.name', code: 'c.businessCode', status: 'c.status' } as const;
-export const METER_PROPERTY_OVERVIEW_SORT_COLUMNS = { name: 'p.name', code: 'p.businessCode', status: 'p.status' } as const;
+export const METER_COMMUNITY_OVERVIEW_SORT_COLUMNS = { name: 'c.name', communityCode: 'c.communityCode', status: 'c.status' } as const;
+export const METER_PROPERTY_OVERVIEW_SORT_COLUMNS = { name: 'p.name', propertyCode: 'p.propertyCode', status: 'p.status' } as const;
 // the unit list orders by the raw columns (its query has no joins, so there is nothing for TypeORM to alias)
 export const METER_UNIT_OVERVIEW_SORT_COLUMNS = { unitNumber: 'u.unit_number', floorNumber: 'u.floor_number', status: 'u.status' } as const;
 
@@ -318,79 +371,51 @@ export class SubMeterQueryDto extends MeterFilterQueryDto {
 }
 
 
-export class ImportFailedRecordDto {
-  @IsNumber()
-  rowNumber!: number;
+/** GET meters/duplicate-check: which existing meters look like the one being registered. Read-only; the register form shows the answer as a warning. */
+export class DuplicateCheckQueryDto {
+  @ApiProperty({ enum: MeterKind })
+  @IsEnum(MeterKind)
+  kind!: MeterKind;
 
-  @IsString()
-  @IsNotEmpty()
-  reason!: string;
-
-  @IsEnum(ImportFailureReason)
-  reasonType!: ImportFailureReason;
-
-  @IsObject()
-  values!: Record<string, string | null>;
-}
-
-export class DownloadErrorReportDto {
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => ImportFailedRecordDto)
-  failedRecords!: ImportFailedRecordDto[];
-
+  @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  batchId?: string;
+  @MaxLength(100)
+  serialNumber?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  dtuId?: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  mBusAddress?: string;
+
+  @ApiPropertyOptional({ description: 'Master meters: the property the meter would belong to.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  propertyId?: number;
+
+  @ApiPropertyOptional({ description: 'Sub meters: the master meter the meter would belong to.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  masterMeterId?: number;
+
+  @ApiPropertyOptional({ description: 'The meter being edited, so it never matches itself.' })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  excludeId?: number;
 }
 
 /** Upper bound for an id list sent in one request (a whole estate-day of readings is about 2,000). */
 export const MAX_BATCH_IDS = 5000;
-
-export class DownloadSuccessReportDto {
-  @IsArray()
-  @ArrayMaxSize(MAX_BATCH_IDS)
-  @Type(() => Number)
-  @IsNumber({}, { each: true })
-  ids!: number[];
-}
-
-
-/** The columns of the import history the page can be sorted by (the rows are sorted in memory, by property — never by SQL). */
-export const IMPORT_HISTORY_SORT_FIELDS = ['fileName', 'importType', 'importedBy', 'importedAt', 'totalRows', 'failedRows', 'status'] as const;
-
-export class ImportHistoryQueryDto {
-  @ApiPropertyOptional({ enum: ['master_meter', 'sub_meter'] })
-  @IsOptional()
-  @IsEnum(['master_meter', 'sub_meter'])
-  type?: 'master_meter' | 'sub_meter';
-
-  @ApiPropertyOptional({ enum: ['success', 'failed', 'partial'] })
-  @IsOptional()
-  @IsEnum(['success', 'failed', 'partial'])
-  status?: 'success' | 'failed' | 'partial';
-
-  @ApiPropertyOptional({ default: DEFAULT_PAGE, minimum: MIN_PAGE })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  page?: number;
-
-  @ApiPropertyOptional({ default: 20, minimum: 1, maximum: 100 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  pageSize?: number;
-
-  @SortableBy(IMPORT_HISTORY_SORT_FIELDS)
-  sortBy?: string;
-
-  @ApiPropertyOptional({ enum: SORT_ORDER_VALUES, default: SORT_ORDER.DESC })
-  @IsOptional()
-  @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.toUpperCase() : value))
-  @IsIn(SORT_ORDER_VALUES)
-  sortOrder?: SortOrder;
-}
 
 export class DailyMeterReadingSummaryQueryDto {
   @ApiPropertyOptional({ description: 'Reading date (YYYY-MM-DD) — defaults to today' })

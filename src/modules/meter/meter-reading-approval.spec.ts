@@ -16,6 +16,9 @@ import { AuditService } from '../../audit/audit.service';
 import { CustomerService } from '../customer/customer.service';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
 import { MeterAssignmentService } from './meter-assignment.service';
+import { MeterDuplicateService } from './meter-duplicate.service';
+import { ReadingReevaluationService } from '../reading-source/reading-reevaluation.service';
+import { MeterMasterDataService } from './meter-master-data.service';
 
 // Isolated unit tests for MeterService's review of readings (approve / revoke / reject / correct): every dependency mocked, no real database connection. They pin the
 // persisted transitions, the review trail, and the safeguards: a rejected reading is never approved directly, a billed reading is never revoked / rejected / corrected,
@@ -25,6 +28,7 @@ describe('MeterService — review of readings', () => {
   let service: MeterService;
   let usersRepo: { findOne: jest.Mock };
   let auditService: { record: jest.Mock };
+  let reevaluation: { reevaluate: jest.Mock; reevaluateInside: jest.Mock };
   let manager: { find: jest.Mock; save: jest.Mock; createQueryBuilder: jest.Mock };
   let dataSource: { transaction: jest.Mock };
   let linkRows: Array<{ id: number; unitId: number | null }>;
@@ -80,6 +84,7 @@ describe('MeterService — review of readings', () => {
   beforeEach(async () => {
     usersRepo = { findOne: jest.fn().mockResolvedValue({ id: 7, firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' }) };
     auditService = { record: jest.fn().mockResolvedValue(undefined) };
+    reevaluation = { reevaluate: jest.fn().mockResolvedValue([]), reevaluateInside: jest.fn().mockResolvedValue([]) };
     linkRows = [];
     billRows = [];
     billQueryCalls = [];
@@ -106,6 +111,9 @@ describe('MeterService — review of readings', () => {
         { provide: DataSource, useValue: dataSource },
         { provide: RolePermissionsService, useValue: {} },
         { provide: MeterAssignmentService, useValue: {} },
+        { provide: MeterMasterDataService, useValue: { normalise: jest.fn(async () => ({})) } },
+        { provide: MeterDuplicateService, useValue: {} },
+        { provide: ReadingReevaluationService, useValue: reevaluation },
       ],
     }).compile();
 
@@ -518,6 +526,8 @@ describe('MeterService — review of readings', () => {
         const result = await service.correctReading(101, { value: 1212.5, reason: ' Display read 1212.5 ' }, 7);
 
         expect(result).toEqual({ id: 101, readingValue: 1212.5, originalReadingValue: 999, approvalStatus: ReadingApprovalStatus.PENDING });
+        // the corrected value is judged again by the automatic checks inside the same transaction, and the reading stays pending (approving it is a separate, deliberate step)
+        expect(reevaluation.reevaluateInside).toHaveBeenCalledWith(manager, [101], { reason: 'value corrected by a reviewer', actorId: 7, relink: false, keepPending: true });
         expect(manager.save).toHaveBeenCalledWith(
           MeterReading,
           expect.objectContaining({

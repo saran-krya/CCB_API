@@ -1,14 +1,16 @@
+/**
+ * Generated business codes of the records that HAVE one: billing cycles, bill runs, invoices, tariffs, field inspections and bill adjustments.
+ *
+ * The five master-data entities — Community, Property, Unit, Master Meter and Sub Meter — have NO generic business code: each has only its own entity-specific code (communityCode, propertyCode, unitCode,
+ * masterMeterCode, subMeterCode; see integration/sync/source-entity-code.ts), so nothing here generates, reads or validates a code for them.
+ */
 export const BUSINESS_CODE_PREFIXES = {
-  COMMUNITY: 'COM',
-  PROPERTY: 'PRP',
-  UNIT: 'UNT',
   BILLING_CYCLE: 'ILCY',
   BILLING_RUN: 'BLR',
   INVOICE: 'INV',
   TARIFF: 'TAR',
-  MASTER_METER: 'MMT',
-  SUB_METER: 'SMT',
   FIELD_INSPECTION: 'FIR',
+  BILL_ADJUSTMENT: 'ADJ',
 } as const;
 
 export function generateBusinessCode(prefix: string, id: number): string {

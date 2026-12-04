@@ -22,4 +22,9 @@ export const LOV_CATEGORY = {
   LANGUAGE: 'LANGUAGE',
   TIMEZONE: 'TIMEZONE',
   DATE_FORMAT: 'DATE_FORMAT',
+  // Meter master data (Meter Inventory): the lists behind a meter's type, size, communication type and unit of measure.
+  METER_TYPE: 'METER_TYPE',
+  METER_SIZE: 'METER_SIZE',
+  METER_COMMUNICATION_TYPE: 'METER_COMMUNICATION_TYPE',
+  METER_UNIT_OF_MEASURE: 'METER_UNIT_OF_MEASURE',
 };

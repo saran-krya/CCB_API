@@ -145,7 +145,8 @@ export class ReadingSourceRunnerService {
       } catch (err) {
         failure = toAdapterError(err);
         if (failure.kind === 'transient' && attempt < policy.maxAttempts) {
-          const wait = backoffDelayMs(attempt, policy);
+          // the source's own Retry-After (a rate limit) is a floor under our backoff: asking sooner than it said only earns another refusal
+          const wait = Math.max(backoffDelayMs(attempt, policy), failure.retryAfterMs ?? 0);
           this.logger.warn(`${source.code}: attempt ${attempt} failed (${failure.message}); retrying in ${wait} ms`);
           await this.delay(wait);
           continue;

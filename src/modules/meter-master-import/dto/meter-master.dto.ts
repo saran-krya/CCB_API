@@ -166,7 +166,7 @@ export class MeterSearchQueryDto {
   @Min(1)
   sourceId!: number;
 
-  @ApiProperty({ description: 'Part of a business code, serial number or M-Bus address (2+ characters).' })
+  @ApiProperty({ description: 'Part of a sub meter code, serial number or M-Bus address (2+ characters).' })
   @IsString()
   @MaxLength(100)
   search!: string;

@@ -90,6 +90,18 @@ describe('ReadingFilesService', () => {
       });
     });
 
+    it('says whether a batch can still be run again — its raw payload purged by the retention policy or not — and nothing of the kind for an SFTP file-log record', async () => {
+      batchRows = [batchRow({ id: 8, status: 'failed', purgedAt: new Date('2026-11-21T00:00:00.000Z') }), batchRow({ id: 7, status: 'failed', purgedAt: null }), batchRow({ id: 6 })];
+      batchTotal = 3;
+      logItems = [logItem()];
+      logTotal = 1;
+      build();
+
+      const { items } = await service.list({ page: 1, limit: 25 } as never);
+
+      expect(Object.fromEntries(items.map((record) => [record.key, record.purged]))).toEqual({ 'batch:8': true, 'batch:7': false, 'batch:6': false, 'log:11': null });
+    });
+
     it('an expected delivery that never arrived is a MISSING record, apart from the received ones — it has no file', async () => {
       logItems = [logItem({ id: 12, file_name: null, file_status: 'missing', file_size_bytes: null, processing_completed_at: null, valid_reading_count: 0, anomaly_count: 0, received_meter_count: 0 })];
       logTotal = 1;

@@ -2,7 +2,7 @@ import { BadRequestException, Logger, NotFoundException, ServiceUnavailableExcep
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { EMAIL_EVENT_AUDIT_ACTION, EMAIL_EVENT_AUDIT_MODULE, EMAIL_EVENT_BINDING_CACHE_TTL_MS } from './email-event.constants';
 import { EmailEventBindingService } from './email-event-binding.service';
-import { EMAIL_EVENT, EMAIL_EVENTS } from './email-events';
+import { ACTIVE_EMAIL_EVENTS, EMAIL_EVENT, EMAIL_EVENTS } from './email-events';
 import { EmailEventBinding } from './entities/email-event-binding.entity';
 
 const ADMIN: AuthenticatedUser = { sub: 42, email: 'admin@example.com', roleId: 1, roleName: 'SUPER_ADMIN' };
@@ -99,7 +99,7 @@ describe('EmailEventBindingService', () => {
     it('lists every event of the catalogue, reserved ones included', async () => {
       const { service } = build();
       expect((await service.getAllEffective()).map((entry) => entry.eventCode)).toContain(EMAIL_EVENT.MISSING_DTU);
-      expect((await service.getAllEffective()).length).toBe(19);
+      expect((await service.getAllEffective()).length).toBe(EMAIL_EVENTS.length);
     });
   });
 
@@ -183,7 +183,7 @@ describe('EmailEventBindingService', () => {
     it('writes the default row of every active event that has none, and leaves existing rows alone', async () => {
       const { service, bindings } = build([row('STAFF_INVITED', 'MY_INVITE')]);
       await service.ensureBindings();
-      expect(bindings.insert).toHaveBeenCalledTimes(10);
+      expect(bindings.insert).toHaveBeenCalledTimes(ACTIVE_EMAIL_EVENTS.length - 1); // every active event but the one that already has a row
       const written = bindings.insert.mock.calls.map(([value]) => value);
       expect(written).not.toContainEqual(expect.objectContaining({ eventCode: 'STAFF_INVITED' }));
       expect(written).toContainEqual({ eventCode: 'PASSWORD_RECOVERY_REQUESTED', templateKey: 'PASSWORD_RECOVERY', isEnabled: true, updatedBy: null });

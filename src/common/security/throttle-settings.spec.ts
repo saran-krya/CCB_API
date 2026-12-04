@@ -1,4 +1,4 @@
-import { strictRateLimit } from './throttle-settings';
+import { connectionTestRateLimit, strictRateLimit } from './throttle-settings';
 import { NO_SECURITY_POLICY_OVERRIDES, setSecurityPolicyOverrides } from '../../modules/security-policy/security-policy.cache';
 
 describe('strictRateLimit — Security Policy override', () => {
@@ -38,5 +38,46 @@ describe('strictRateLimit — Security Policy override', () => {
     setSecurityPolicyOverrides({ ...NO_SECURITY_POLICY_OVERRIDES, signInRateLimitMaxAttempts: 25 });
     expect(strictRateLimit(true).default.limit()).toBe(10);
     expect(strictRateLimit().default.limit()).toBe(25);
+  });
+});
+
+describe('connectionTestRateLimit — the integration "Test connection" (every call is a real outbound request)', () => {
+  const names = ['THROTTLE_CONNECTION_TEST_LIMIT', 'THROTTLE_CONNECTION_TEST_TTL_SECONDS'];
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const name of names) {
+      saved[name] = process.env[name];
+      delete process.env[name];
+    }
+  });
+
+  afterEach(() => {
+    for (const name of names) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+
+  it('defaults to 20 tests per 60 s per client — well below the global limit', () => {
+    const { limit, ttl } = connectionTestRateLimit().default;
+    expect(limit()).toBe(20);
+    expect(ttl()).toBe(60_000);
+  });
+
+  it('is tunable from the environment, resolved on every call (like the sign-in limit)', () => {
+    const { limit, ttl } = connectionTestRateLimit().default;
+    process.env.THROTTLE_CONNECTION_TEST_LIMIT = '5';
+    process.env.THROTTLE_CONNECTION_TEST_TTL_SECONDS = '30';
+    expect(limit()).toBe(5);
+    expect(ttl()).toBe(30_000);
+  });
+
+  it('falls back to the defaults for a value that is not a positive number', () => {
+    process.env.THROTTLE_CONNECTION_TEST_LIMIT = 'many';
+    process.env.THROTTLE_CONNECTION_TEST_TTL_SECONDS = '-1';
+    const { limit, ttl } = connectionTestRateLimit().default;
+    expect(limit()).toBe(20);
+    expect(ttl()).toBe(60_000);
   });
 });

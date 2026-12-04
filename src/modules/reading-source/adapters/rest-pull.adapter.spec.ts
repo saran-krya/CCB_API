@@ -161,6 +161,23 @@ describe('RestPullAdapter', () => {
     expect(await kindFor(302)).toBe('permanent');
   });
 
+  it('carries the Retry-After of the API on a 429 / 503 (seconds or a date, bounded) so the runner can wait at least that long', async () => {
+    const retryAfterFor = async (headers: Record<string, string>, status = 429) => {
+      respond = () => ({ status, body: {}, headers });
+      try {
+        await collect(ctx({}));
+        return 'no error';
+      } catch (err) {
+        return (err as { retryAfterMs?: number }).retryAfterMs;
+      }
+    };
+    expect(await retryAfterFor({ 'retry-after': '7' })).toBe(7000);
+    expect(await retryAfterFor({ 'retry-after': '7' }, 503)).toBe(7000);
+    expect(await retryAfterFor({ 'retry-after': '3600' })).toBe(60_000); // a provider cannot park a worker for an hour
+    expect(await retryAfterFor({})).toBeUndefined();
+    expect(await retryAfterFor({ 'retry-after': 'soon' })).toBeUndefined();
+  });
+
   it('refuses a private host that is not in the allowlist, before sending anything, and an unreachable host is transient', async () => {
     await expect(collect(ctx({}, {}, { allowlist: [] }))).rejects.toMatchObject({ kind: 'config', message: expect.stringContaining('allowlist') });
     expect(requests).toHaveLength(0);

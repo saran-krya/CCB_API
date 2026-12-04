@@ -33,12 +33,19 @@ describe('the field mapping of a provider\'s meter master data (any provider: no
   });
 
   it('matching rules: property / unit keys, the optional additional identifier (which needs its field), unit-only matching', () => {
-    expect(validateMasterMapping(csvMapping({ matching: { propertyKey: 'property_name', unitKey: 'business_code', unitOnly: false } })).config?.matching).toMatchObject({ propertyKey: 'property_name', unitKey: 'business_code', unitOnly: false });
+    expect(validateMasterMapping(csvMapping({ matching: { propertyKey: 'property_name', unitKey: 'unit_code', unitOnly: false } })).config?.matching).toMatchObject({ propertyKey: 'property_name', unitKey: 'unit_code', unitOnly: false });
     expect(validateMasterMapping(csvMapping({ matching: { propertyKey: 'zip' } })).issues[0].path).toBe('mapping.matching.propertyKey');
-    expect(validateMasterMapping(csvMapping({ matching: { additionalIdentifier: 'business_code' } })).issues[0].path).toBe('mapping.fields.additionalIdentifier');
-    const configured = validateMasterMapping(csvMapping({ fields: { externalMeterId: { from: 'a' }, additionalIdentifier: { from: 'Code' } }, matching: { additionalIdentifier: 'business_code' } }));
+    expect(validateMasterMapping(csvMapping({ matching: { additionalIdentifier: 'sub_meter_code' } })).issues[0].path).toBe('mapping.fields.additionalIdentifier');
+    const configured = validateMasterMapping(csvMapping({ fields: { externalMeterId: { from: 'a' }, additionalIdentifier: { from: 'Code' } }, matching: { additionalIdentifier: 'sub_meter_code' } }));
     expect(configured.ok).toBe(true);
-    expect(configured.config?.matching.additionalIdentifier).toBe('business_code');
+    expect(configured.config?.matching.additionalIdentifier).toBe('sub_meter_code');
+  });
+
+  it('a mapping saved with the retired generic `business_code` is read as the entity\'s own code, and is written back that way', () => {
+    const legacy = validateMasterMapping(csvMapping({ fields: { externalMeterId: { from: 'a' }, additionalIdentifier: { from: 'Code' } }, matching: { propertyKey: 'business_code', unitKey: 'business_code', additionalIdentifier: 'business_code' } }));
+    expect(legacy.ok).toBe(true);
+    expect(legacy.config?.matching).toMatchObject({ propertyKey: 'property_code', unitKey: 'unit_code', additionalIdentifier: 'sub_meter_code' });
+    expect(JSON.stringify(legacy.config)).not.toContain('business_code');
   });
 });
 

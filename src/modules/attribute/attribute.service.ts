@@ -50,6 +50,12 @@ const ATTRIBUTE_BOUNDS: Record<string, { min: number; max: number }> = {
   READING_STUCK_READINGS: { min: 2, max: 30 },
   READING_SPIKE_MULTIPLIER: { min: 1.5, max: 20 },
   READING_SPIKE_MIN_HISTORY_DAYS: { min: 3, max: 60 },
+  READING_MAX_DAILY_MULTIPLE: { min: 0, max: 100 },
+  READING_HARD_MAX_DAILY_KWH: { min: 0, max: 10_000_000 },
+  // risk-based approval (sftp/reading-risk.ts reads the same bounds back, and falls back to its defaults outside them)
+  READING_AUTO_APPROVE_MAX_RISK: { min: 0, max: 60 },
+  READING_HIGH_RISK_MIN_SCORE: { min: 40, max: 95 },
+  READING_CRITICAL_RISK_MIN_SCORE: { min: 50, max: 100 },
 };
 
 function assertValidLockableTariffFields(value: string): void {
@@ -121,11 +127,13 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
     groupDescription: 'Defaults and guardrails applied to the tariff creation, approval, and versioning workflow',
   };
 
-  const meterImportGroup = {
+  // The columns of the Excel EXPORT of the two inventories (System Attributes > Meter). The group key and the two attribute keys keep the names stored from when the same lists also drove a
+  // bulk import (removed): an installation's configured columns live under them.
+  const meterExportGroup = {
     module: APP_MODULE_KEY.METER,
     groupKey: 'meter_bulk_import',
-    groupLabel: 'Bulk Import',
-    groupDescription: 'Approval thresholds and general settings for Master Meter and Sub Meter bulk import/export',
+    groupLabel: 'Export Columns',
+    groupDescription: 'The columns and headers of the Master Meter and Sub Meter Excel export',
   };
 
   const readingChecksGroup = {
@@ -362,9 +370,9 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
     },
 
     {
-      ...meterImportGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS,
-      label: 'Master Meter Import Column Configuration', valueType: AttributeValueType.TEXT,
-      description: 'Configure the column headers used in the Master Meter import/export template. Locked columns are mandatory and cannot be disabled.',
+      ...meterExportGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.MASTER_METER_IMPORT_COLUMNS,
+      label: 'Master Meter Export Column Configuration', valueType: AttributeValueType.TEXT,
+      description: 'Configure the columns and headers of the Master Meter Excel export. Locked columns cannot be disabled.',
       value: JSON.stringify([
         { internalField: 'masterMeterId', displayLabel: 'Master Meter ID', mandatory: true, locked: true, enabled: true },
         { internalField: 'serialNumber', displayLabel: 'Serial Number', mandatory: true, locked: true, enabled: true },
@@ -380,9 +388,9 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
       displayOrder: 1,
     },
     {
-      ...meterImportGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.SUB_METER_IMPORT_COLUMNS,
-      label: 'Sub-Meter Import Column Configuration', valueType: AttributeValueType.TEXT,
-      description: 'Configure the column headers used in the Sub-Meter import/export template. Locked columns are mandatory and cannot be disabled.',
+      ...meterExportGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.SUB_METER_IMPORT_COLUMNS,
+      label: 'Sub-Meter Export Column Configuration', valueType: AttributeValueType.TEXT,
+      description: 'Configure the columns and headers of the Sub-Meter Excel export. Locked columns cannot be disabled.',
       value: JSON.stringify([
         { internalField: 'subMeterId', displayLabel: 'Sub-Meter ID', mandatory: true, locked: true, enabled: true },
         { internalField: 'serialNumber', displayLabel: 'Serial Number', mandatory: true, locked: true, enabled: true },
@@ -430,6 +438,36 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
       label: 'Spike Check Minimum History', valueType: AttributeValueType.NUMBER, value: '7',
       description: 'A meter needs at least this many days of accepted readings before a spike can be called (3 to 60)',
       unit: 'days', displayOrder: 3,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_MAX_DAILY_MULTIPLE,
+      label: 'Excessive Consumption Multiple', valueType: AttributeValueType.NUMBER, value: '5',
+      description: 'A day\'s consumption above this many times the largest day the meter has had recently is flagged as excessive (0 switches the check off, up to 100)',
+      unit: 'times', displayOrder: 4,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_HARD_MAX_DAILY_KWH,
+      label: 'Daily Consumption Limit', valueType: AttributeValueType.NUMBER, value: '0',
+      description: 'A day\'s consumption above this many kWh is flagged as excessive whatever the meter\'s history says (0 = no limit)',
+      unit: 'kWh', displayOrder: 5,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_AUTO_APPROVE_MAX_RISK,
+      label: 'Automatic Approval Risk Limit', valueType: AttributeValueType.NUMBER, value: '0',
+      description: 'A reading whose findings are all non-blocking is approved automatically when its risk score is at or below this. 0 = only a reading with no finding is approved automatically (0 to 60)',
+      unit: 'points', displayOrder: 6,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_HIGH_RISK_MIN_SCORE,
+      label: 'High Risk Threshold', valueType: AttributeValueType.NUMBER, value: '70',
+      description: 'From this risk score a reading is high risk: only a reviewer who also holds the senior approval permission may approve it, with a note (40 to 95)',
+      unit: 'points', displayOrder: 7,
+    },
+    {
+      ...readingChecksGroup, scope: AttributeScope.MODULE, key: ATTRIBUTE_KEY.READING_CRITICAL_RISK_MIN_SCORE,
+      label: 'Critical Risk Threshold', valueType: AttributeValueType.NUMBER, value: '90',
+      description: 'From this risk score a reading is critical (senior review too). Must be higher than the high risk threshold, or both fall back to their defaults (50 to 100)',
+      unit: 'points', displayOrder: 8,
     },
 
     {
@@ -627,6 +665,12 @@ function buildAttributeSeed(sessionTimeoutMinutes: number): AttributeSeedRow[] {
 }
 
 const RETIRED_ATTRIBUTE_KEYS = [
+  // Automatic meter assignment / commissioning during a provider's meter sync was REMOVED (2026-11-30): a synchronization imports meter inventory only and never assigns, installs or commissions a meter.
+  // These three switches therefore have nothing to switch. They are retired explicitly — the boot step below deletes them wherever they exist — instead of being left behind as settings that look as if
+  // they still did something (or, if one were ever read again, that a missing row could silently turn on).
+  'METER_AUTO_ASSIGN_ENABLED',
+  'METER_AUTO_COMMISSION_ENABLED',
+  'METER_AUTO_ASSIGN_NATURAL_KEYS',
   'DEFAULT_CYCLE_STATUS_ACTIVE',
   'METER_BULK_IMPORT_APPROVAL_THRESHOLD',
   // Superseded by independent SECURITY_DEPOSIT_MANDATORY_OWNER/_TENANT — the old single global flag

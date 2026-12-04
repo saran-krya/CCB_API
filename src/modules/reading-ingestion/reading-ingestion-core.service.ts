@@ -1,13 +1,16 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { Community } from '../community/entities/community.entity';
-import { unitOnDate } from '../meter/meter-mapping.rules';
+import { replacedOnOrBefore, unitOnDate } from '../meter/meter-mapping.rules';
+import { findBilledReadings, ReadingBillingKey } from '../meter/meter-reading-billing';
 import { Property } from '../property/entities/property.entity';
 import { MeterHierarchyResolverService, ResolvedMeterHierarchy } from '../sftp/meter-hierarchy-resolver.service';
 import { MeterReading, ReadingAnomalyCode, ReadingApprovalStatus, ReadingValidationStatus } from '../sftp/entities/meter-reading.entity';
 import { SftpIngestionLog } from '../sftp/entities/sftp-ingestion-log.entity';
 import { ReadingCheckContextService } from '../sftp/reading-check-context.service';
-import { evaluateReading, HistoricReading, ReadingCheckFinding } from '../sftp/reading-checks';
+import { evaluateReadingChecks, FINDING_WEIGHTS, HistoricReading, ReadingCheckFinding } from '../sftp/reading-checks';
+import { assessRisk } from '../sftp/reading-risk';
+import { MeterReadingFinding } from './entities/meter-reading-finding.entity';
 import { ANOMALY_MESSAGE_MAX_LENGTH, clampText, formatReadingValue, isValidIsoDate, METER_ID_MAX_LENGTH, parseReadingNumber, UNIT_LABEL_MAX_LENGTH } from '../sftp/reading-values.util';
 import { AnomalySeverity, RowValidationError, RowValidationResult, ValidationService } from '../sftp/validation.service';
 import { SubMeter } from '../meter/entities/sub-meter.entity';
@@ -51,6 +54,23 @@ export interface CoreTrace {
   rowRefs?: Array<string | null>;
   /** Per input row: the time of day the source reported, when it did. */
   observedAt?: Array<string | null>;
+  /** The communities / properties the source is set up to deliver for (its expectation scope). A meter outside them is flagged VAL-016; absent or empty = no scope. */
+  scope?: { communityIds: number[]; propertyIds: number[] } | null;
+}
+
+/** The identity of an unlinked reading for the purpose of "the same one again": the meter identifier as received, the day and the value at the 4 decimals the column holds. */
+const heldKey = (meterId: string, date: string, value: string | number): string => `${meterId}::${date}::${Number(value).toFixed(4)}`;
+
+/** Why a meter lies outside the source's scope, or null when it is inside (or the source has no scope). */
+export function outOfScopeMessage(scope: CoreTrace['scope'], meterCode: string, hierarchy: Pick<ResolvedMeterHierarchy, 'propertyId' | 'communityId'> | undefined): string | null {
+  if (!scope || !hierarchy) return null;
+  const hasCommunities = scope.communityIds.length > 0;
+  const hasProperties = scope.propertyIds.length > 0;
+  if (!hasCommunities && !hasProperties) return null;
+  const inside = (hasProperties && scope.propertyIds.includes(hierarchy.propertyId)) || (hasCommunities && scope.communityIds.includes(hierarchy.communityId));
+  return inside
+    ? null
+    : `Meter ${meterCode} belongs to property ${hierarchy.propertyId} (community ${hierarchy.communityId}), outside the communities and properties this source is set up for — the identifier may be mapped to the wrong meter`;
 }
 
 export interface PersistInput {
@@ -66,6 +86,8 @@ export interface PersistInput {
 }
 
 export interface PersistOutcome {
+  /** Readings held back because their meter lies outside the source's scope: stored UNLINKED (no meter, no unit, no property), waiting for a person — nothing is billed from them. */
+  quarantinedCount: number;
   /** Every row skipped because that meter and day already had a reading (conflicts included — exactly what the file-level counter always counted). */
   duplicateReadingCount: number;
   /** Of those, the ones that arrived with a DIFFERENT value and were quarantined for review (decision D8). */
@@ -140,7 +162,8 @@ export class ReadingIngestionCoreService {
       total: 0,
       bySeverity: { [AnomalySeverity.CRITICAL]: 0, [AnomalySeverity.HIGH]: 0, [AnomalySeverity.MEDIUM]: 0, [AnomalySeverity.LOW]: 0 } as Record<AnomalySeverity, number>,
     };
-    const outcome: PersistOutcome = { duplicateReadingCount: 0, conflictCount: 0, checkFlagged: 0, extraAnomalies, resolvedPropertyIds, resolvedCommunityIds };
+    const outcome: PersistOutcome = { quarantinedCount: 0, duplicateReadingCount: 0, conflictCount: 0, checkFlagged: 0, extraAnomalies, resolvedPropertyIds, resolvedCommunityIds };
+    let quarantinedCount = 0;
     if (rows.length === 0) return outcome;
 
     // Reading-level duplicate check (defense in depth alongside the DB unique constraint on meter_readings(sub_meter_id, reading_date)): for every row that
@@ -178,12 +201,31 @@ export class ReadingIngestionCoreService {
     const entityRowIndex: number[] = [];
     const pendingConflicts: PendingConflict[] = [];
     const inBatch = new Map<string, { value: string | null; index: number }>();
+    // The unlinked readings this source already holds for the meters and days of this batch: a reading that will be stored unlinked is still a reading a source may deliver again (an
+    // overlapping pull, a re-sent file), and the same one held twice is a duplicate like any other.
+    const heldBefore = await this.loadHeldUnlinked(manager, rows, hierarchyByMeterId, trace);
+    const heldInBatch = new Set<string>();
 
     // What the automatic checks compare each reading with: the limits, and each meter's accepted readings from before the dates in this batch.
     const today = todayInBusinessZone();
     const checkSettings = await this.checks.loadSettings();
     const fileDates = rows.map((r) => (isValidIsoDate(r.reading_date?.trim() ?? '') ? (r.reading_date as string).trim() : fallbackDate)).sort();
     const histories = await this.checks.loadHistories(manager, [...candidateSubMeterIds], fileDates[0]);
+    const riskSettings = await this.checks.loadRiskSettings();
+    const eventsByMeter = await this.checks.loadVerifiedEvents(manager, [...candidateSubMeterIds]);
+
+    // Which of this batch's readings fall inside a period an issued bill already covers (VAL-013): one query for the whole batch, keyed by the row's position.
+    const billingKeys: ReadingBillingKey[] = [];
+    rows.forEach((row, index) => {
+      const hierarchy = row.meter_id?.trim() ? hierarchyByMeterId.get(row.meter_id.trim()) : undefined;
+      if (!hierarchy) return;
+      const date = isValidIsoDate(row.reading_date?.trim() ?? '') ? (row.reading_date as string).trim() : fallbackDate;
+      const unitId = unitOnDate(hierarchy.assignments ?? [], date, hierarchy.unitId);
+      if (unitId !== null) billingKeys.push({ id: index, unitId, readingDate: date });
+    });
+    const billedByRow = billingKeys.length > 0 ? await findBilledReadings(manager, billingKeys) : new Map<number, { billReference: string | null; periodStart: string; periodEnd: string }>();
+    /** The findings of each saved reading, in the order the entities are saved (stored in `meter_reading_findings` once the readings have ids). */
+    const entityFindings: ReadingCheckFinding[][] = [];
 
     rows.forEach((row, index) => {
       const meterId = row.meter_id?.trim() ?? '';
@@ -194,6 +236,63 @@ export class ReadingIngestionCoreService {
       // Only a value the DECIMAL(14,4) column can hold is stored; anything else (text, an out-of-range number) is kept as NULL and reported through the
       // anomaly below — a cell the database would reject must never abort the whole batch.
       const parsedValue = parseReadingNumber(row.reading_value);
+
+      // A meter outside the communities / properties this source is set up for is NEVER linked: the source is probably mapped to the wrong meter, and a reading linked to it would be
+      // approved, flagged or billed as that meter's own. It is held unlinked (like a reading of an unknown meter) for a person to decide, and the same one is never held twice.
+      const outOfScope = hierarchy ? outOfScopeMessage(trace?.scope, meterId, hierarchy) : null;
+      if (trace?.sourceId && meterId && isValidIsoDate(rawDate) && parsedValue.ok && (!hierarchy || outOfScope)) {
+        const key = heldKey(meterId, resolvedReadingDate, parsedValue.value);
+        if (heldBefore.has(key) || heldInBatch.has(key)) {
+          duplicateReadingCount += 1;
+          return;
+        }
+        heldInBatch.add(key);
+      }
+      if (hierarchy && outOfScope) {
+        const held: ReadingCheckFinding = { code: ReadingAnomalyCode.OUT_OF_SCOPE_METER, severity: AnomalySeverity.MEDIUM, message: clampText(outOfScope, ANOMALY_MESSAGE_MAX_LENGTH), points: FINDING_WEIGHTS[ReadingAnomalyCode.OUT_OF_SCOPE_METER].points, blocking: true };
+        const rowError = worstErrorByRow.get(index + 1);
+        const heldFindings: ReadingCheckFinding[] = [held];
+        if (rowError) {
+          const code = toAnomalyCode(rowError);
+          heldFindings.push({ code, severity: rowError.severity, message: clampText(rowError.message, ANOMALY_MESSAGE_MAX_LENGTH), points: FINDING_WEIGHTS[code].points, blocking: FINDING_WEIGHTS[code].blocking });
+        }
+        const heldAssessment = assessRisk(heldFindings, riskSettings);
+        readingEntities.push(
+          manager.create(MeterReading, {
+            meterId: clampText(meterId, METER_ID_MAX_LENGTH),
+            readingDate: resolvedReadingDate,
+            readingValue: parsedValue.ok ? formatReadingValue(parsedValue.value) : null,
+            unit: clampText(row.unit?.trim(), UNIT_LABEL_MAX_LENGTH) || null,
+            validationStatus: ReadingValidationStatus.ANOMALY,
+            anomalyCode: held.code,
+            anomalySeverity: held.severity,
+            anomalyMessage: held.message,
+            riskScore: heldAssessment.score,
+            riskLevel: heldAssessment.level,
+            // never auto-approved (the finding is blocking): a person decides, after the source's scope or its identifier is corrected
+            approvalStatus: ReadingApprovalStatus.PENDING,
+            approvedAt: null,
+            approvedBy: null,
+            reviewNote: null,
+            sourceFile: sourceFile ?? null,
+            source: trace?.sourceId ? ({ id: trace.sourceId } as ReadingSource) : null,
+            rawPayload: trace?.rawPayloadId ? ({ id: trace.rawPayloadId } as ReadingRawPayload) : null,
+            sourceRowRef: trace?.rowRefs?.[index] ? clampText(trace.rowRefs[index] as string, 100) : null,
+            observedAt: trace?.observedAt?.[index] ? new Date(trace.observedAt[index] as string) : null,
+            subMeter: null,
+            propertyUnit: null,
+            property: null,
+            community: null,
+          }),
+        );
+        entityPairKeys.push('');
+        entityRowIndex.push(index);
+        entityFindings.push(heldFindings);
+        quarantinedCount += 1;
+        extraAnomalies.total += 1;
+        extraAnomalies.bySeverity[held.severity] += 1;
+        return;
+      }
 
       if (hierarchy) {
         const pairKey = `${hierarchy.subMeterId}::${resolvedReadingDate}`;
@@ -234,11 +333,15 @@ export class ReadingIngestionCoreService {
       // The unit is the one the meter measured ON THE READING'S DATE (its assignment history), not merely its current one.
       const unitOnTheDay = hierarchy ? unitOnDate(hierarchy.assignments ?? [], resolvedReadingDate, hierarchy.unitId) : null;
 
-      // The row-level validation has the first word (malformed data); a row that passes it is compared with the meter's own history and mapping.
-      let finding: ReadingCheckFinding | null = null;
-      if (!worstError) {
+      // The row-level validation has the first word (malformed data); a row that passes it is compared with the meter's own history and mapping — every check that applies is
+      // reported (a reading can be both a spike AND in a billed period), each with its risk points.
+      let findings: ReadingCheckFinding[] = [];
+      if (worstError) {
+        const code = toAnomalyCode(worstError);
+        findings = [{ code, severity: worstError.severity, message: clampText(worstError.message, ANOMALY_MESSAGE_MAX_LENGTH), points: FINDING_WEIGHTS[code].points, blocking: FINDING_WEIGHTS[code].blocking }];
+      } else {
         const history: HistoricReading[] = hierarchy ? (histories.get(hierarchy.subMeterId) ?? []).filter((h) => h.date < resolvedReadingDate) : [];
-        finding = evaluateReading({
+        findings = evaluateReadingChecks({
           meterCode: meterId,
           readingDate: resolvedReadingDate,
           value: parsedValue.ok ? parsedValue.value : null,
@@ -248,22 +351,27 @@ export class ReadingIngestionCoreService {
           commissioning: hierarchy?.commissioning ?? null,
           today,
           settings: checkSettings,
+          events: hierarchy ? (eventsByMeter.get(hierarchy.subMeterId) ?? []).filter((e) => e.eventDate <= resolvedReadingDate) : [],
+          replacedOn: hierarchy && unitOnTheDay === null ? replacedOnOrBefore(hierarchy.assignments ?? [], resolvedReadingDate) : null,
+          billed: billedByRow.get(index) ?? null,
+          meterUnitOfMeasure: hierarchy?.unitOfMeasure ?? null,
+          readingUnit: row.unit?.trim() || null,
+          outOfScope: outOfScopeMessage(trace?.scope, meterId, hierarchy),
         });
       }
-      const anomaly = worstError
-        ? { code: toAnomalyCode(worstError), severity: worstError.severity, message: clampText(worstError.message, ANOMALY_MESSAGE_MAX_LENGTH) }
-        : finding
-          ? { code: finding.code, severity: finding.severity, message: clampText(finding.message, ANOMALY_MESSAGE_MAX_LENGTH) }
-          : null;
-      if (finding) {
+      const finding: ReadingCheckFinding | null = findings[0] ?? null;
+      const assessment = assessRisk(findings, riskSettings);
+      const anomaly = finding ? { code: finding.code, severity: finding.severity, message: clampText(finding.message, ANOMALY_MESSAGE_MAX_LENGTH) } : null;
+      if (finding && !worstError) {
         extraAnomalies.total += 1;
         extraAnomalies.bySeverity[finding.severity] += 1;
       }
       const validationStatus = anomaly ? ReadingValidationStatus.ANOMALY : ReadingValidationStatus.CLEAN;
-      const isAutoApproved = !anomaly;
+      // a reading with no finding is approved by the system, as it always was; one WITH findings only when none is blocking and its risk is within the administrator's limit
+      const isAutoApproved = assessment.autoApprove;
 
-      // a CLEAN reading becomes part of the meter's history for the later rows of this same batch (a batch may carry several days)
-      if (!anomaly && hierarchy && parsedValue.ok) {
+      // an ACCEPTED reading becomes part of the meter's history for the later rows of this same batch (a batch may carry several days)
+      if (isAutoApproved && hierarchy && parsedValue.ok && !worstError) {
         const list = histories.get(hierarchy.subMeterId) ?? [];
         list.push({ date: resolvedReadingDate, value: parsedValue.value });
         list.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
@@ -281,9 +389,13 @@ export class ReadingIngestionCoreService {
           anomalyCode: anomaly?.code ?? null,
           anomalySeverity: anomaly?.severity ?? null,
           anomalyMessage: anomaly?.message ?? null,
+          riskScore: assessment.score,
+          riskLevel: assessment.level,
           approvalStatus: isAutoApproved ? ReadingApprovalStatus.APPROVED : ReadingApprovalStatus.PENDING,
           approvedAt: isAutoApproved ? processingStartedAt : null,
           approvedBy: isAutoApproved ? 'SYSTEM' : null,
+          // a reading that carried findings and was still approved by the system says why, so nobody has to guess
+          reviewNote: isAutoApproved && findings.length > 0 ? clampText(`Approved by the system: low risk (score ${assessment.score}, within the limit of ${riskSettings.autoApproveMaxScore}), no blocking finding`, 500) : null,
           sourceFile: sourceFile ?? null,
           source: trace?.sourceId ? ({ id: trace.sourceId } as ReadingSource) : null,
           rawPayload: trace?.rawPayloadId ? ({ id: trace.rawPayloadId } as ReadingRawPayload) : null,
@@ -297,6 +409,7 @@ export class ReadingIngestionCoreService {
       );
       entityPairKeys.push(hierarchy ? `${hierarchy.subMeterId}::${resolvedReadingDate}` : '');
       entityRowIndex.push(index);
+      entityFindings.push(findings);
     });
 
     if (readingEntities.length > 0) {
@@ -322,10 +435,73 @@ export class ReadingIngestionCoreService {
       }
     }
 
+    await this.saveFindings(manager, readingEntities, entityFindings);
     outcome.conflictCount = await this.saveConflicts(manager, pendingConflicts, readingEntities, entityPairKeys, trace, sourceFile ?? null);
     outcome.duplicateReadingCount = duplicateReadingCount;
+    outcome.quarantinedCount = quarantinedCount;
     outcome.checkFlagged = extraAnomalies.total;
     return outcome;
+  }
+
+  /**
+   * The unlinked readings (no meter) that `trace.sourceId` already holds for the meters and days of this batch, as `meter::date::value` keys. Only well-formed rows that are going to be stored unlinked are
+   * looked up; soft-deleted ones count (a reviewer's decision stands). Nothing for the legacy SFTP path, which has no source id here.
+   */
+  private async loadHeldUnlinked(manager: EntityManager, rows: Record<string, string>[], hierarchyByMeterId: Map<string, ResolvedMeterHierarchy>, trace: CoreTrace | undefined): Promise<Set<string>> {
+    const held = new Set<string>();
+    const sourceId = trace?.sourceId;
+    if (!sourceId) return held;
+    const meterIds = new Set<string>();
+    let first: string | null = null;
+    let last: string | null = null;
+    for (const row of rows) {
+      const meterId = row.meter_id?.trim() ?? '';
+      const date = row.reading_date?.trim() ?? '';
+      if (!meterId || !isValidIsoDate(date) || !parseReadingNumber(row.reading_value).ok) continue;
+      const hierarchy = hierarchyByMeterId.get(meterId);
+      if (hierarchy && !outOfScopeMessage(trace?.scope, meterId, hierarchy)) continue; // it will be linked: the meter-and-day key is its duplicate check
+      meterIds.add(meterId);
+      if (first === null || date < first) first = date;
+      if (last === null || date > last) last = date;
+    }
+    if (meterIds.size === 0 || first === null || last === null) return held;
+    const ids = [...meterIds];
+    for (let i = 0; i < ids.length; i += 500) {
+      const found = await manager
+        .getRepository(MeterReading)
+        .createQueryBuilder('mr')
+        .withDeleted()
+        .select('mr.meter_id', 'meterId')
+        .addSelect("DATE_FORMAT(mr.reading_date, '%Y-%m-%d')", 'readingDate')
+        .addSelect('mr.reading_value', 'readingValue')
+        .where('mr.source_id = :sourceId', { sourceId })
+        .andWhere('mr.sub_meter_id IS NULL')
+        .andWhere('mr.meter_id IN (:...ids)', { ids: ids.slice(i, i + 500) })
+        .andWhere('mr.reading_date BETWEEN :first AND :last', { first, last })
+        .getRawMany<{ meterId: string; readingDate: string; readingValue: string | null }>();
+      for (const r of found) if (r.readingValue !== null && r.readingValue !== undefined) held.add(heldKey(r.meterId, r.readingDate, r.readingValue));
+    }
+    return held;
+  }
+
+  /**
+   * Keeps EVERY finding of every saved reading (the reading itself holds only the worst in `anomaly_code`), so the reasons behind its risk score are never lost. A reading that lost an
+   * insert race has no id and is skipped. Writing the explanation is never allowed to lose readings: a failure is logged and the batch still commits.
+   */
+  private async saveFindings(manager: EntityManager, saved: MeterReading[], findings: ReadingCheckFinding[][]): Promise<void> {
+    const rows: Array<Partial<MeterReadingFinding>> = [];
+    saved.forEach((reading, i) => {
+      if (!reading.id) return;
+      for (const f of findings[i] ?? []) {
+        rows.push({ reading: { id: reading.id } as MeterReading, code: f.code, severity: f.severity, riskPoints: f.points, blocking: f.blocking, message: clampText(f.message, ANOMALY_MESSAGE_MAX_LENGTH), details: f.details ?? null });
+      }
+    });
+    if (rows.length === 0) return;
+    try {
+      await manager.getRepository(MeterReadingFinding).insert(rows as never);
+    } catch (err) {
+      this.logger.error(`Could not store the findings of ${rows.length} reading finding(s): ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /** A row that lost an insert race: compare it with the reading that won, so a different value is still quarantined. Never throws. */

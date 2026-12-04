@@ -13,7 +13,7 @@ import { MeterStatus } from './entities/meter-status.enum';
  *     mapped is not expected TODAY, but the assignment itself is what says it was installed on an earlier day (there is no status history, and the current status alone
  *     must not rewrite the past);
  *   - a MASTER meter is never counted: only `sub_meters` rows are looked at, and a master meter has no unit.
- * A sub meter without a business code cannot be matched to a reading (a reading carries the meter's code), so it is not expected either — as before.
+ * A sub meter without a sub meter code cannot be matched to a reading (a reading carries the meter's code), so it is not expected either — as before.
  */
 export interface ExpectedRange {
   /** YYYY-MM-DD, inclusive */
@@ -39,7 +39,7 @@ export function expectedParams(range: ExpectedRange, today: string = localToday(
  */
 export function expectedSubMeterCondition(alias: string): string {
   return (
-    `${alias}.business_code IS NOT NULL AND EXISTS (` +
+    `${alias}.sub_meter_code IS NOT NULL AND EXISTS (` +
     'SELECT 1 FROM meter_assignments ema ' +
     `WHERE ema.sub_meter_id = ${alias}.id AND ema.deleted_at IS NULL ` +
     'AND ema.effective_from <= :expectedEnd ' +
@@ -52,6 +52,6 @@ export function expectedSubMeterCondition(alias: string): string {
 export function noReadingCondition(alias: string): string {
   return (
     'NOT EXISTS (SELECT 1 FROM meter_readings err ' +
-    `WHERE err.meter_id = ${alias}.business_code AND err.reading_date BETWEEN :expectedStart AND :expectedEnd AND err.deleted_at IS NULL)`
+    `WHERE err.meter_id = ${alias}.sub_meter_code AND err.reading_date BETWEEN :expectedStart AND :expectedEnd AND err.deleted_at IS NULL)`
   );
 }

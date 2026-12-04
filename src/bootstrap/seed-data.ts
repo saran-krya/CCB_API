@@ -184,14 +184,6 @@ export const SUB_MODULES: SeedSubModule[] = [
   },
   {
     pModuleCode: 'METER_MANAGEMENT',
-    name: 'Import Center',
-    code: 'IMPORT_CENTER',
-    icon: 'Upload',
-    url: '/business/meters/import-center',
-    displayOrder: 2,
-  },
-  {
-    pModuleCode: 'METER_MANAGEMENT',
     name: 'Meter Reading Operations',
     code: 'SFTP_MONITOR',
     icon: 'FolderSync',
@@ -694,13 +686,6 @@ export const SCREENS: SeedScreen[] = [
     displayOrder: 1,
   },
   {
-    subModuleCode: 'IMPORT_CENTER',
-    name: 'Import Center',
-    code: 'IMPORT_CENTER',
-    url: '/business/meters/import-center',
-    displayOrder: 1,
-  },
-  {
     subModuleCode: 'SFTP_MONITOR',
     name: 'Meter Reading Operations',
     code: 'SFTP_MONITOR',
@@ -963,6 +948,8 @@ export const ACTIONS: SeedAction[] = [
   { screenCode: 'READING_SOURCES', name: 'Manage Source Connections', code: ACTION_CODES.READING_SOURCE_CONNECTION_MANAGE, description: 'Set or change a source\'s connection: server address / URL, credentials, certificates, network allow-list and webhook secret. Platform permission — held by the platform administrator only', displayOrder: 8 },
   { screenCode: 'READING_SOURCES', name: 'Import External Meter Master Data', code: ACTION_CODES.READING_SOURCE_METER_IMPORT, description: 'Import a provider\'s meter master file or records and let the engine map the provider\'s meter identifiers to CCB meters on verified evidence (never installs or moves a meter)', displayOrder: 6 },
   { screenCode: 'READING_SOURCES', name: 'Resolve Meter Mapping Exceptions', code: ACTION_CODES.READING_SOURCE_METER_RESOLVE, description: 'Decide by hand, with a reason, a provider meter the engine could not map; re-run matching', displayOrder: 7 },
+  { screenCode: 'READING_SOURCES', name: 'View Integration Monitoring', code: ACTION_CODES.INTEGRATION_MONITOR_VIEW, description: 'View the Integration Monitoring dashboard: every source\'s health, runs, batches, alerts and the unified exception queue — read-only', displayOrder: 9 },
+  { screenCode: 'READING_SOURCES', name: 'Manage Integration Alerts and Exceptions', code: ACTION_CODES.INTEGRATION_MONITOR_MANAGE, description: 'Acknowledge and resolve alerts; assign, retry, reprocess, resolve or dismiss (with a reason) the exceptions of the meter integration — never resolves an ambiguous mapping by itself', displayOrder: 10 },
 
   {
     screenCode: 'ATTRIBUTES',
@@ -1228,6 +1215,18 @@ export const ACTIONS: SeedAction[] = [
     code: ACTION_CODES.IMPORT_UNIT,
     description: 'Bulk-create units from an uploaded Excel file',
   },
+  {
+    screenCode: 'UNIT',
+    name: 'Confirm Unit Move-In',
+    code: ACTION_CODES.UNIT_MOVE_IN,
+    description: 'Confirm that a customer moved into a unit. This is the only way a unit becomes Occupied: registering a customer or mapping one to a unit never does',
+  },
+  {
+    screenCode: 'UNIT',
+    name: 'Confirm Unit Move-Out',
+    code: ACTION_CODES.UNIT_MOVE_OUT,
+    description: 'Confirm that the occupants moved out of a unit. This is the only way a unit becomes Vacant',
+  },
 
   {
     screenCode: 'CUSTOMER',
@@ -1374,6 +1373,20 @@ export const ACTIONS: SeedAction[] = [
     displayOrder: 1,
   },
   {
+    screenCode: 'DAILY_METER_READINGS',
+    name: 'Reprocess Stored Readings',
+    code: ACTION_CODES.METER_READING_REPROCESS,
+    description: 'Re-evaluate stored readings that could not be linked to a meter or a unit (one, a selection or a date range) after a mapping or an assignment was corrected — only pending readings are touched, nothing is overwritten, a reason is required and every change is audited',
+    displayOrder: 3,
+  },
+  {
+    screenCode: 'DAILY_METER_READINGS',
+    name: 'Approve High-Risk Meter Readings',
+    code: ACTION_CODES.METER_READING_APPROVE_HIGH_RISK,
+    description: 'Approve a reading the automatic checks scored HIGH or CRITICAL risk (on top of Approve Meter Readings) — a note is required; the system never approves such a reading by itself',
+    displayOrder: 4,
+  },
+  {
     screenCode: 'METER_LIST',
     name: 'Export Meters',
     code: ACTION_CODES.METER_EXPORT,
@@ -1393,16 +1406,8 @@ export const ACTIONS: SeedAction[] = [
     screenCode: 'METER_LIST',
     name: 'Register Meter',
     code: ACTION_CODES.METER_CREATE,
-    description: 'Register a new master or sub meter, individually or via bulk import',
+    description: 'Register a new master or sub meter',
     displayOrder: 2,
-  },
-  {
-    screenCode: 'METER_LIST',
-    name: 'Import Meters',
-    code: ACTION_CODES.METER_IMPORT,
-    description: 'Bulk import master or sub meters from an Excel file',
-    parentActionCode: ACTION_CODES.METER_CREATE,
-    displayOrder: 1,
   },
 
   {
@@ -1452,13 +1457,19 @@ export const ACTIONS: SeedAction[] = [
     description: 'Record the final reading of a meter that came off a unit, or the opening reading of a meter that took a unit over, when it was not recorded at the time — a reason is required, an existing reading is never overwritten, and every use is audited',
     displayOrder: 5,
   },
-
   {
-    screenCode: 'IMPORT_CENTER',
-    name: 'View Import Center',
-    code: ACTION_CODES.IMPORT_CENTER_VIEW,
-    description: 'View the Import Center dashboard, template downloads, and bulk import history',
-    displayOrder: 1,
+    screenCode: 'METER_INVENTORY',
+    name: 'Propose Meter Reset / Rollover',
+    code: ACTION_CODES.METER_EVENT_RECORD,
+    description: 'Propose a reset, register roll-over or baseline correction of a sub meter (with the readings before and after it and a reason) — it changes nothing until a second person verifies it',
+    displayOrder: 6,
+  },
+  {
+    screenCode: 'METER_INVENTORY',
+    name: 'Verify Meter Reset / Rollover',
+    code: ACTION_CODES.METER_EVENT_VERIFY,
+    description: 'Verify or reject a proposed reset, roll-over or baseline correction (never the proposer): a verified event stops the readings after it being flagged as "counter went backwards" and is honoured by the bill',
+    displayOrder: 7,
   },
 
   {
@@ -1527,6 +1538,30 @@ export const ACTIONS: SeedAction[] = [
     description: 'Cancel a generated Bill',
     parentActionCode: ACTION_CODES.BILLING_VIEW,
     displayOrder: 2,
+  },
+  {
+    screenCode: 'BILL_REGISTER_SCREEN',
+    name: 'View Bill Adjustments',
+    code: ACTION_CODES.BILL_ADJUSTMENT_VIEW,
+    description: 'View the post-billing adjustments (credit / debit notes) of issued bills and the readings behind them — read-only',
+    parentActionCode: ACTION_CODES.BILLING_VIEW,
+    displayOrder: 3,
+  },
+  {
+    screenCode: 'BILL_REGISTER_SCREEN',
+    name: 'Prepare Bill Adjustments',
+    code: ACTION_CODES.BILL_ADJUSTMENT_CREATE,
+    description: 'Prepare a post-billing adjustment of an issued bill (the recomputed consumption and the difference at the bill\'s own tariff) and submit it for approval — the bill itself is never changed',
+    parentActionCode: ACTION_CODES.BILL_ADJUSTMENT_VIEW,
+    displayOrder: 4,
+  },
+  {
+    screenCode: 'BILL_REGISTER_SCREEN',
+    name: 'Approve Bill Adjustments',
+    code: ACTION_CODES.BILL_ADJUSTMENT_APPROVE,
+    description: 'Approve or reject a post-billing adjustment prepared by somebody else — an approved adjustment is a final credit / debit note',
+    parentActionCode: ACTION_CODES.BILL_ADJUSTMENT_VIEW,
+    displayOrder: 5,
   },
 
   // Personal Settings and Security. Per page: VIEW opens the page and reads the user's OWN data for it; UPDATE changes that

@@ -110,6 +110,8 @@ export function toFailedDtuDto(log: SftpIngestionLog): FailedDtuDto {
 export interface TrendPointDto {
   date: string;
   data_quality_pct?: number;
+  /** Files due that day (the registered DTUs) — beside `files_received` so a trend can draw expected against received. */
+  files_expected?: number;
   files_received?: number;
   anomaly_count?: number;
 }
@@ -122,6 +124,7 @@ export function toTrendPointDto(summary: SftpEstateSummary, metric: TrendMetric)
     point.data_quality_pct = Number(summary.dataQualityPct);
   }
   if (metric === 'all' || metric === 'files_received') {
+    point.files_expected = summary.filesExpected;
     point.files_received = summary.filesReceived;
   }
   if (metric === 'all' || metric === 'anomaly_count') {

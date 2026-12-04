@@ -14,9 +14,9 @@ import { aliasColumns } from '../../../common/utils/sort.util';
 import { PropertyStatus, PropertyType } from '../entities/property.entity';
 
 /** The fields the Properties list can be sorted by (`sortBy`) → the column each sorts on. The list's query contract: anything else is a 400. Only columns the list query SELECTs. */
-export const PROPERTY_SORT_COLUMNS = aliasColumns('p', ['name', 'code', 'businessCode', 'propertyType', 'numberOfFloors', 'status', 'createdAt']);
+export const PROPERTY_SORT_COLUMNS = aliasColumns('p', ['name', 'propertyCode', 'propertyType', 'numberOfFloors', 'status', 'createdAt']);
 /** What the Properties `search` looks in — every word must match one of these. */
-export const PROPERTY_SEARCH_COLUMNS = ['p.name', 'p.code', 'p.businessCode', 'p.location'] as const;
+export const PROPERTY_SEARCH_COLUMNS = ['p.name', 'p.propertyCode', 'p.location'] as const;
 
 export class CreatePropertyDto {
   @ApiProperty({ example: 1 })
@@ -33,7 +33,7 @@ export class CreatePropertyDto {
   @ApiProperty({ example: 'RIV-T01' })
   @IsString()
   @MaxLength(50)
-  code!: string;
+  propertyCode!: string;
 
   @ApiPropertyOptional({ enum: PropertyType, default: PropertyType.RESIDENTIAL })
   @IsEnum(PropertyType)

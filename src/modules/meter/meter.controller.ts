@@ -10,11 +10,8 @@ import {
   Post,
   Query,
   Res,
-  UploadedFile,
-  UseInterceptors,
 } from '@nestjs/common';
-import { FileInterceptor } from '@nestjs/platform-express';
-import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -27,9 +24,7 @@ import {
   DailyMeterReadingSummaryQueryDto,
   DailyReadingsByCommunityQueryDto,
   DailyReadingsTrendQueryDto,
-  DownloadErrorReportDto,
-  DownloadSuccessReportDto,
-  ImportHistoryQueryDto,
+  DuplicateCheckQueryDto,
   MeterCommunitiesOverviewQueryDto,
   MeterPropertiesOverviewQueryDto,
   MeterUnitsOverviewQueryDto,
@@ -42,19 +37,29 @@ import {
   UpdateMasterMeterDto,
   UpdateSubMeterDto,
 } from './dto/meter.dto';
-import { MeterImportType } from './entities/meter-import-type.enum';
+import { MeterKind } from './meter-origin.constants';
 import { MeterService } from './meter.service';
+import { RolePermissionsService } from '../role-permissions/role-permissions.service';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
-import { ERROR_MESSAGES } from '../../common/constants/error-messages.constants';
 import { ISO_DATE_LENGTH, MS_PER_DAY, TREND_MAX_DAYS } from '../../common/constants/time.constants';
-import { XLSX_CONTENT_TYPE, MAX_IMPORT_FILE_SIZE_BYTES } from '../../common/constants/file.constants';
+import { XLSX_CONTENT_TYPE } from '../../common/constants/file.constants';
 
 @ApiBearerAuth()
 @ApiTags('Meters')
 @RouteScope(ROUTE_SCOPE.BUSINESS)
 @Controller({ path: 'meters', version: '1' })
 export class MeterController {
-  constructor(private readonly meters: MeterService) {}
+  constructor(
+    private readonly meters: MeterService,
+    private readonly rolePermissions: RolePermissionsService,
+  ) {}
+
+  /** Whether the signed-in reviewer also holds the senior approval permission (a HIGH / CRITICAL risk reading is approved only by such a reviewer). Resolved live, like every permission. */
+  private canApproveHighRisk(user?: AuthenticatedUser): Promise<boolean> {
+    if (!user) return Promise.resolve(false);
+    const roleIds = user.roleIds ?? [user.roleId];
+    return roleIds.length === 0 ? Promise.resolve(false) : this.rolePermissions.rolesHaveAnyAction(roleIds, [ACTION_CODES.METER_READING_APPROVE_HIGH_RISK], user.sub);
+  }
 
 
   @Get('stats')
@@ -112,28 +117,6 @@ export class MeterController {
   }
 
 
-  @Get('import-history')
-  @Permission(ACTION_CODES.METER_VIEW)
-  @ApiOperation({ summary: 'List recent Master/Sub Meter bulk import runs (file name, counts, duration, status)' })
-  getImportHistory(@Query('limit') limit?: string) {
-    return this.meters.getImportHistory(limit ? Number(limit) : undefined);
-  }
-
-  @Get('import-history/page')
-  @Permission(ACTION_CODES.IMPORT_CENTER_VIEW)
-  @ApiOperation({ summary: 'Filtered, paginated Master/Sub Meter bulk import history — powers the Import Center screen' })
-  getImportHistoryPage(@Query() query: ImportHistoryQueryDto) {
-    return this.meters.getImportHistoryPage(query);
-  }
-
-  @Get('import-history/metaFilters')
-  @Permission(ACTION_CODES.IMPORT_CENTER_VIEW)
-  @ApiOperation({ summary: 'Filter option metadata (Type, Status) for the Import Center table filters' })
-  getImportHistoryMetaFilters() {
-    return this.meters.getImportHistoryMetaFilters();
-  }
-
-
   @Get('master-meters')
   @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_VIEW)
   @ApiOperation({ summary: 'List master meters with pagination, search and filters' })
@@ -155,46 +138,16 @@ export class MeterController {
   @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_EXPORT, ACTION_CODES.METER_EXPORT)
   @ApiOperation({ summary: 'Export master meters to Excel using the configured column list' })
   async exportMasterMeters(@Query() query: MeterQueryDto, @Res() res: Response) {
-    const buffer = await this.meters.exportMeters(MeterImportType.MASTER, query);
+    const buffer = await this.meters.exportMeters(MeterKind.MASTER, query);
     res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="master-meters-export.xlsx"' });
     res.send(buffer);
   }
 
-  @Get('master-meters/import-template')
-  @Permission(ACTION_CODES.METER_CREATE, ACTION_CODES.METER_INVENTORY_CREATE)
-  @ApiOperation({ summary: 'Download the Master Meter bulk import template' })
-  async getMasterMeterImportTemplate(@Res() res: Response) {
-    const buffer = await this.meters.getImportTemplate(MeterImportType.MASTER);
-    res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="master-meter-import-template.xlsx"' });
-    res.send(buffer);
-  }
-
-  @Post('master-meters/import')
-  @Permission(ACTION_CODES.METER_IMPORT, ACTION_CODES.METER_INVENTORY_CREATE)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMPORT_FILE_SIZE_BYTES } }))
-  @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Bulk import master meters from an uploaded Excel file' })
-  importMasterMeters(@UploadedFile() file: Express.Multer.File, @CurrentUser() user?: AuthenticatedUser) {
-    if (!file) throw new BadRequestException(ERROR_MESSAGES.NO_FILE_UPLOADED);
-    return this.meters.importMeters(MeterImportType.MASTER, file.buffer, file.originalname, file.mimetype, user?.sub);
-  }
-
-  @Post('master-meters/import/error-report')
-  @Permission(ACTION_CODES.METER_IMPORT)
-  @ApiOperation({ summary: 'Generate an Excel report of failed rows from a Master Meter import (fix and re-upload)' })
-  async downloadMasterMeterErrorReport(@Body() dto: DownloadErrorReportDto, @Res() res: Response) {
-    const buffer = await this.meters.buildImportErrorReport(MeterImportType.MASTER, dto.failedRecords, dto.batchId);
-    res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="master-meter-import-errors.xlsx"' });
-    res.send(buffer);
-  }
-
-  @Post('master-meters/import/success-report')
-  @Permission(ACTION_CODES.METER_IMPORT)
-  @ApiOperation({ summary: 'Generate an Excel report of the rows successfully created by a Master Meter import' })
-  async downloadMasterMeterSuccessReport(@Body() dto: DownloadSuccessReportDto, @Res() res: Response) {
-    const buffer = await this.meters.buildImportSuccessReport(MeterImportType.MASTER, dto.ids);
-    res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="master-meter-import-success.xlsx"' });
-    res.send(buffer);
+  @Get('duplicate-check')
+  @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_VIEW, ACTION_CODES.METER_CREATE, ACTION_CODES.METER_INVENTORY_CREATE)
+  @ApiOperation({ summary: 'Which existing meters (master or sub) look like the one being registered — serial number compared across both tables, plus the identifiers a unique index guards. Read-only.' })
+  checkDuplicates(@Query() query: DuplicateCheckQueryDto) {
+    return this.meters.checkDuplicates(query);
   }
 
   @Get('master-meters/:id')
@@ -202,7 +155,8 @@ export class MeterController {
   @ApiOperation({ summary: 'Get master meter detail' })
   @ApiParam({ name: 'id', type: Number })
   findOneMasterMeter(@Param('id', ParseIntPipe) id: number) {
-    return this.meters.findOneMasterMeter(id);
+    // the read route alone carries the integration sources the meter is linked to (see MeterService.findOneMasterMeterWithSources)
+    return this.meters.findOneMasterMeterWithSources(id);
   }
 
   @Post('master-meters')
@@ -242,7 +196,7 @@ export class MeterController {
 
   @Get('sub-meters/metaFilters')
   @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_VIEW)
-  @ApiOperation({ summary: 'Filter option metadata (Community, Property, Status) for the Sub Meter inventory list' })
+  @ApiOperation({ summary: 'Filter option metadata (Community, Property, Status, …) for the Sub Meter inventory list' })
   getSubMeterFilterMetadata() {
     return this.meters.getMeterInventoryFilterMetadata();
   }
@@ -252,45 +206,8 @@ export class MeterController {
   @Permission(ACTION_CODES.METER_VIEW, ACTION_CODES.METER_INVENTORY_EXPORT, ACTION_CODES.METER_EXPORT)
   @ApiOperation({ summary: 'Export sub meters to Excel using the configured column list' })
   async exportSubMeters(@Query() query: SubMeterQueryDto, @Res() res: Response) {
-    const buffer = await this.meters.exportMeters(MeterImportType.SUB, query);
+    const buffer = await this.meters.exportMeters(MeterKind.SUB, query);
     res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="sub-meters-export.xlsx"' });
-    res.send(buffer);
-  }
-
-  @Get('sub-meters/import-template')
-  @Permission(ACTION_CODES.METER_CREATE, ACTION_CODES.METER_INVENTORY_CREATE)
-  @ApiOperation({ summary: 'Download the Sub Meter bulk import template' })
-  async getSubMeterImportTemplate(@Res() res: Response) {
-    const buffer = await this.meters.getImportTemplate(MeterImportType.SUB);
-    res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="sub-meter-import-template.xlsx"' });
-    res.send(buffer);
-  }
-
-  @Post('sub-meters/import')
-  @Permission(ACTION_CODES.METER_IMPORT, ACTION_CODES.METER_INVENTORY_CREATE)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMPORT_FILE_SIZE_BYTES } }))
-  @ApiConsumes('multipart/form-data')
-  @ApiOperation({ summary: 'Bulk import sub meters from an uploaded Excel file' })
-  importSubMeters(@UploadedFile() file: Express.Multer.File, @CurrentUser() user?: AuthenticatedUser) {
-    if (!file) throw new BadRequestException(ERROR_MESSAGES.NO_FILE_UPLOADED);
-    return this.meters.importMeters(MeterImportType.SUB, file.buffer, file.originalname, file.mimetype, user?.sub);
-  }
-
-  @Post('sub-meters/import/error-report')
-  @Permission(ACTION_CODES.METER_IMPORT)
-  @ApiOperation({ summary: 'Generate an Excel report of failed rows from a Sub Meter import (fix and re-upload)' })
-  async downloadSubMeterErrorReport(@Body() dto: DownloadErrorReportDto, @Res() res: Response) {
-    const buffer = await this.meters.buildImportErrorReport(MeterImportType.SUB, dto.failedRecords, dto.batchId);
-    res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="sub-meter-import-errors.xlsx"' });
-    res.send(buffer);
-  }
-
-  @Post('sub-meters/import/success-report')
-  @Permission(ACTION_CODES.METER_IMPORT)
-  @ApiOperation({ summary: 'Generate an Excel report of the rows successfully created by a Sub Meter import' })
-  async downloadSubMeterSuccessReport(@Body() dto: DownloadSuccessReportDto, @Res() res: Response) {
-    const buffer = await this.meters.buildImportSuccessReport(MeterImportType.SUB, dto.ids);
-    res.set({ 'Content-Type': XLSX_CONTENT_TYPE, 'Content-Disposition': 'attachment; filename="sub-meter-import-success.xlsx"' });
     res.send(buffer);
   }
 
@@ -365,8 +282,8 @@ export class MeterController {
   @Patch('daily-readings/approve')
   @Permission(ACTION_CODES.METER_READING_APPROVE)
   @ApiOperation({ summary: 'Approve one or more meter readings — persists approval_status=approved, approvedAt, approvedBy' })
-  approveReadings(@Body() dto: SetReadingApprovalDto, @CurrentUser() user?: AuthenticatedUser) {
-    return this.meters.setReadingApproval(dto, true, user?.sub);
+  async approveReadings(@Body() dto: SetReadingApprovalDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.meters.setReadingApproval(dto, true, user?.sub, { canApproveHighRisk: await this.canApproveHighRisk(user) });
   }
 
   @Patch('daily-readings/revoke')

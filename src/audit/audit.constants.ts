@@ -18,6 +18,8 @@ export const AUDIT_MODULE = {
   CUSTOMERS: 'customers',
   FIELD_INSPECTION: 'FieldInspection',
   METER: 'Meter',
+  /** Meter asset mapping (provider file → sub meter / master meter placement): an import (`entityId` = the import) and every decision on a mapping record (`entityId` = the record). Verbs: MAPPING_AUDIT_ACTION. */
+  METER_ASSET_MAPPING: 'MeterAssetMapping',
   METER_READING: 'MeterReading',
   POLICIES: 'policies',
   PROPERTIES: 'properties',
@@ -61,7 +63,8 @@ export const AUDIT_MODULE = {
 };
 
 /** The `action` verbs used by more than one audit entry (create / update / delete / approve, activate / deactivate and the
- *  meter import pair). Module-specific verbs (TariffAuditAction, BillingCycleAuditAction, ...) stay with their module. */
+ *  IMPORT / IMPORT_FAILED pair, no longer written since the Excel meter import was removed but kept so its earlier audit rows stay readable).
+ *  Module-specific verbs (TariffAuditAction, BillingCycleAuditAction, ...) stay with their module. */
 export const AUDIT_ACTION = {
   CREATE: 'CREATE',
   UPDATE: 'UPDATE',
@@ -72,6 +75,34 @@ export const AUDIT_ACTION = {
   IMPORT: 'IMPORT',
   IMPORT_FAILED: 'IMPORT_FAILED',
 };
+
+/** The `action` verbs of the master-data synchronization and of unit occupancy, written under AUDIT_MODULE.COMMUNITIES / PROPERTIES / UNITS with the record as `entityId`
+ *  (and under AUDIT_MODULE.INTEGRATION_SOURCES, with the source as `entityId`, for a source-level action). Never a credential, never a payload: names, ids and reasons. */
+export const MASTER_DATA_AUDIT_ACTION = {
+  /** An existing CCB record that no source had mapped was linked to an external record by its natural key. */
+  ADOPT: 'ADOPT',
+  /** A record was archived (or made inactive) because it left the source — never deleted. */
+  ARCHIVE: 'ARCHIVE',
+  /** A record that had left the source came back and was reactivated. */
+  REACTIVATE: 'REACTIVATE',
+  /** A record's parent changed at the source and CCB followed it. */
+  REPARENT: 'REPARENT',
+  /** A record that needs a person was flagged (a unit that vanished from the source but has a customer or an open meter assignment, a held-back parent change). */
+  REVIEW_FLAG: 'REVIEW_FLAG',
+  /** A person confirmed a move-in / move-out of a unit: the ONLY way a unit becomes occupied or vacant. */
+  MOVE_IN: 'MOVE_IN',
+  MOVE_OUT: 'MOVE_OUT',
+  /** A source's connector settings, dismissal of a failed record, a retry. */
+  CONNECTOR_SETTINGS: 'CONNECTOR_SETTINGS',
+  DISMISS_FAILED: 'DISMISS_FAILED',
+  RETRY_FAILED: 'RETRY_FAILED',
+  /** A sync run was started by hand. */
+  SYNC_RUN: 'SYNC_RUN',
+  /** RETIRED (2026-11-30): nothing writes this action any more — a synchronization imports meter inventory only and never assigns a meter. Kept so audit rows written while automatic assignment existed keep their name. */
+  METER_AUTO_ASSIGN: 'METER_AUTO_ASSIGN',
+  /** A person decided a held assignment review: assigned the meter by hand, or dismissed the provider's statement. */
+  METER_ASSIGNMENT_REVIEW: 'METER_ASSIGNMENT_REVIEW',
+} as const;
 
 /** The `action` verbs written under AUDIT_MODULE.SFTP: a person started an ingestion by hand (it writes real readings, so it is attributed). */
 export const SFTP_AUDIT_ACTION = {
@@ -100,6 +131,47 @@ export const READING_SOURCE_AUDIT_ACTION = {
   METER_MAP_MANUAL: 'METER_MAP_MANUAL',
   METER_MAP_REJECT: 'METER_MAP_REJECT',
   METER_MAP_REMATCH: 'METER_MAP_REMATCH',
+  /** A meter replacement closed the identifier a source used for the old meter (entityId = the source). */
+  ALIAS_CLOSE: 'ALIAS_CLOSE',
+  /** The new meter's identifier at a source was mapped after a replacement, or the source was said to need none (entityId = the source). */
+  REPLACEMENT_MAP: 'REPLACEMENT_MAP',
+  REPLACEMENT_NOT_REQUIRED: 'REPLACEMENT_NOT_REQUIRED',
+  /** The unit conversion of a source's mapping was changed (entityId = the source); newValue names the units, never a payload. */
+  CONVERSION_CHANGED: 'CONVERSION_CHANGED',
+  /** The missing-reading scan found days without a reading (entityId = the source). A day waived by a person is GAP_WAIVE. */
+  GAP_SCAN: 'GAP_SCAN',
+  GAP_WAIVE: 'GAP_WAIVE',
+  /** The monitoring work around the meter integration: alerts (entityId = the alert) and the unified exception queue (entityId = the exception). */
+  ALERT_ACKNOWLEDGE: 'ALERT_ACKNOWLEDGE',
+  ALERT_RESOLVE: 'ALERT_RESOLVE',
+  /** An alert somebody had acknowledged got worse (a higher severity) and was opened again. */
+  ALERT_REOPEN: 'ALERT_REOPEN',
+  EXCEPTION_ASSIGN: 'EXCEPTION_ASSIGN',
+  EXCEPTION_RESOLVE: 'EXCEPTION_RESOLVE',
+  EXCEPTION_DISMISS: 'EXCEPTION_DISMISS',
+  EXCEPTION_REOPEN: 'EXCEPTION_REOPEN',
+  EXCEPTION_RETRY: 'EXCEPTION_RETRY',
+  BATCH_RETRY: 'BATCH_RETRY',
+} as const;
+
+/** The `action` verbs written under AUDIT_MODULE.METER_READING by the recovery work (`entityId` = the reading): a stored reading that could not be linked was re-evaluated against the
+ *  mappings and assignments as they are now, a duplicate of an existing reading was set aside, a different value was quarantined as a conflict, or a verified meter event cleared a flag. */
+export const READING_RECOVERY_AUDIT_ACTION = {
+  REPROCESS: 'REPROCESS',
+  REPROCESS_DUPLICATE: 'REPROCESS_DUPLICATE',
+  REPROCESS_CONFLICT: 'REPROCESS_CONFLICT',
+  EVENT_REEVALUATE: 'EVENT_REEVALUATE',
+  /** A reading's value was corrected and the checks were run again on it (it stays pending). */
+  RECHECK: 'RECHECK',
+} as const;
+
+/** The `action` verbs of a post-billing adjustment, written under AUDIT_MODULE.BILLING_MANAGEMENT with the ADJUSTMENT as `entityId` (the bill itself is never changed, so nothing is written for it). */
+export const BILL_ADJUSTMENT_AUDIT_ACTION = {
+  CREATE: 'ADJUSTMENT_CREATE',
+  SUBMIT: 'ADJUSTMENT_SUBMIT',
+  APPROVE: 'ADJUSTMENT_APPROVE',
+  REJECT: 'ADJUSTMENT_REJECT',
+  CANCEL: 'ADJUSTMENT_CANCEL',
 } as const;
 
 /** The `action` verbs written under AUDIT_MODULE.METER for the life of a sub meter on a unit (`entityId` = the sub meter): mapped to a unit,
@@ -112,6 +184,10 @@ export const METER_AUDIT_ACTION = {
   /** A reading that was never recorded for an assignment (the final reading of a meter that came off a unit, the opening reading of one that took it over) was filled in
    *  afterwards. `entityId` = the sub meter; `newValue` carries the assignment, the reading(s) and the reason. */
   RECORD_READING: 'RECORD_READING',
+  /** A reset / roll-over / baseline correction of a sub meter's register was proposed, verified by a second person, or rejected (`entityId` = the sub meter; `newValue` carries the event). */
+  EVENT_PROPOSE: 'EVENT_PROPOSE',
+  EVENT_VERIFY: 'EVENT_VERIFY',
+  EVENT_REJECT: 'EVENT_REJECT',
 } as const;
 
 /** The `action` verbs of the SELF-SERVICE password flow (AuthService.changePassword), written under AUDIT_MODULE.USERS for a

@@ -31,6 +31,8 @@ export const SYSTEM_TEMPLATE_KEY = {
   WORKFLOW_SLA_BREACH: 'WORKFLOW_SLA_BREACH',
   /** Staff notice: an approval was escalated to the next level. */
   WORKFLOW_ESCALATION: 'WORKFLOW_ESCALATION',
+  /** Staff notice: an integration or meter-reading problem needs attention (Integration Monitoring). */
+  INTEGRATION_ALERT: 'INTEGRATION_ALERT',
 } as const;
 export type SystemTemplateKey = (typeof SYSTEM_TEMPLATE_KEY)[keyof typeof SYSTEM_TEMPLATE_KEY];
 export const SYSTEM_TEMPLATE_KEYS: ReadonlySet<string> = new Set<string>(Object.values(SYSTEM_TEMPLATE_KEY));
@@ -61,6 +63,11 @@ export const TEMPLATE_PLACEHOLDER = {
   TO_LEVEL: 'toLevel',
   SLA_DUE_TIME: 'slaDueTime',
   NEW_SLA_DUE_TIME: 'newSlaDueTime',
+  ALERT_TITLE: 'alertTitle',
+  ALERT_MESSAGE: 'alertMessage',
+  ALERT_SEVERITY: 'alertSeverity',
+  ALERT_SOURCE: 'alertSource',
+  ALERT_OPENED_AT: 'alertOpenedAt',
 } as const;
 export type TemplatePlaceholder = (typeof TEMPLATE_PLACEHOLDER)[keyof typeof TEMPLATE_PLACEHOLDER];
 
@@ -90,6 +97,11 @@ export const TEMPLATE_PLACEHOLDER_INFO: ReadonlyArray<{ name: TemplatePlaceholde
   { name: TEMPLATE_PLACEHOLDER.TO_LEVEL, description: 'The approval level the item moved to, counted from 1 (the escalation notice)' },
   { name: TEMPLATE_PLACEHOLDER.SLA_DUE_TIME, description: "The level's deadline, in the recipient's own time zone and date format (the overdue notice)" },
   { name: TEMPLATE_PLACEHOLDER.NEW_SLA_DUE_TIME, description: "The new level's deadline, in the recipient's own time zone and date format (the escalation notice)" },
+  { name: TEMPLATE_PLACEHOLDER.ALERT_TITLE, description: 'The short title of the alert, e.g. "Reading source failing" (the integration alert)' },
+  { name: TEMPLATE_PLACEHOLDER.ALERT_MESSAGE, description: 'What happened and what to do about it (the integration alert)' },
+  { name: TEMPLATE_PLACEHOLDER.ALERT_SEVERITY, description: 'How serious it is: Critical, High, Medium or Low (the integration alert)' },
+  { name: TEMPLATE_PLACEHOLDER.ALERT_SOURCE, description: 'The integration or reading source the alert is about (the integration alert)' },
+  { name: TEMPLATE_PLACEHOLDER.ALERT_OPENED_AT, description: "When the alert was raised, in the recipient's own time zone and date format (the integration alert)" },
 ];
 export const TEMPLATE_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set<string>(Object.values(TEMPLATE_PLACEHOLDER));
 

@@ -40,20 +40,23 @@ export class DashboardService {
 
   async getStats(query: DashboardQueryDto): Promise<DashboardStatsResponse> {
     const { month, communityId } = query;
-    const [totalCommunities, totalProperties, occupiedUnits, vacantUnits, invoices] = await Promise.all([
+    const [totalCommunities, totalProperties, occupiedUnits, vacantUnits, unknownUnits, invoices] = await Promise.all([
       this.communityRepo.count({ where: communityId ? { id: communityId } : {} }),
       this.propertyRepo.count({ where: communityId ? { community: { id: communityId } } : {} }),
       this.unitRepo.count({ where: { ...this.unitScope(communityId), occupancyStatus: OccupancyStatus.OCCUPIED } }),
       this.unitRepo.count({ where: { ...this.unitScope(communityId), occupancyStatus: OccupancyStatus.VACANT } }),
+      // units nobody has confirmed either way: counted, never guessed to be vacant
+      this.unitRepo.count({ where: { ...this.unitScope(communityId), occupancyStatus: OccupancyStatus.UNKNOWN } }),
       this.getInvoiceCounts(month, communityId),
     ]);
 
     return {
       totalCommunities,
       totalProperties,
-      totalUnits: occupiedUnits + vacantUnits,
+      totalUnits: occupiedUnits + vacantUnits + unknownUnits,
       occupiedUnits,
       vacantUnits,
+      unknownUnits,
       ...invoices,
     };
   }
@@ -61,16 +64,18 @@ export class DashboardService {
   async getUnitOccupancy(query: DashboardQueryDto): Promise<DashboardUnitOccupancyResponse> {
     const scope = this.unitScope(query.communityId);
     const count = (unitTypes: UnitType[], occupancyStatus: OccupancyStatus) => this.unitRepo.count({ where: { ...scope, unitType: In(unitTypes), occupancyStatus } });
-    const [residentialOccupied, residentialVacant, commercialOccupied, commercialVacant] = await Promise.all([
+    const [residentialOccupied, residentialVacant, residentialUnknown, commercialOccupied, commercialVacant, commercialUnknown] = await Promise.all([
       count(RESIDENTIAL_UNIT_TYPES, OccupancyStatus.OCCUPIED),
       count(RESIDENTIAL_UNIT_TYPES, OccupancyStatus.VACANT),
+      count(RESIDENTIAL_UNIT_TYPES, OccupancyStatus.UNKNOWN),
       count(COMMERCIAL_UNIT_TYPES, OccupancyStatus.OCCUPIED),
       count(COMMERCIAL_UNIT_TYPES, OccupancyStatus.VACANT),
+      count(COMMERCIAL_UNIT_TYPES, OccupancyStatus.UNKNOWN),
     ]);
 
     return {
-      residential: { occupied: residentialOccupied, vacant: residentialVacant },
-      commercial: { occupied: commercialOccupied, vacant: commercialVacant },
+      residential: { occupied: residentialOccupied, vacant: residentialVacant, unknown: residentialUnknown },
+      commercial: { occupied: commercialOccupied, vacant: commercialVacant, unknown: commercialUnknown },
     };
   }
 

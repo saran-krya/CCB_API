@@ -72,16 +72,17 @@ describe('DashboardService', () => {
   afterEach(() => jest.useRealTimers());
 
   it('counts the whole estate and reads the invoices from the month\'s issued bills', async () => {
-    units.count.mockResolvedValueOnce(1368).mockResolvedValueOnce(460);
+    units.count.mockResolvedValueOnce(1368).mockResolvedValueOnce(300).mockResolvedValueOnce(160); // occupied, vacant, unknown
 
     const stats = await service.getStats({ month: '2026-05' });
 
     expect(stats).toEqual({
       totalCommunities: 8,
       totalProperties: 68,
-      totalUnits: 1828,
+      totalUnits: 1828, // occupied + vacant + unknown: a unit nobody has confirmed is counted, never guessed to be vacant
       occupiedUnits: 1368,
-      vacantUnits: 460,
+      vacantUnits: 300,
+      unknownUnits: 160,
       paidInvoices: 0, // nothing can be paid yet: there is no Payments module
       unpaidInvoices: 9, // every issued bill of the month
       overdueBills: 4, // the issued ones past their due date
@@ -108,6 +109,7 @@ describe('DashboardService', () => {
     expect(properties.count).toHaveBeenCalledWith({ where: { community: { id: 3 } } });
     expect(units.count).toHaveBeenCalledWith({ where: { property: { community: { id: 3 } }, occupancyStatus: 'occupied' } });
     expect(units.count).toHaveBeenCalledWith({ where: { property: { community: { id: 3 } }, occupancyStatus: 'vacant' } });
+    expect(units.count).toHaveBeenCalledWith({ where: { property: { community: { id: 3 } }, occupancyStatus: 'unknown' } });
     for (const qb of billQbs) {
       expect(qb.conditions).toContain('c.id = :communityId');
       expect(qb.params).toContainEqual({ communityId: 3 });
@@ -119,12 +121,12 @@ describe('DashboardService', () => {
     for (const qb of billQbs) expect(qb.conditions).not.toContain('b.billingPeriodEnd BETWEEN :from AND :to');
   });
 
-  it('splits the units into residential and commercial, occupied and vacant', async () => {
-    units.count.mockResolvedValueOnce(1334).mockResolvedValueOnce(443).mockResolvedValueOnce(34).mockResolvedValueOnce(17);
+  it('splits the units into residential and commercial, occupied, vacant and unknown', async () => {
+    units.count.mockResolvedValueOnce(1334).mockResolvedValueOnce(400).mockResolvedValueOnce(43).mockResolvedValueOnce(34).mockResolvedValueOnce(10).mockResolvedValueOnce(7);
 
     const occupancy = await service.getUnitOccupancy({});
 
-    expect(occupancy).toEqual({ residential: { occupied: 1334, vacant: 443 }, commercial: { occupied: 34, vacant: 17 } });
+    expect(occupancy).toEqual({ residential: { occupied: 1334, vacant: 400, unknown: 43 }, commercial: { occupied: 34, vacant: 10, unknown: 7 } });
   });
 
   it('lists the communities for the consumption chart with 0 — consumption is not computed yet', async () => {

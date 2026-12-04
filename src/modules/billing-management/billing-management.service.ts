@@ -9,13 +9,16 @@ import { whereUnitIsBillable } from '../unit/unit-billable.util';
 import { MeterReading, ReadingApprovalStatus } from '../sftp/entities/meter-reading.entity';
 import { MeterAssignment } from '../meter/entities/meter-assignment.entity';
 import { readingNumber } from '../meter/reading-consumption.util';
+import { queryVerifiedEvents } from '../meter/verified-events.query';
 import { OpeningReadingService } from '../billing-readiness/opening-reading.service';
 import { OpeningReviewCode } from '../billing-readiness/opening-reading.rules';
 import {
+  EventPoint,
   MeterReadingGroup,
   PeriodReadingFact,
   UnitAssignmentFact,
   computeChainConsumption,
+  consumptionAcrossEvents,
   mixedMeterBlock,
   planMeterChain,
 } from './meter-replacement-consumption.util';
@@ -397,6 +400,79 @@ export class BillingManagementService {
     });
   }
 
+  /**
+   * What a post-billing adjustment of an ISSUED bill would be, read-only: the consumption recomputed with the APPROVED readings on file now (the very same calculation bill generation uses)
+   * against the consumption the bill stands at, and the money difference at the bill's OWN frozen figures — its line items (consumption charge, service fee, their VAT flags) and, for a
+   * tiered tariff, the bill's tariff version and its tiers — with generation's own rounding. Nothing is written and the bill is never touched.
+   *
+   * `offset` is what earlier APPROVED adjustments of the same bill already moved (kWh and money): the new difference is measured from the bill as it stands after them, never twice.
+   */
+  async previewAdjustment(
+    billId: number,
+    offset: { kwh: number; subtotal: number; vat: number; total: number } = { kwh: 0, subtotal: 0, vat: 0, total: 0 },
+  ): Promise<AdjustmentPreview> {
+    const bill = await this.bills.findOne({ where: { id: billId } });
+    if (!bill) throw new NotFoundException(ERROR_MESSAGES.BILL_NOT_FOUND ?? 'Bill not found');
+    if (bill.status === BillStatus.CANCELLED) throw new BadRequestException('A cancelled bill cannot be adjusted.');
+    const base = { billId: bill.id, unitId: bill.unitId, propertyId: bill.propertyId, customerId: bill.customerId, periodStart: String(bill.billingPeriodStart).slice(0, 10), periodEnd: String(bill.billingPeriodEnd).slice(0, 10) };
+
+    const consumption = await this.previewConsumption(bill.unitId, base.periodStart, base.periodEnd);
+    if (consumption.kind === 'blocked') return { ok: false, ...base, reason: consumption.reason };
+
+    const items = await this.lineItems.find({ where: { billId: bill.id }, order: { displayOrder: SORT_ORDER.ASC } });
+    const consumptionLine = items.find((i) => i.lineType === BillLineItemType.CONSUMPTION_CHARGE);
+    const feeLine = items.find((i) => i.lineType === BillLineItemType.BILLING_SERVICE_FEE);
+    if (!consumptionLine) return { ok: false, ...base, reason: 'The bill has no consumption charge line, so its charge cannot be recomputed.' };
+
+    const rate = Number(bill.tariffRateSnapshot);
+    const vatRate = Number(bill.vatRateSnapshot);
+    const fee = feeLine ? Number(feeLine.amount) : 0;
+    const consumptionTaxable = !!consumptionLine.taxable;
+    const feeTaxable = !!feeLine?.taxable;
+
+    // the position the bill stands at now: as issued, plus what approved adjustments already moved
+    const baselineKwh = round4(Number(bill.consumptionKwh) + offset.kwh);
+    const baselineSubtotal = round2(Number(bill.subtotal) + offset.subtotal);
+    const baselineVat = round2(Number(bill.vatAmount) + offset.vat);
+    const baselineTotal = round2(Number(bill.totalDue) + offset.total);
+
+    // the consumption charge for the recomputed consumption: generation's own arithmetic
+    let newCharge: number;
+    let method: string;
+    const version = await this.dataSource.getRepository(TariffVersion).findOne({ where: { id: bill.tariffVersionId } });
+    if (version && version.rateType === TariffRateType.TIERED) {
+      const tiers = await this.tariffTiers.find({ where: { version: { id: version.id } }, order: { tierOrder: SORT_ORDER.ASC } });
+      newCharge = this.calculateCharges(consumption.consumptionKwh, version, tiers).consumptionCharge;
+      method = `the bill's tiered tariff (${tiers.length} tiers)`;
+    } else {
+      newCharge = round2(consumption.consumptionKwh * rate);
+      method = `the bill's flat rate ${rate.toFixed(4)} per kWh`;
+    }
+    const newSubtotal = round2(newCharge + fee);
+    const newVat = round2(((consumptionTaxable ? newCharge : 0) + (feeTaxable ? fee : 0)) * (vatRate / 100));
+    const newTotal = round2(newSubtotal + newVat);
+
+    const deltaKwh = round4(consumption.consumptionKwh - baselineKwh);
+    const subtotalDelta = round2(newSubtotal - baselineSubtotal);
+    const vatDelta = round2(newVat - baselineVat);
+    const totalDelta = round2(newTotal - baselineTotal);
+    return {
+      ok: true,
+      ...base,
+      originalConsumptionKwh: baselineKwh,
+      recalculatedConsumptionKwh: consumption.consumptionKwh,
+      deltaConsumptionKwh: deltaKwh,
+      tariffRate: rate,
+      vatRate,
+      taxable: consumptionTaxable,
+      subtotalDelta,
+      vatDelta,
+      totalDelta,
+      direction: totalDelta > 0 ? 'debit' : totalDelta < 0 ? 'credit' : 'none',
+      calcNote: `Recomputed from the approved readings now on file, at ${method}; the bill as issued${offset.total !== 0 ? ' and its earlier approved adjustments' : ''} is the starting point.`,
+    };
+  }
+
   // Consumption of ONE unit for the billing period.
   //
   // A unit whose meter was REPLACED inside the period (a hand-over between two of its meter assignments lies within
@@ -427,7 +503,8 @@ export class BillingManagementService {
     if (plan.kind === 'blocked') throw new BadRequestException(this.unitBlockedMessage(unitId, period, plan.reason));
 
     const readings = await this.loadPeriodReadings(unitId, periodStart, periodEnd);
-    const result = computeChainConsumption(plan.segments, readings, period);
+    const events = await this.loadVerifiedEvents([...new Set(plan.segments.map((s) => s.assignment.subMeterId))], periodEnd);
+    const result = computeChainConsumption(plan.segments, readings, period, events);
     if (result.kind === 'blocked') throw new BadRequestException(this.unitBlockedMessage(unitId, period, result.reason));
 
     const parts = result.segments
@@ -462,6 +539,8 @@ export class BillingManagementService {
       .where('r.unit_id = :unitId', { unitId })
       .andWhere('r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart, periodEnd })
       .andWhere('r.sub_meter_id IS NOT NULL')
+      .andWhere('r.approval_status = :approved', { approved: ReadingApprovalStatus.APPROVED })
+      .andWhere('r.reading_value IS NOT NULL')
       .andWhere('r.deleted_at IS NULL')
       .groupBy('r.sub_meter_id')
       .addGroupBy('sm.business_code')
@@ -532,7 +611,7 @@ export class BillingManagementService {
       subMeterId: r.subMeterId === null || r.subMeterId === undefined ? null : Number(r.subMeterId),
       readingDate: r.readingDate,
       readingValue: readingNumber(r.readingValue),
-      rejected: r.approvalStatus === ReadingApprovalStatus.REJECTED,
+      rejected: r.approvalStatus !== ReadingApprovalStatus.APPROVED,
     }));
   }
 
@@ -546,20 +625,56 @@ export class BillingManagementService {
   // BillingReadinessService.getReadingCountsByUnitId, just returning the actual rows here instead
   // of a count, since the value itself is needed, not just presence).
   private async calculateSingleMeterConsumption(unitId: number, periodStart: string, periodEnd: string): Promise<number | null> {
+    // Only APPROVED readings with a value enter a bill: one that is still pending (it arrived after the bill run was approved, or was sent back) or rejected is never used, so a bill can
+    // never be built on a reading nobody has accepted — "Generate missing bills" run days later included.
     const readings = await this.meterReadings
       .createQueryBuilder('r')
+      .leftJoinAndSelect('r.subMeter', 'sm')
       .where('r.unit_id = :unitId', { unitId })
       .andWhere('r.reading_date BETWEEN :periodStart AND :periodEnd', { periodStart, periodEnd })
+      .andWhere('r.approval_status = :approved', { approved: ReadingApprovalStatus.APPROVED })
+      .andWhere('r.reading_value IS NOT NULL')
       .orderBy('r.reading_date', SORT_ORDER.DESC)
       .getMany();
 
     if (readings.length === 0) return null;
     const closing = Number(readings[0].readingValue);
+    // A verified reset / roll-over / baseline correction of the meter inside the stretch splits it into two registers (see consumptionAcrossEvents).
+    const meterId = readings[0].subMeter?.id ?? null;
+    const events = meterId !== null ? ((await this.loadVerifiedEvents([meterId], periodEnd)).get(meterId) ?? []) : [];
     // One reading in the period has no opening INSIDE it: where its opening comes from (the previous valid reading, or a verified commissioning baseline) — and whether it
     // may be used at all — is decided by the shared opening rules (billing-readiness/opening-reading.rules.ts).
-    if (readings.length === 1) return this.consumptionFromSingleReading(unitId, readings[0], periodStart, periodEnd);
-    const opening = Number(readings[readings.length - 1].readingValue);
-    return closing - opening;
+    if (readings.length === 1) return this.consumptionFromSingleReading(unitId, readings[0], periodStart, periodEnd, events);
+    const oldest = readings[readings.length - 1];
+    return this.consumptionBetween(unitId, Number(oldest.readingValue), oldest.readingDate, closing, readings[0].readingDate, events);
+  }
+
+  /** closing − opening, measured around any VERIFIED register event between the two readings (a reset, roll-over or baseline correction is not consumption). A contradiction blocks the unit. */
+  private consumptionBetween(unitId: number, opening: number, openingDate: string, closing: number, closingDate: string, events: readonly EventPoint[]): number {
+    const inside = events.filter((e) => e.eventDate > String(openingDate).slice(0, 10) && e.eventDate <= String(closingDate).slice(0, 10));
+    if (inside.length === 0) return closing - opening;
+    const across = consumptionAcrossEvents(opening, closing, inside);
+    if (across.kind === 'blocked') throw new BadRequestException(`Cannot bill unit ${unitId}: the meter ${across.reason}. Correct or re-verify the event, or the readings.`);
+    return across.consumption;
+  }
+
+  /** The VERIFIED register events (never a proposed or rejected one) of these meters dated on or before `upTo`, by meter. */
+  private async loadVerifiedEvents(subMeterIds: number[], upTo: string): Promise<Map<number, EventPoint[]>> {
+    return queryVerifiedEvents(this.dataSource, subMeterIds, upTo);
+  }
+
+  /**
+   * What bill generation WOULD measure for a unit and period right now — the very same calculation, read-only — or why it would refuse (`blocked`). Post-billing adjustments use it to
+   * recompute an issued bill's consumption with the readings that arrived later; nothing is written.
+   */
+  async previewConsumption(unitId: number, periodStart: string, periodEnd: string): Promise<{ kind: 'ok'; consumptionKwh: number } | { kind: 'blocked'; reason: string }> {
+    try {
+      const kwh = await this.calculateConsumption(unitId, periodStart, periodEnd);
+      if (kwh === null) return { kind: 'blocked', reason: 'No qualifying (approved) meter reading was found in the period.' };
+      return { kind: 'ok', consumptionKwh: kwh };
+    } catch (err) {
+      return { kind: 'blocked', reason: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   // BILLING_READINESS_BUSINESS_RULES_CONFIRMATION.md item 5 (D6): ONE valid reading in the window satisfies readiness, so generation must be able to bill it. Consumption is
@@ -570,7 +685,7 @@ export class BillingManagementService {
   // and otherwise the unit is NOT billed automatically: it fails with "Manual review required (<code>)" and the reason, is listed under "Generate missing bills", and the whole
   // accumulated difference is never charged to this cycle. Nothing is invented or estimated; no reading is written. A single reading that is itself not accepted (pending /
   // rejected / no value) is refused exactly as before ("No qualifying meter reading found").
-  private async consumptionFromSingleReading(unitId: number, closingReading: MeterReading, periodStart: string, periodEnd: string): Promise<number | null> {
+  private async consumptionFromSingleReading(unitId: number, closingReading: MeterReading, periodStart: string, periodEnd: string, events: readonly EventPoint[] = []): Promise<number | null> {
     const closing = readingNumber(closingReading.readingValue);
     if (closing === null) return null;
     const window = { start: periodStart, end: periodEnd };
@@ -581,7 +696,7 @@ export class BillingManagementService {
     this.logger.log(
       `Unit ${unitId}: one reading in ${periodStart} to ${periodEnd} (${closing}); opening taken from ${source} dated ${verdict.date} (${verdict.value}) = ${closing - verdict.value} kWh`,
     );
-    return closing - verdict.value;
+    return this.consumptionBetween(unitId, verdict.value, verdict.date, closing, closingReading.readingDate, events);
   }
 
   // The failure sentence of a unit whose single reading cannot be billed automatically. Like every other per-unit failure it reaches the generation audit entry (with the
@@ -759,6 +874,30 @@ export class BillingManagementService {
     };
   }
 }
+
+/** What a post-billing adjustment of an issued bill would be (see BillingManagementService.previewAdjustment). */
+export type AdjustmentPreview =
+  | {
+      ok: true;
+      billId: number;
+      unitId: number;
+      propertyId: number;
+      customerId: number;
+      periodStart: string;
+      periodEnd: string;
+      originalConsumptionKwh: number;
+      recalculatedConsumptionKwh: number;
+      deltaConsumptionKwh: number;
+      tariffRate: number;
+      vatRate: number;
+      taxable: boolean;
+      subtotalDelta: number;
+      vatDelta: number;
+      totalDelta: number;
+      direction: 'debit' | 'credit' | 'none';
+      calcNote: string;
+    }
+  | { ok: false; billId: number; unitId: number; propertyId: number; customerId: number; periodStart: string; periodEnd: string; reason: string };
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;

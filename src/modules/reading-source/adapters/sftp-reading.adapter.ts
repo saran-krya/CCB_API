@@ -136,7 +136,8 @@ export function classifySftpError(err: unknown, what: string): AdapterError {
   if (level === 'client-authentication' || /all configured authentication methods failed|authentication failed|permission denied \(publickey|invalid username or password/i.test(message)) {
     return new AdapterError('auth', `${what}: the SFTP server refused the credentials. The source is paused until an administrator tests the connection again.`);
   }
-  if (/host key|host verification|hostverifier/i.test(message) || level === 'client-socket' && /handshake/i.test(message)) {
+  // ssh2 words a refusal by the host-key check "Host denied (verification failed)"; it is a mistake in the pinned fingerprint (or a changed server), never a transient failure to retry
+  if (/host key|host verification|hostverifier|host denied|verification failed/i.test(message) || level === 'client-socket' && /handshake/i.test(message)) {
     return new AdapterError('config', `${what}: the server's host key does not match the pinned fingerprint.`);
   }
   if (/no such file|not found/i.test(message) || code === '2') return new AdapterError('config', `${what}: the remote path does not exist.`);
@@ -179,11 +180,11 @@ export class SftpReadingAdapter implements ReadingSourceAdapter {
         { name: 'host', connection: true, label: 'Host', type: 'text', required: true, placeholder: 'sftp.example.com' },
         { name: 'port', connection: true, label: 'Port', type: 'number', default: 22 },
         { name: 'remotePath', connection: true, label: 'Incoming folder', type: 'text', required: true, placeholder: '/incoming' },
-        { name: 'filePattern', label: 'File name pattern (regular expression)', type: 'text', help: 'Only files whose name matches are taken. Default: files with the extension of the configured format.' },
-        { name: 'maxFilesPerRun', label: 'Files per run (most)', type: 'number', default: 100 },
-        { name: 'maxFileMB', label: 'Largest file (MB)', type: 'number', default: SFTP_DEFAULT_MAX_FILE_MB, help: `A larger file is not downloaded: it stays in the folder and is listed as skipped on the run (1-${SFTP_MAX_FILE_MB_CEILING}).` },
-        { name: 'archive', label: 'Move handled files to processed / failed / duplicate', type: 'boolean', default: true },
-        { name: 'archiveBase', connection: true, label: 'Archive folder', type: 'text', help: 'Default: the folder that contains the incoming folder.' },
+        { name: 'filePattern', advanced: true, label: 'File name pattern (regular expression)', type: 'text', help: 'Only files whose name matches are taken. Default: files with the extension of the configured format.' },
+        { name: 'maxFilesPerRun', advanced: true, label: 'Files per run (most)', type: 'number', default: 100 },
+        { name: 'maxFileMB', advanced: true, label: 'Largest file (MB)', type: 'number', default: SFTP_DEFAULT_MAX_FILE_MB, help: `A larger file is not downloaded: it stays in the folder and is listed as skipped on the run (1-${SFTP_MAX_FILE_MB_CEILING}).` },
+        { name: 'archive', advanced: true, label: 'Move handled files to processed / failed / duplicate', type: 'boolean', default: true },
+        { name: 'archiveBase', advanced: true, showWhen: { field: 'archive', notEquals: false }, connection: true, label: 'Archive folder', type: 'text', help: 'Default: the folder that contains the incoming folder.' },
         { name: 'hostKeyFingerprint', connection: true, label: 'Server host-key fingerprint (SHA-256)', type: 'text', help: 'Recommended. When set, the connection is refused unless the server presents exactly this key (SHA256:… or hex). Test the connection once: it shows the fingerprint the server presents.' },
       ],
       secretFields: [
@@ -240,8 +241,14 @@ export class SftpReadingAdapter implements ReadingSourceAdapter {
         hostKeySha256: fingerprint ?? undefined,
       });
     } catch (err) {
+      const observedHex = transport.observedHostKey?.() ?? null;
       await transport.end().catch(() => undefined);
-      throw classifySftpError(err, `SFTP ${host}:${port}`);
+      const classified = classifySftpError(err, `SFTP ${host}:${port}`);
+      // a refused host key names the key the server DID present, so a key that was rotated on purpose can be checked and pinned again
+      if (classified.kind === 'config' && fingerprint && observedHex && /host key/i.test(classified.message)) {
+        throw new AdapterError('config', `${classified.message} The server presented ${formatHostKeyFingerprint(observedHex)}.`);
+      }
+      throw classified;
     }
     return { transport, remotePath: String(ctx.config.remotePath).replace(/\/+$/, '') || '/' };
   }

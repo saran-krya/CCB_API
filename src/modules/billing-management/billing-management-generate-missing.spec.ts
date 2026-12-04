@@ -84,7 +84,7 @@ describe('BillingManagementService — failed units in the audit trail, and Gene
       createQueryBuilder: jest.fn(() => {
         const state = { unitId: 0 };
         const qb: Record<string, jest.Mock> = {};
-        for (const m of ['leftJoin', 'select', 'addSelect', 'where', 'andWhere', 'orderBy', 'groupBy', 'addGroupBy']) {
+        for (const m of ['leftJoin', 'leftJoinAndSelect', 'select', 'addSelect', 'where', 'andWhere', 'orderBy', 'groupBy', 'addGroupBy']) {
           qb[m] = jest.fn((...args: unknown[]) => {
             const params = args[1] as { unitId?: number } | undefined;
             if ((m === 'where' || m === 'andWhere') && params?.unitId) state.unitId = params.unitId;
@@ -173,7 +173,8 @@ describe('BillingManagementService — failed units in the audit trail, and Gene
         { provide: TariffService, useValue: tariffService },
         { provide: CustomerService, useValue: { findByUnitId: jest.fn().mockResolvedValue([{ id: 68 }]), resolveCurrentCustomer: jest.fn().mockReturnValue({ currentCustomer: { id: 68 } }) } },
         { provide: AuditService, useValue: audit },
-        { provide: DataSource, useValue: { transaction: jest.fn().mockImplementation((cb: (m: unknown) => Promise<unknown>) => cb(manager)) } },
+        // query: the verified meter events (none here) are read through the data source
+        { provide: DataSource, useValue: { transaction: jest.fn().mockImplementation((cb: (m: unknown) => Promise<unknown>) => cb(manager)), query: jest.fn().mockResolvedValue([]) } },
       ],
     }).compile();
     service = moduleRef.get(BillingManagementService);

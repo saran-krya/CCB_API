@@ -26,6 +26,11 @@ const SAMPLE_VALUES = {
   toLevel: '2',
   slaDueTime: '12 Nov 2026, 10:00',
   newSlaDueTime: '14 Nov 2026, 10:00',
+  alertTitle: 'Reading source failing',
+  alertMessage: 'The last three attempts to pull readings failed.',
+  alertSeverity: 'Critical',
+  alertSource: 'Emicool REST',
+  alertOpenedAt: '12 Nov 2026, 09:00',
 };
 
 describe('placeholders', () => {
@@ -190,16 +195,16 @@ describe('the built-in templates', () => {
     SYSTEM_TEMPLATE_KEY.INVITATION_RESENT,
   ];
 
-  it('exist for every system message in every language, eleven messages in two languages', () => {
+  it('exist for every system message in every language, twelve messages in two languages', () => {
     for (const key of MESSAGE_KEYS) {
       for (const locale of EMAIL_LOCALES) expect(findDefaultTemplate(key, locale)).toBeDefined();
     }
-    expect(MESSAGE_KEYS).toHaveLength(11);
+    expect(MESSAGE_KEYS).toHaveLength(12);
     expect(DEFAULT_EMAIL_TEMPLATES).toHaveLength(MESSAGE_KEYS.length * EMAIL_LOCALES.length);
   });
 
-  // Messages with nothing to click: an expired invitation (its link is dead) and the two approval notices (there is no staff portal address to link to).
-  const NO_LINK_KEYS: string[] = [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED, SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH, SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION];
+  // Messages with nothing to click: an expired invitation (its link is dead), the two approval notices and the integration alert (there is no staff portal address to link to).
+  const NO_LINK_KEYS: string[] = [SYSTEM_TEMPLATE_KEY.INVITATION_EXPIRED, SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH, SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION, SYSTEM_TEMPLATE_KEY.INTEGRATION_ALERT];
   // The link placeholder of the messages that do not use {{invitationLink}}.
   const LINK_PLACEHOLDER: Record<string, string> = {
     [SYSTEM_TEMPLATE_KEY.ACCOUNT_ACTIVATED]: 'signInLink',

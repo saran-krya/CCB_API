@@ -10,20 +10,29 @@ import { MAPPING_STATUS } from './meter-master.constants';
 import { MasterMatchingConfig, NormalizedMasterRecord } from './meter-master-mapping';
 import { CcbMeter, decideMatch, MatchDecision, normalizeSerial, UnitResolution } from './meter-match';
 import { applySearch, normalizeSearchTerm } from '../../common/utils/search-text.util';
+import { canonicalSerial, serialKeySql } from '../meter/meter-serial.util';
+import { serialTokens } from '../meter/meter-serial-db';
 
 const norm = (text: string): string => text.trim().toUpperCase();
 const CHUNK = 800;
+/** Serial numbers go to the database as a derived table of SELECTs, so a batch is smaller. */
+const SERIAL_CHUNK = 100;
 
-async function inChunks<T, R>(values: readonly T[], load: (chunk: T[]) => Promise<R[]>): Promise<R[]> {
+async function inChunks<T, R>(values: readonly T[], load: (chunk: T[]) => Promise<R[]>, size = CHUNK): Promise<R[]> {
   const out: R[] = [];
-  for (let i = 0; i < values.length; i += CHUNK) out.push(...(await load(values.slice(i, i + CHUNK))));
+  for (let i = 0; i < values.length; i += size) out.push(...(await load(values.slice(i, i + size))));
   return out;
 }
+
+/** The slot a record's serial number is filed under in the context: its canonical form, trimmed and upper-cased (only a label for the record's own serial number — the comparison with CCB's is the database's). */
+const serialSlot = (serial: string): string => normalizeSerial(canonicalSerial(serial) ?? '');
 
 type MatchRecord = Pick<NormalizedMasterRecord, 'externalMeterId' | 'serialNumber' | 'additionalIdentifier' | 'propertyRef' | 'unitRef'>;
 
 /** What the matcher knows about CCB for one batch of provider records: loaded once for the whole batch (a handful of queries, not one per row). */
 export interface MatchContext {
+  /** The database's equivalence token of each serial number met in this batch (canonical serial → token). Absent in a hand-built context: the matcher then compares in the code. */
+  tokens?: Map<string, string>;
   sourceId: number;
   matching: MasterMatchingConfig;
   /** The identifiers of this source that currently have a verified, open mapping → the CCB meter. */
@@ -68,25 +77,30 @@ export class MeterMatchingService {
       meterIds.add(row.subMeter.id);
     }
 
-    // 2. serial numbers (the database compares case-insensitively; the exact rule is applied here)
-    const serials = [...new Set(records.map((r) => r.serialNumber).filter((v): v is string => !!v))];
-    const wanted = new Set(serials.map(normalizeSerial));
-    const bySerial = await inChunks(serials, (chunk) => this.subMeters.find({ where: { serialNumber: In(chunk) }, select: { id: true, serialNumber: true } }));
-    for (const m of bySerial) {
-      if (m.serialNumber && wanted.has(normalizeSerial(m.serialNumber))) {
-        push(ctx.serials, normalizeSerial(m.serialNumber), m.id);
-        meterIds.add(m.id);
-      }
+    // 2. serial numbers: matched by the DATABASE's own rule — the key behind the unique index (case, whitespace, accents, full-width forms, Æ/AE …), the same comparison every meter writer uses.
+    // Each record's serial number is joined to the meters that hold "the same" serial number in SQL; the map is keyed by the record's own serial number.
+    const serials = [...new Set(records.map((r) => canonicalSerial(r.serialNumber)).filter((v): v is string => v !== null))];
+    const bySerial = await inChunks(serials, async (chunk) => {
+      const rows: Array<{ recordSerial: string; id: number | string }> = await this.subMeters.manager.query(
+        `SELECT r.s AS recordSerial, m.id AS id FROM (${chunk.map(() => 'SELECT ? AS s').join(' UNION ALL ')}) r
+           JOIN sub_meters m ON m.serial_key = ${serialKeySql('CONVERT(r.s USING utf8mb4)')} WHERE m.deleted_at IS NULL`,
+        chunk,
+      );
+      return rows;
+    }, SERIAL_CHUNK);
+    for (const row of bySerial) {
+      push(ctx.serials, serialSlot(row.recordSerial), Number(row.id));
+      meterIds.add(Number(row.id));
     }
 
     // 3. the additional identifier, only when the mapping configured one
     if (matching.additionalIdentifier) {
-      const column = matching.additionalIdentifier === 'business_code' ? 'businessCode' : 'mBusAddress';
+      const column = matching.additionalIdentifier === 'sub_meter_code' ? 'subMeterCode' : 'mBusAddress';
       const values = [...new Set(records.map((r) => r.additionalIdentifier).filter((v): v is string => !!v))];
       const wantedValues = new Set(values.map(norm));
-      const rows = await inChunks(values, (chunk) => this.subMeters.find({ where: { [column]: In(chunk) } as never, select: { id: true, businessCode: true, mBusAddress: true } }));
+      const rows = await inChunks(values, (chunk) => this.subMeters.find({ where: { [column]: In(chunk) } as never, select: { id: true, subMeterCode: true, mBusAddress: true } }));
       for (const m of rows) {
-        const value = (matching.additionalIdentifier === 'business_code' ? m.businessCode : m.mBusAddress) ?? '';
+        const value = (matching.additionalIdentifier === 'sub_meter_code' ? m.subMeterCode : m.mBusAddress) ?? '';
         if (value && wantedValues.has(norm(value))) {
           push(ctx.additional, norm(value), m.id);
           meterIds.add(m.id);
@@ -100,6 +114,9 @@ export class MeterMatchingService {
 
     // 5. the meters themselves: status, open assignment, identifiers of this source
     await this.loadMeters(ctx, [...meterIds]);
+    // 5b. whether two serial numbers are "the same" is the database's call: it hands out one token per serial number met in this batch (records and meters alike)
+    ctx.tokens = await serialTokens(this.subMeters.manager, this.subMeters.manager.connection, [...records.map((r) => r.serialNumber), ...[...ctx.meters.values()].map((m) => m.serialNumber)]);
+    for (const meter of ctx.meters.values()) meter.serialToken = meter.serialNumber ? (ctx.tokens.get(canonicalSerial(meter.serialNumber) ?? '') ?? null) : null;
     for (const resolution of ctx.units.values()) {
       if (resolution.state === 'resolved' && resolution.activeMeter) {
         const loaded = ctx.meters.get(resolution.activeMeter.id);
@@ -115,7 +132,7 @@ export class MeterMatchingService {
     const pairs = new Map<string, { propertyRef: string | null; unitRef: string | null }>();
     for (const r of records) pairs.set(unitKeyOf(r.propertyRef, r.unitRef), { propertyRef: r.propertyRef, unitRef: r.unitRef });
 
-    const propertyColumn = matching.propertyKey === 'property_code' ? 'code' : matching.propertyKey === 'business_code' ? 'businessCode' : 'name';
+    const propertyColumn = matching.propertyKey === 'property_code' ? 'propertyCode' : 'name';
     const propertyValue = (p: Property): string => String((p as unknown as Record<string, unknown>)[propertyColumn] ?? '');
     const propertyRefs = [...new Set([...pairs.values()].map((p) => p.propertyRef).filter((v): v is string => !!v))];
     const foundProperties = await inChunks(propertyRefs, (chunk) => this.properties.find({ where: { [propertyColumn]: In(chunk) } as never }));
@@ -124,10 +141,10 @@ export class MeterMatchingService {
 
     // the units named by a pair
     const unitsByKey = new Map<string, Unit[]>();
-    if (matching.unitKey === 'business_code') {
+    if (matching.unitKey === 'unit_code') {
       const refs = [...new Set([...pairs.values()].map((p) => p.unitRef).filter((v): v is string => !!v))];
-      for (const u of await inChunks(refs, (chunk) => this.units.find({ where: { businessCode: In(chunk) }, relations: { property: true } }))) {
-        unitsByKey.set(norm(u.businessCode ?? ''), [...(unitsByKey.get(norm(u.businessCode ?? '')) ?? []), u]);
+      for (const u of await inChunks(refs, (chunk) => this.units.find({ where: { unitCode: In(chunk) }, relations: { property: true } }))) {
+        unitsByKey.set(norm(u.unitCode ?? ''), [...(unitsByKey.get(norm(u.unitCode ?? '')) ?? []), u]);
       }
     } else {
       const propertyIds = [...new Set(foundProperties.map((p) => p.id))];
@@ -151,10 +168,10 @@ export class MeterMatchingService {
         ctx.units.set(key, { state: 'unresolved', detail: `The record names property "${propertyRef}" but no unit.` });
         continue;
       }
-      if (matching.unitKey === 'business_code') {
+      if (matching.unitKey === 'unit_code') {
         const candidates = unitsByKey.get(norm(unitRef)) ?? [];
-        if (candidates.length === 0) ctx.units.set(key, { state: 'unresolved', detail: `No CCB unit has business code "${unitRef}".` });
-        else if (candidates.length > 1) ctx.units.set(key, { state: 'ambiguous', detail: `${candidates.length} CCB units have business code "${unitRef}".` });
+        if (candidates.length === 0) ctx.units.set(key, { state: 'unresolved', detail: `No CCB unit has unit code "${unitRef}".` });
+        else if (candidates.length > 1) ctx.units.set(key, { state: 'ambiguous', detail: `${candidates.length} CCB units have unit code "${unitRef}".` });
         else if (propertyRef && !(propertiesByRef.get(norm(propertyRef)) ?? []).some((p) => p.id === candidates[0].property.id)) {
           ctx.units.set(key, { state: 'unresolved', detail: `Unit "${unitRef}" is in property "${candidates[0].property.name}", not "${propertyRef}".` });
         } else resolved.set(key, candidates[0]);
@@ -201,7 +218,7 @@ export class MeterMatchingService {
 
   private async loadMeters(ctx: MatchContext, ids: number[]): Promise<void> {
     if (ids.length === 0) return;
-    const meters = await inChunks(ids, (chunk) => this.subMeters.find({ where: { id: In(chunk) }, select: { id: true, businessCode: true, serialNumber: true, status: true } }));
+    const meters = await inChunks(ids, (chunk) => this.subMeters.find({ where: { id: In(chunk) }, select: { id: true, subMeterCode: true, serialNumber: true, status: true } }));
     const assignments = await inChunks(ids, (chunk) =>
       this.assignments.find({ where: { subMeter: { id: In(chunk) }, effectiveTo: IsNull() }, relations: { subMeter: true, unit: { property: true } } }),
     );
@@ -213,7 +230,7 @@ export class MeterMatchingService {
       const a = assignmentByMeter.get(m.id);
       ctx.meters.set(m.id, {
         id: m.id,
-        businessCode: m.businessCode ?? null,
+        subMeterCode: m.subMeterCode ?? null,
         serialNumber: m.serialNumber ?? null,
         status: m.status,
         assignment: a ? { unitId: a.unit.id, unitNumber: a.unit.unitNumber, propertyId: a.unit.property?.id ?? null, propertyName: a.unit.property?.name ?? null, effectiveFrom: a.effectiveFrom } : null,
@@ -226,7 +243,7 @@ export class MeterMatchingService {
   decide(record: MatchRecord, ctx: MatchContext): MatchDecision {
     const meterOf = (id: number | undefined): CcbMeter | null => (id === undefined ? null : (ctx.meters.get(id) ?? null));
     const existingId = record.externalMeterId ? ctx.mappings.get(record.externalMeterId) : undefined;
-    const serialIds = record.serialNumber ? (ctx.serials.get(normalizeSerial(record.serialNumber)) ?? []) : [];
+    const serialIds = record.serialNumber ? (ctx.serials.get(serialSlot(record.serialNumber)) ?? []) : [];
     const additionalIds = record.additionalIdentifier ? (ctx.additional.get(norm(record.additionalIdentifier)) ?? []) : [];
     return decideMatch({
       record,
@@ -235,6 +252,7 @@ export class MeterMatchingService {
       serialMatches: serialIds.map(meterOf).filter((m): m is CcbMeter => !!m),
       additionalMatches: additionalIds.map(meterOf).filter((m): m is CcbMeter => !!m),
       unit: ctx.units.get(unitKeyOf(record.propertyRef, record.unitRef)) ?? { state: 'absent' },
+      recordSerialToken: record.serialNumber ? (ctx.tokens?.get(canonicalSerial(record.serialNumber) ?? '') ?? null) : null,
     });
   }
 
@@ -245,15 +263,15 @@ export class MeterMatchingService {
     if (meter && !meter.mappedExternalIds.includes(externalId)) meter.mappedExternalIds.push(externalId);
   }
 
-  /** CCB meters matching a search text (business code, serial number, M-Bus address), with where they are installed — for choosing one by hand. */
+  /** CCB meters matching a search text (sub meter code, serial number, M-Bus address), with where they are installed — for choosing one by hand. */
   async searchMeters(sourceId: number, search: string, limit = 20): Promise<CcbMeter[]> {
     const text = normalizeSearchTerm(search);
     if (text === null || text.length < 2) return [];
     const finder = this.subMeters.createQueryBuilder('m').select(['m.id']);
     // every word of what was typed must be found in the code, the serial number or the M-Bus address
-    applySearch(finder, ['m.business_code', 'm.serial_number', 'm.m_bus_address'], text);
+    applySearch(finder, ['m.sub_meter_code', 'm.serial_number', 'm.m_bus_address'], text);
     const found = await finder
-      .orderBy('m.business_code', 'ASC')
+      .orderBy('m.sub_meter_code', 'ASC')
       .take(Math.min(limit, 50))
       .getMany();
     const ctx: MatchContext = { sourceId, matching: { propertyKey: 'property_code', unitKey: 'unit_number', unitOnly: true }, mappings: new Map(), meters: new Map(), serials: new Map(), additional: new Map(), units: new Map() };

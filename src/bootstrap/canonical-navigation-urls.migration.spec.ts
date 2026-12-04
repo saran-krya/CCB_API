@@ -112,8 +112,9 @@ describe('seed-data.ts', () => {
   it('carries, for every row the migration changes and the seed defines, exactly the address the migrated database holds', () => {
     const wanted = new Map(NAV_URL_CHANGES.map((c) => [key(c), c.to]));
     const compared = seeded.filter((entry) => wanted.has(key(entry)));
-    // 74 rows, of which the seed defines 66 (the rest exist only in older databases: the platform roles / policies sub-modules, the Community / Property / Unit sub-modules, USER_OVERVIEW)
-    expect(compared).toHaveLength(66);
+    // 74 rows, of which the seed defines 64 (the rest exist only in older databases: the platform roles / policies sub-modules, the Community / Property / Unit sub-modules, USER_OVERVIEW, and the Import Center
+    // sub-module and screen, which the removal of the Excel meter import took out of the seed)
+    expect(compared).toHaveLength(64);
     expect(compared.filter((entry) => entry.url !== wanted.get(key(entry))).map((entry) => `${key(entry)} ${entry.url}`)).toEqual([]);
   });
 });

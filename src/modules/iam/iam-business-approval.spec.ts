@@ -375,9 +375,9 @@ describe('IamService — SUPER_ADMIN holds everything but the business approvals
       for (const code of BUSINESS_APPROVAL_ACTION_CODES) expect(heldBy(policy)).not.toContain(code);
       // the plain business VIEW / configuration codes the older sync granted are PERMITTED now (SUPER_ADMIN is the cross-scope owner): they stay
       for (const code of ['TARIFF_VIEW', 'BILL_RUN_VIEW', 'WORKFLOW_VIEW', 'WORKFLOW_MANAGE_APPROVERS']) expect(heldBy(policy)).toContain(code);
-      // only the statement that held nothing but an approval (id 2: METER_READING_APPROVE) went with them; the other three keep their non-approval codes
-      expect(statementsRepo.delete).toHaveBeenCalledWith(2);
-      expect(policy.statements.find((s) => s.id === 2)).toBeUndefined();
+      // the statement that held nothing but an approval (id 2: METER_READING_APPROVE) lost it; its resource also carries the PERMITTED reprocess code, which the sync adds, so the statement stays and now
+      // holds only that. The other three keep their non-approval codes.
+      expect(policy.statements.find((s) => s.id === 2)?.actions).toEqual(['METER_READING_REPROCESS']);
       for (const id of [1, 3, 4]) expect(policy.statements.find((s) => s.id === id)).toBeDefined();
       // and what the policy holds now is exactly the active permitted set
       expect([...new Set(heldBy(policy))].sort()).toEqual(activePermittedCodes().sort());

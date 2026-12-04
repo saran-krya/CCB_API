@@ -90,6 +90,7 @@ export const EMAIL_EVENT = {
   CUSTOMER_DEPOSIT_PAYMENT_LINK: 'CUSTOMER_DEPOSIT_PAYMENT_LINK',
   WORKFLOW_SLA_BREACHED: 'WORKFLOW_SLA_BREACHED',
   WORKFLOW_ESCALATED: 'WORKFLOW_ESCALATED',
+  INTEGRATION_ALERT: 'INTEGRATION_ALERT',
   // ── Reserved: a contract only, no business trigger yet ───────────────────────────────────────
   REGISTRATION_SUBMITTED: 'REGISTRATION_SUBMITTED',
   REGISTRATION_REJECTED: 'REGISTRATION_REJECTED',
@@ -198,6 +199,12 @@ const SAMPLE: Readonly<Record<string, Sample>> = {
   [TEMPLATE_PLACEHOLDER.TO_LEVEL]: () => '2',
   [TEMPLATE_PLACEHOLDER.SLA_DUE_TIME]: (c) => sampleDateTime(c, -2),
   [TEMPLATE_PLACEHOLDER.NEW_SLA_DUE_TIME]: (c) => sampleDateTime(c, 48),
+  [TEMPLATE_PLACEHOLDER.ALERT_TITLE]: (c) => (arabic(c) ? 'مصدر القراءات متوقف' : 'Reading source failing'),
+  [TEMPLATE_PLACEHOLDER.ALERT_MESSAGE]: (c) =>
+    arabic(c) ? 'فشلت آخر ثلاث محاولات لسحب القراءات. راجع بيانات الاعتماد أو اتصال المصدر.' : 'The last three attempts to pull readings failed. Check the source credentials or its connection.',
+  [TEMPLATE_PLACEHOLDER.ALERT_SEVERITY]: (c) => (arabic(c) ? 'حرج' : 'Critical'),
+  [TEMPLATE_PLACEHOLDER.ALERT_SOURCE]: () => 'Emicool REST',
+  [TEMPLATE_PLACEHOLDER.ALERT_OPENED_AT]: (c) => sampleDateTime(c, -1),
 };
 
 const describePlaceholder = (name: string): string => TEMPLATE_PLACEHOLDER_INFO.find((info) => info.name === name)?.description ?? name;
@@ -391,6 +398,21 @@ export const EMAIL_EVENTS: readonly EmailEventDefinition[] = [
     reserved: false,
     mailPurpose: 'workflow escalation',
     notificationPolicy: POLICY_APPROVALS,
+  },
+  {
+    code: EMAIL_EVENT.INTEGRATION_ALERT,
+    owner: EMAIL_EVENT_OWNER.BUSINESS,
+    module: EMAIL_EVENT_MODULE.METERS,
+    label: 'Integration alert',
+    description:
+      'A reading source or an integration needs attention (failing or stale, a batch that failed, readings that cannot be matched, missing readings, a mapping to confirm). Sent when the alert is raised, again if it is escalated, and as a reminder while it stays open — to the active users who may monitor integrations and allow meter-reading e-mail.',
+    audience: EMAIL_EVENT_AUDIENCE.OPERATIONS,
+    variables: [need(P.ALERT_TITLE), need(P.ALERT_MESSAGE), need(P.ALERT_SEVERITY), want(P.ALERT_SOURCE), want(P.ALERT_OPENED_AT)],
+    defaultTemplateKey: SYSTEM_TEMPLATE_KEY.INTEGRATION_ALERT,
+    mandatory: false,
+    reserved: false,
+    mailPurpose: 'integration alert',
+    notificationPolicy: POLICY_METER_READINGS,
   },
 
   // ── Reserved contracts. Nothing raises these events yet; they cannot send and no template can be assigned. ───────────────────────────────

@@ -69,10 +69,18 @@ describe('SyncQueryService', () => {
 
   beforeEach(() => {
     executionsRepo = { createQueryBuilder: jest.fn(), findOne: jest.fn() };
-    recordResultsRepo = { findOne: jest.fn(), save: jest.fn(), createQueryBuilder: jest.fn() };
+    // listExecutions / getExecution also ask the results table, in one grouped query, what each run did beyond created / updated / skipped (adopted, archived, reactivated, held): empty unless a test says otherwise.
+    const noLifecycleCounts = () => {
+      const chain: any = {};
+      for (const method of ['select', 'addSelect', 'where', 'andWhere', 'groupBy', 'addGroupBy']) chain[method] = jest.fn(() => chain);
+      chain.getRawMany = jest.fn().mockResolvedValue([]);
+      return chain;
+    };
+    recordResultsRepo = { findOne: jest.fn(), save: jest.fn(), createQueryBuilder: jest.fn(() => noLifecycleCounts()) };
     auditService = { record: jest.fn().mockResolvedValue(undefined) };
     hierarchyUpdate = jest.fn().mockResolvedValue(undefined);
-    service = new SyncQueryService(executionsRepo as any, recordResultsRepo as any, auditService as any);
+    // the mappings and retry-queue repositories only serve the master-data review / failed-record / entity-status reads, which have their own spec
+    service = new SyncQueryService(executionsRepo as any, recordResultsRepo as any, {} as any, {} as any, auditService as any);
   });
 
   describe('resolveConflict()', () => {

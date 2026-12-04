@@ -34,8 +34,8 @@ describe('CommunityService.importCommunities', () => {
     nextId = 1;
     communities = {
       find: jest.fn(async ({ where }: any) => {
-        const codes: string[] = where.code.value ?? [];
-        return rows.filter((r) => codes.includes(r.code));
+        const codes: string[] = where.communityCode.value ?? [];
+        return rows.filter((r) => codes.includes(r.communityCode));
       }),
     };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
@@ -60,7 +60,7 @@ describe('CommunityService.importCommunities', () => {
     service = new CommunityService(communities as never, {} as never, audit as never, dataSource as never);
   });
 
-  it('creates a community from a valid row, going through the real create() (business code, audit)', async () => {
+  it('creates a community from a valid row, going through the real create() (its own code, audit)', async () => {
     const buffer = await buildWorkbookBuffer([['Azizi Rivera', 'AZR', 'active', null, 'Al Jadaf', null, 'Dubai', null, null, 'UAE', null, null, null]]);
 
     const summary = await service.importCommunities(buffer, 'communities.xlsx', undefined, 42);
@@ -69,7 +69,8 @@ describe('CommunityService.importCommunities', () => {
     expect(summary.successfulRows).toBe(1);
     expect(summary.failedRows).toBe(0);
     expect(summary.importedIds).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ name: 'Azizi Rivera', code: 'AZR', businessCode: expect.stringMatching(/^COM-/) });
+    expect(rows[0]).toMatchObject({ name: 'Azizi Rivera', communityCode: 'AZR' });
+    expect(rows[0]).not.toHaveProperty('businessCode'); // a community has only its own code
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ performedBy: 42 }), undefined, undefined);
   });
 
@@ -97,11 +98,11 @@ describe('CommunityService.importCommunities', () => {
     expect(summary.failedRows).toBe(1);
     expect(summary.failedRecords[0].rowNumber).toBe(2); // row 1 is the header
     expect(summary.failedRecords[0].reasonType).toBe(ImportFailureReason.OTHER);
-    expect(rows.map((r) => r.code)).toEqual(['AZP']);
+    expect(rows.map((r) => r.communityCode)).toEqual(['AZP']);
   });
 
   it('reports a duplicate code (against an already-existing community) as DUPLICATE, never silently creating a second row', async () => {
-    rows.push({ id: 99, code: 'AZR', name: 'Existing Azizi Rivera' });
+    rows.push({ id: 99, communityCode: 'AZR', name: 'Existing Azizi Rivera' });
     const buffer = await buildWorkbookBuffer([['New Name', 'AZR', null, null, null, null, null, null, null, null, null, null, null]]);
 
     const summary = await service.importCommunities(buffer, 'communities.xlsx', undefined);
@@ -123,7 +124,7 @@ describe('CommunityService.importCommunities', () => {
     expect(summary.totalRows).toBe(3);
     expect(summary.successfulRows).toBe(2);
     expect(summary.failedRows).toBe(1);
-    expect(rows.map((r) => r.code).sort()).toEqual(['AZP', 'AZR']);
+    expect(rows.map((r) => r.communityCode).sort()).toEqual(['AZP', 'AZR']);
   });
 
   it('skips entirely blank rows without counting them or failing', async () => {

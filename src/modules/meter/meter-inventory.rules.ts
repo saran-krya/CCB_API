@@ -35,6 +35,8 @@ export function unitHasSubMeterCondition(hasSubMeter: boolean): string {
 /** What the Meter Inventory's summary cards show. Counts only: nothing here is a business rule. */
 export interface MeterInventorySummary {
   master: { total: number; active: number; inactive: number };
+  /** Who created the records: CCB (registered here) or EXTERNAL (synced from an integration source). */
+  origin: { master: { ccb: number; external: number }; sub: { ccb: number; external: number } };
   sub: {
     total: number;
     active: number;
@@ -60,7 +62,12 @@ const count = (raw: RawCounts | undefined, key: string): number => Number(raw?.[
 export function buildInventorySummary(master: RawCounts | undefined, sub: RawCounts | undefined): MeterInventorySummary {
   const mapped = count(sub, 'mapped');
   const commissioned = count(sub, 'commissioned');
+  const origin = (raw: RawCounts | undefined) => {
+    const external = count(raw, 'external');
+    return { ccb: Math.max(0, count(raw, 'total') - external), external };
+  };
   return {
+    origin: { master: origin(master), sub: origin(sub) },
     master: { total: count(master, 'total'), active: count(master, 'active'), inactive: count(master, 'inactive') },
     sub: {
       total: count(sub, 'total'),

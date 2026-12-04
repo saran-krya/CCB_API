@@ -52,6 +52,7 @@ the platform administrator's and the business administrator had no access.
 | Switch a source **off** (the security stop) | **may** (never the built-in Manual source) | may |
 | Register a source; name, code, type, provider preset | **no access** (403) | **owns** |
 | Supported entities, field mapping, ownership rules, sync direction, schedule | **no access** (a change → 403 naming the setting; the list shows none of them) | **owns** |
+| **Value mappings** — what the source's words for a meter's type / size / communication type / unit of measure mean in CCB's lists (`integration-sources/:id/value-mappings`, `…/unmapped-values`; docs/EXTERNAL_VALUE_MAPPINGS.md) | **no access** (the platform permission opens none of these routes) | **owns** — read `INTEGRATION_SOURCE_VIEW`, change `INTEGRATION_SOURCE_MANAGE` (part of the field mapping) |
 | Switch a source **on** | **cannot** (403) | **owns** — only once the connection is complete |
 | Delete a source | **no access** | **owns** (never the built-in Manual source) |
 | Sync now / full / incremental / selected entities, retry failed records, resolve a field-ownership conflict | **no access** | **owns** (`INTEGRATION_SOURCE_SYNC`) |

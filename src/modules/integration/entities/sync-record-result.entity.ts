@@ -9,6 +9,14 @@ export enum SyncRecordAction {
   SKIPPED = 'skipped',
   FAILED = 'failed',
   CONFLICT = 'conflict',
+  /** An external meter that looks like one CCB already holds: nothing was created or changed, the record waits in the meter review queue (`review_id`). For master data: the record needs a person (a parent change or an archive that was held back — the reason is in `error_message`). */
+  REVIEW = 'review',
+  /** An existing CCB record that no source had mapped was matched to this external record by its natural key and linked to it. Its owned fields were then brought up to date like any update. */
+  ADOPTED = 'adopted',
+  /** The record vanished from (or was marked inactive / deleted at) the source and was archived in CCB — never deleted. */
+  ARCHIVED = 'archived',
+  /** A record that had been archived because it left the source came back and was reactivated. */
+  REACTIVATED = 'reactivated',
 }
 
 export enum ConflictResolution {
@@ -66,4 +74,8 @@ export class SyncRecordResult extends BaseEntity {
 
   @Column({ name: 'conflict_resolution', type: 'enum', enum: ConflictResolution, nullable: true })
   conflictResolution?: ConflictResolution | null;
+
+  /** The meter review item this record was held as (`action = 'review'`). */
+  @Column({ name: 'review_id', type: 'int', nullable: true })
+  reviewId?: number | null;
 }

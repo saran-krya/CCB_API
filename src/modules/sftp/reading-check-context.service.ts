@@ -4,7 +4,9 @@ import { addDaysIso } from '../../common/utils/business-date.util';
 import { AttributeService } from '../attribute/attribute.service';
 import { ATTRIBUTE_KEY } from '../attribute/attribute.constants';
 import { MeterReading, ReadingApprovalStatus } from './entities/meter-reading.entity';
-import { DEFAULT_READING_CHECK_SETTINGS, HistoricReading, readSetting, ReadingCheckSettings, RECENT_AVERAGE_READINGS } from './reading-checks';
+import { queryVerifiedEvents } from '../meter/verified-events.query';
+import { DEFAULT_READING_CHECK_SETTINGS, HistoricReading, readSetting, ReadingCheckSettings, RECENT_AVERAGE_READINGS, VerifiedMeterEvent } from './reading-checks';
+import { DEFAULT_READING_RISK_SETTINGS, ReadingRiskSettings, riskSettingsFrom } from './reading-risk';
 
 /** How far back (days) the checks look for a meter's accepted readings. A meter silent for longer simply has no baseline to compare with. */
 const HISTORY_LOOKBACK_DAYS = 90;
@@ -20,19 +22,38 @@ export class ReadingCheckContextService {
   async loadSettings(): Promise<ReadingCheckSettings> {
     const defaults = DEFAULT_READING_CHECK_SETTINGS;
     try {
-      const [stuck, multiplier, minDays] = await Promise.all([
+      const [stuck, multiplier, minDays, maxMultiple, hardMax] = await Promise.all([
         this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_STUCK_READINGS),
         this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_SPIKE_MULTIPLIER),
         this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_SPIKE_MIN_HISTORY_DAYS),
+        this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_MAX_DAILY_MULTIPLE),
+        this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_HARD_MAX_DAILY_KWH),
       ]);
       return {
         stuckReadings: Math.floor(readSetting(stuck, defaults.stuckReadings, 2, 30)),
         spikeMultiplier: readSetting(multiplier, defaults.spikeMultiplier, 1.5, 20),
         spikeMinHistoryDays: Math.floor(readSetting(minDays, defaults.spikeMinHistoryDays, 3, 60)),
+        maxDailyMultiple: readSetting(maxMultiple, defaults.maxDailyMultiple, 0, 100),
+        hardMaxDailyKwh: readSetting(hardMax, defaults.hardMaxDailyKwh, 0, 10_000_000),
       };
     } catch (err) {
       this.logger.warn(`Reading check limits could not be read, using the defaults: ${err instanceof Error ? err.message : String(err)}`);
       return { ...defaults };
+    }
+  }
+
+  /** The risk-based approval limits (Settings > Attributes, "Reading Checks"); a missing or unusable value falls back to the default (only a finding-free reading is auto-approved). */
+  async loadRiskSettings(): Promise<ReadingRiskSettings> {
+    try {
+      const [autoApprove, high, critical] = await Promise.all([
+        this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_AUTO_APPROVE_MAX_RISK),
+        this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_HIGH_RISK_MIN_SCORE),
+        this.attributes.getValueByKey(ATTRIBUTE_KEY.READING_CRITICAL_RISK_MIN_SCORE),
+      ]);
+      return riskSettingsFrom({ autoApprove, high, critical });
+    } catch (err) {
+      this.logger.warn(`Reading risk limits could not be read, using the defaults: ${err instanceof Error ? err.message : String(err)}`);
+      return { ...DEFAULT_READING_RISK_SETTINGS };
     }
   }
 
@@ -65,5 +86,13 @@ export class ReadingCheckContextService {
       result.set(Number(r.subMeterId), list);
     }
     return result;
+  }
+
+  /**
+   * The VERIFIED register events (reset / roll-over / baseline correction) of each meter, newest first. A proposed or rejected event is never returned: it explains nothing until a
+   * second, authorised person has verified it. Runs inside the caller's transaction, like loadHistories.
+   */
+  async loadVerifiedEvents(manager: EntityManager, subMeterIds: number[]): Promise<Map<number, VerifiedMeterEvent[]>> {
+    return queryVerifiedEvents(manager, subMeterIds);
   }
 }

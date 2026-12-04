@@ -27,6 +27,24 @@ export enum ReadingAnomalyCode {
   CONSUMPTION_SPIKE = 'VAL-010',
   /** The reading date is after today. */
   FUTURE_DATE = 'VAL-011',
+  /** The identifier is the one of a device that was REPLACED, and the reading is dated on or after the replacement: the old device is still reporting. */
+  REPLACED_DEVICE = 'VAL-012',
+  /** The reading is dated inside a period a bill has already been issued for: it can never change that bill, so a person decides what it means for billing. */
+  BILLED_PERIOD = 'VAL-013',
+  /** The day's consumption is above the ceiling the meter's own history (or a configured hard limit) allows. */
+  EXCESSIVE_CONSUMPTION = 'VAL-014',
+  /** The reading's unit of measure is not the unit the meter is registered with (a conversion factor or a mapping is probably wrong). */
+  UNIT_MISMATCH = 'VAL-015',
+  /** The meter lies outside the communities / properties the source is set up to deliver for: the identifier was probably mapped to the wrong meter. */
+  OUT_OF_SCOPE_METER = 'VAL-016',
+}
+
+/** How risky the automatic checks judged a reading (see sftp/reading-risk.ts for the scoring). It decides who may approve it: see decideApprovalTier. */
+export enum ReadingRiskLevel {
+  LOW = 'low',
+  MEDIUM = 'medium',
+  HIGH = 'high',
+  CRITICAL = 'critical',
 }
 
 export enum ReadingValidationStatus {
@@ -53,6 +71,8 @@ export const UNRESOLVED_READING_STATUSES = [ReadingApprovalStatus.PENDING, Readi
 @Index('IDX_meter_readings_source_file_id', ['sourceFile'])
 @Index('IDX_meter_readings_validation_status', ['validationStatus'])
 @Index('UQ_meter_readings_sub_meter_reading_date', ['subMeter', 'readingDate'], { unique: true })
+@Index('IDX_meter_readings_anomaly_status_date', ['anomalyCode', 'approvalStatus', 'readingDate'])
+@Index('IDX_meter_readings_risk', ['riskLevel', 'approvalStatus'])
 export class MeterReading extends BaseEntity {
   @Column({ name: 'meter_id', type: 'varchar', length: 100 })
   meterId!: string;
@@ -77,6 +97,20 @@ export class MeterReading extends BaseEntity {
 
   @Column({ name: 'anomaly_message', type: 'varchar', length: 255, nullable: true })
   anomalyMessage?: string | null;
+
+  /** 0-100: how risky the automatic checks judged the reading (the worst finding plus a third of the others). NULL for a reading stored before the score existed. */
+  @Column({ name: 'risk_score', type: 'smallint', unsigned: true, nullable: true })
+  riskScore?: number | null;
+
+  @Column({ name: 'risk_level', type: 'varchar', length: 10, nullable: true })
+  riskLevel?: ReadingRiskLevel | null;
+
+  /** Set when a stored reading that could not be linked to a meter or a unit was linked LATER (a reprocess after a mapping or an assignment was corrected). */
+  @Column({ name: 'relinked_at', type: 'datetime', precision: 6, nullable: true })
+  relinkedAt?: Date | null;
+
+  @Column({ name: 'relink_note', type: 'varchar', length: 255, nullable: true })
+  relinkNote?: string | null;
 
   @Column({ name: 'approval_status', type: 'enum', enum: ReadingApprovalStatus, default: ReadingApprovalStatus.PENDING })
   approvalStatus!: ReadingApprovalStatus;

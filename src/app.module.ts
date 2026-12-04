@@ -13,8 +13,6 @@ import { typeOrmConfig } from './config/typeorm.config';
 import { resolveEnvFilePath } from './config/env-file';
 import { validateEnv } from './config/env.validation';
 import { CommunityModule } from './modules/community/community.module';
-import { HierarchyArchiveModule } from './modules/hierarchy-archive/hierarchy-archive.module';
-import { ProviderArchiveModule } from './modules/provider/provider-archive.module';
 import { PropertyModule } from './modules/property/property.module';
 import { RoleModule } from './modules/role/role.module';
 import { UnitModule } from './modules/unit/unit.module';
@@ -38,6 +36,7 @@ import { MeterModule } from './modules/meter/meter.module';
 import { SftpModule } from './modules/sftp/sftp.module';
 import { ReadingSourceModule } from './modules/reading-source/reading-source.module';
 import { MeterMasterImportModule } from './modules/meter-master-import/meter-master-import.module';
+import { MeterAssetMappingModule } from './modules/meter-asset-mapping/meter-asset-mapping.module';
 import { RegistrationDocumentRuleModule } from './modules/registration-document-rule/registration-document-rule.module';
 import { RegistrationRequestModule } from './modules/registration-request/registration-request.module';
 import { OcrModule } from './modules/ocr/ocr.module';
@@ -58,6 +57,7 @@ import { AccountInvitationModule } from './modules/account-invitation/account-in
 import { AppBrandingModule } from './modules/app-branding/app-branding.module';
 import { SecurityPolicyModule } from './modules/security-policy/security-policy.module';
 import { IntegrationModule } from './modules/integration/integration.module';
+import { IntegrationMonitoringModule } from './modules/integration-monitoring/integration-monitoring.module';
 import { HealthModule } from './health/health.module';
 import { MetricsModule } from './metrics/metrics.module';
 
@@ -76,8 +76,6 @@ import { MetricsModule } from './metrics/metrics.module';
     UserModule,
     UserRoleModule,
     CommunityModule,
-    HierarchyArchiveModule,
-    ProviderArchiveModule,
     PropertyModule,
     UnitModule,
     CustomerModule,
@@ -98,6 +96,7 @@ import { MetricsModule } from './metrics/metrics.module';
     SftpModule,
     ReadingSourceModule,
     MeterMasterImportModule,
+    MeterAssetMappingModule,
     RegistrationDocumentRuleModule,
     RegistrationRequestModule,
     OcrModule,
@@ -119,6 +118,7 @@ import { MetricsModule } from './metrics/metrics.module';
     AppBrandingModule,
     SecurityPolicyModule,
     IntegrationModule,
+    IntegrationMonitoringModule,
     HealthModule,
     MetricsModule,
   ],

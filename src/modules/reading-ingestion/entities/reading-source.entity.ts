@@ -112,6 +112,10 @@ export class ReadingSource {
   @Column({ name: 'last_message_at', type: 'datetime', precision: 6, nullable: true })
   lastMessageAt!: Date | null;
 
+  /** The last day (in the source's time zone) the missing-reading scan has judged for this source; the scan resumes the day after it. NULL = never scanned. */
+  @Column({ name: 'last_gap_scan_date', type: 'date', nullable: true })
+  lastGapScanDate!: string | null;
+
   @Column({ name: 'updated_by', type: 'int', nullable: true })
   updatedBy!: number | null;
 

@@ -5,8 +5,7 @@ import { CommunityStatus } from '../entities/community.entity';
 export class CommunityListDto {
   @ApiProperty() id!: number;
   @ApiProperty() name!: string;
-  @ApiProperty() code!: string;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiProperty({ description: "The community's code (communities.code; what a provider sends as `communityCode`)." }) communityCode!: string;
   @ApiPropertyOptional() location!: string | null;
   @ApiProperty() totalProperties!: number;
   @ApiProperty() totalUnits!: number;
@@ -20,7 +19,7 @@ export class CommunityListDto {
 export class CommunityPropertyDto {
   @ApiProperty() id!: number;
   @ApiProperty() name!: string;
-  @ApiProperty() code!: string;
+  @ApiProperty({ description: "The property's code (properties.property_code; what a provider sends as `propertyCode`)." }) propertyCode!: string;
   @ApiProperty({ enum: PropertyType }) propertyType!: PropertyType;
   @ApiProperty() numberOfFloors!: number;
   @ApiProperty({ enum: PropertyStatus }) status!: PropertyStatus;
@@ -30,8 +29,7 @@ export class CommunityPropertyDto {
 export class CommunityDetailDto {
   @ApiProperty() id!: number;
   @ApiProperty() name!: string;
-  @ApiProperty() code!: string;
-  @ApiPropertyOptional() businessCode!: string | null;
+  @ApiProperty({ description: "The community's code (communities.code; what a provider sends as `communityCode`)." }) communityCode!: string;
   @ApiProperty({ enum: CommunityStatus }) status!: CommunityStatus;
   @ApiPropertyOptional() description!: string | null;
   @ApiProperty({ description: 'ISO-8601 date string' }) createdDate!: string;
@@ -50,6 +48,7 @@ export class CommunityDetailDto {
   @ApiProperty() commercialUnits!: number;
   @ApiProperty() occupiedUnits!: number;
   @ApiProperty() vacantUnits!: number;
+  @ApiProperty({ description: 'Units whose occupancy nobody has confirmed (Unknown / Not Registered).' }) unknownUnits!: number;
   @ApiProperty() totalMasterMeters!: number;
   @ApiProperty() totalSubMeters!: number;
   @ApiProperty() mappedMeters!: number;

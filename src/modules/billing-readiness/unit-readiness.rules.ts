@@ -29,6 +29,7 @@ export type UnitReasonCode =
   | 'METER_INACTIVE'
   | 'METER_NOT_COMMISSIONED'
   | 'ONLY_ONE_READING'
+  | 'MISSING_READINGS'
   | 'NO_CURRENT_CUSTOMER';
 
 /** What the operator does about it. The web maps `type` to a route; params carry the ids and the period. */
@@ -40,6 +41,7 @@ export type UnitReasonActionType =
   | 'commission_meter'
   | 'record_replacement_reading'
   | 'review_readings'
+  | 'review_missing_readings'
   | 'open_unit';
 
 export interface UnitReasonAction {
@@ -111,6 +113,8 @@ export interface UnitReadinessFacts {
   tariffResolved: boolean;
   hasCurrentCustomer: boolean;
   readings: UnitReadingFacts;
+  /** Days in the period for which a reading was EXPECTED from a source and has not arrived (open missing-reading records of the unit's meter). Advisory only. */
+  missingDays?: { count: number; dates: string[] };
   /**
    * What bill generation would do with this unit's meter data for the period (BillingReadinessService's own question, MeterChangeReadinessService's answer):
    * `blocked` = it would refuse the unit; `ok` = a replacement it can measure; null / absent = the unit has one meter and its readings all come from it, so the
@@ -310,6 +314,18 @@ export function evaluateUnitReadiness(facts: UnitReadinessFacts): UnitReadinessE
         action: { type: 'review_readings', label: 'Review the readings', params: reviewAction.params },
       });
     }
+  }
+  // days a reading was expected and did not arrive: a fact the confirmed rules do not use, so it never changes the status — and nothing is estimated for them
+  if (meter && cycle && facts.missingDays && facts.missingDays.count > 0) {
+    const shown = facts.missingDays.dates.slice(0, 5).join(', ');
+    const more = facts.missingDays.count > 5 ? ` and ${facts.missingDays.count - 5} more` : '';
+    reasons.push({
+      code: 'MISSING_READINGS',
+      severity: 'advisory',
+      scope: 'unit',
+      message: `${plural(facts.missingDays.count, 'day', 'days')} between ${cycle.periodStart} and ${cycle.periodEnd} had no reading although one was expected (${shown}${more}). Nothing is estimated: billing uses the approved readings that exist.`,
+      action: { type: 'review_missing_readings', label: 'See the missing readings', params: { ...base, periodStart: cycle.periodStart, periodEnd: cycle.periodEnd } },
+    });
   }
   if (!facts.hasCurrentCustomer) {
     reasons.push({

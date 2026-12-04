@@ -28,8 +28,8 @@ export class PropertySearchProvider implements GlobalSearchProvider {
       this.properties
         .createQueryBuilder('property')
         .innerJoin('property.community', 'community')
-        .select(['property.id', 'property.name', 'property.code', 'property.businessCode', 'property.status', 'community.id', 'community.name']),
-      ['property.name', 'property.code', 'property.businessCode', 'community.name'],
+        .select(['property.id', 'property.name', 'property.propertyCode', 'property.status', 'community.id', 'community.name']),
+      ['property.name', 'property.propertyCode', 'community.name'],
       term,
     )
       .orderBy('property.name', 'ASC')

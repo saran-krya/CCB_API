@@ -190,30 +190,36 @@ services, encryption, RBAC and persistence throughout — no second entity, no d
 - **Landing page** (`/platform/settings/integrations/new`): two options, "Add Source Manually" (the original
   generic form, relocated to `.../new/manual`, unchanged capability) and "Connect Third-Party Integration"
   (the catalog, `.../catalog`).
-- **Provider catalog** (`lib/constants/integration-providers.ts`, CCB_WEB only — a UI preset, not server data):
-  exactly 8 cards — Salesforce, SAP, Oracle, Custom PMS, Custom EPMS, Other ERP, Other CRM, Generic REST API.
-  Each has a real status computed from what's actually implemented, using the user's own three terms:
-  - **Connector Available** — a real, working adapter exists. **Zero providers qualify** (no OAuth flow or
-    live adapter exists anywhere in this codebase yet).
-  - **Configuration Required** — Custom PMS, Custom EPMS, Other ERP, Other CRM, Generic REST API. Structured
-    credentials (API Key/Bearer/Basic/None — the only auth methods actually implemented; OAuth 2.0 is never
-    offered anywhere) plus a REAL outbound HTTP reachability test (`POST /integration-sources/test-connection`,
-    SSRF-guarded — see below).
-  - **Not Yet Supported** — Salesforce, SAP, Oracle. Vendor-shaped structured fields are offered for
-    pre-configuration (stored encrypted), but there is no live connection test and no working connector; the UI
-    says so explicitly wherever these appear.
-- **`IntegrationSource.providerKey`** (new nullable enum column, migration
-  `1798200000000-AddIntegrationSourceProviderKeyAndFieldMapping`): which catalog card created a row, or `null`
-  for the plain manual form. Pure UI/presentation hint — no server logic branches on it.
-- **Connection test** (`src/common/utils/connection-test.util.ts`, `POST /integration-sources/test-connection`):
-  a genuine `fetch` call, never simulated. SSRF-guarded: resolves the hostname and refuses anything that isn't
-  a public http(s) address (rejects loopback/private/link-local/multicast, including the 169.254.169.254 cloud
-  metadata address), never follows redirects, 5s timeout. Stateless — tests connection details directly, so the
-  catalog's configure flow can test before Save.
+- **Provider catalog — SUPERSEDED (2026-11-28) by the backend Provider Profile Registry, see `PROVIDER_PROFILES.md`.**
+  The first version of the catalog lived only in CCB_WEB (`lib/constants/integration-providers.ts`): eight cards
+  that looked like connectors but were five labels over ONE engine and three vendors with nothing behind them,
+  and the server could neither describe nor enforce any of it. Today the catalog is `GET /integration/provider-profiles`
+  (defined by the backend, drawn by the web) and every provider has an honest status:
+  - **Implemented** — Generic REST API: the one REST connector CCB runs (the CCB Generic REST contract).
+  - **Template** — Custom PMS, Custom EPMS, Other ERP, Other CRM: a starting point for that kind of system on the
+    SAME engine and the SAME contract (not a connector for any vendor's own API). Structured credentials
+    (API Key/Bearer/Basic/None — the only auth methods implemented; OAuth 2.0 is never offered), a strict
+    connection test, and a separate sync-contract validation.
+  - **Planned** — Salesforce, SAP, Oracle: no connector exists, none is invented. They cannot be configured,
+    enabled or synchronized — enforced by the API on create, enable, manual sync, scheduled sync, retry and webhook.
+- **`IntegrationSource.providerKey`** (nullable; was an ENUM of eight keys until migration
+  `1799800000000-ProviderProfileKeyAndVersion`, now a VARCHAR(50) validated against the registry) with
+  **`profile_version`** (NULL = the source predates profiles and runs on version 1, the original contract):
+  which provider profile a source is bound to, or `null` for the plain manual form (the default profile). The server
+  branches on it: the registry decides whether the source may be enabled and synchronized, and what request the one
+  REST engine sends for each entity.
+- **Connection test** (`POST /integration-sources/test-connection`) — **reworked; see `INTEGRATION_CONNECTION_TEST.md`.**
+  The first version did one GET of the Base URL and called any 2xx "reachable" (a web page, or a public address
+  that ignores credentials, passed). It now tests a configurable endpoint below the Base URL and succeeds only
+  when the provider answered as expected, reporting separately whether the credentials were verified. Still a
+  genuine network call, never simulated, SSRF-guarded (`resolveSafeTarget` in
+  `src/common/utils/connection-test.util.ts`: public http(s) addresses only, pinned to the validated IP, no
+  redirects followed), and stateless — it tests connection details directly, so the configure flow can test
+  before Save.
 - **Field ownership** (`ownershipRules`, now wired through Create/Update DTOs): `OWNABLE_FIELDS_BY_ENTITY`
   (`src/modules/integration/integration.constants.ts`) is the real, server-enforced allow-list — plain
   master-data identity fields per entity, explicitly excluding on every entity `status`/`statusSource`/
-  `businessCode`, and on Unit specifically `monthlyRent` (billing), `occupancyStatus`/`handoverDate`
+  `businessCode` (**superseded**: a source's own business code is ownable and stored exactly as sent — see SOURCE_DATA_PRESERVATION.md), and on Unit specifically `monthlyRent` (billing), `occupancyStatus`/`handoverDate`
   (operational), `subMeter` (meter configuration), `ownerId`/`tenantId`. `IntegrationSourceService.create()`/
   `update()` reject any entry outside this list (`BadRequestException`) — this is what makes "CCB-owned
   operational fields, cooling service information, meter configuration and billing data must not be

@@ -1,11 +1,23 @@
 import { ROUTE_SCOPE, RouteScope } from '../../common/decorators/route-scope.decorator';
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Permission } from '../../common/decorators/permission.decorator';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
-import { CreateIntegrationSourceDto, IntegrationSourceResponseDto, TestConnectionDto, UpdateIntegrationSourceDto } from './dto/integration-source.dto';
+import { connectionTestRateLimit } from '../../common/security/throttle-settings';
+import { SaveApiDefinitionsDto } from './dto/api-definition.dto';
+import {
+  CreateIntegrationSourceDto,
+  IntegrationSourceResponseDto,
+  PreviewSyncRequestsDto,
+  TestConnectionDto,
+  UpdateIntegrationSourceDto,
+  ValidateStoredSyncContractDto,
+  ValidateSyncContractDto,
+} from './dto/integration-source.dto';
+import { DiscoverEntitiesDto } from './discovery/discover-entities.dto';
 import { IntegrationAccessService } from './integration-access.service';
 import { IntegrationAccess } from './integration-source-access';
 import { IntegrationSourceService } from './integration-source.service';
@@ -51,10 +63,84 @@ export class IntegrationSourceController {
   }
 
   @Post('test-connection')
+  @Throttle(connectionTestRateLimit())
   @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
-  @ApiOperation({ summary: 'Real reachability check against the given connection details (not a saved source). SSRF-guarded. The platform administrator, or full access to the integration part.' })
+  @ApiOperation({
+    summary:
+      "Tests the connection described in the request (not a saved source) with a real request to the provider's configured test endpoint, and answers what that established (code, status, whether the credentials were verified). SSRF-guarded. The platform administrator, or full access to the integration part.",
+  })
   async testConnection(@Body() dto: TestConnectionDto, @CurrentUser() user?: AuthenticatedUser) {
-    return this.sources.testConnection(dto, await this.access.of(user));
+    return this.sources.testConnection(dto, await this.access.of(user), user?.sub);
+  }
+
+  @Post('preview-sync-requests')
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({
+    summary:
+      "The requests a synchronization would send for the provider and the connector settings described, in words (method, path below the Base URL, the parameters that name what is asked, how the list is paged) — generated from the same request definitions the engine executes, so the list can never describe a request the sync does not send. Pure: no connection is needed and nothing is sent.",
+  })
+  previewSyncRequests(@Body() dto: PreviewSyncRequestsDto) {
+    return this.sources.previewSyncRequests(dto);
+  }
+
+  @Post('validate-sync-contract')
+  @Throttle(connectionTestRateLimit())
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({
+    summary:
+      'SYNC CONTRACT validation of the connection described in the request (not a saved source) — separate from the connection test: fetches ONE page of each entity through the same profile-driven request a synchronization sends and reports whether the answer has the structure the sync reads. Writes nothing; returns structure only (counts, field names), never values. SSRF-guarded. The platform administrator, or full access to the integration part.',
+  })
+  async validateSyncContract(@Body() dto: ValidateSyncContractDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.sources.validateSyncContract(dto, await this.access.of(user), user?.sub);
+  }
+
+  @Post('discover-entities')
+  @Throttle(connectionTestRateLimit())
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({
+    summary:
+      "ENTITY DISCOVERY of the connection described in the request (not a saved source): asks the API which data it offers with ONE GET to the Base URL, read as the list its API style says it publishes (for the Generic REST API: supportedEntities). Offers only what the API lists AND CCB synchronizes; names the rest. Read-only — nothing is stored or applied; the answer is a result for every outcome (found, or why not). SSRF-guarded. The platform administrator, or full access to the integration part.",
+  })
+  async discoverEntities(@Body() dto: DiscoverEntitiesDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.sources.discoverEntities(dto, await this.access.of(user), user?.sub);
+  }
+
+  @Post(':id/validate-sync-contract')
+  @Throttle(connectionTestRateLimit())
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({ summary: 'The same sync contract validation for a saved source: its stored connection, provider profile (at the version it is pinned to) and field mapping. Connection access only.' })
+  async validateStoredSyncContract(@Param('id', ParseIntPipe) id: number, @Body() dto: ValidateStoredSyncContractDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.sources.validateStoredSyncContract(id, dto, await this.access.of(user), user?.sub);
+  }
+
+  @Get('api-definition-metadata')
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({
+    summary:
+      'The vocabulary the API definition editor draws itself from — the kinds of paging, the transformations of a field rule, the CCB fields each entity type can be filled with, the limits — and the templates CCB ships to start from, for a provider. No source and no secret: the screen keeps no list of its own.',
+  })
+  apiDefinitionMetadata(@Query('providerKey') providerKey?: string) {
+    return this.sources.apiDefinitionMetadata(providerKey);
+  }
+
+  @Get(':id/api-definitions')
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_VIEW, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({
+    summary:
+      'The API definitions a source saved for itself (how its client\'s REST API is called and read, per entity type) — or, when it saved none, what its provider profile and API style come to, as definitions that are not saved yet (mode derived). Never a credential.',
+  })
+  async apiDefinitions(@Param('id', ParseIntPipe) id: number, @CurrentUser() user?: AuthenticatedUser) {
+    return this.sources.getApiDefinitions(id, await this.access.of(user));
+  }
+
+  @Put(':id/api-definitions')
+  @Permission(ACTION_CODES.INTEGRATION_SOURCE_MANAGE, ACTION_CODES.PLATFORM_INTEGRATION_MANAGE)
+  @ApiOperation({
+    summary:
+      'Replaces the API definitions a source saves for itself. Every definition is shaped and validated by the rules a registered provider profile passes; the whole request is refused with the problems in words. An empty list removes them (the source runs on its provider profile and API style again). The connection access only.',
+  })
+  async saveApiDefinitions(@Param('id', ParseIntPipe) id: number, @Body() dto: SaveApiDefinitionsDto, @CurrentUser() user?: AuthenticatedUser) {
+    return this.sources.saveApiDefinitions(id, dto, user?.sub, await this.access.of(user));
   }
 
   @Get(':id')

@@ -2,7 +2,6 @@ import { Column, Entity, JoinColumn, ManyToOne, OneToMany } from 'typeorm';
 import { BaseEntity } from '../../../common/entities/base.entity';
 import { StatusSource } from '../../../common/entities/status-source.enum';
 import { Community } from '../../community/entities/community.entity';
-import { Phase } from '../../phase/entities/phase.entity';
 import { Unit } from '../../unit/entities/unit.entity';
 
 export enum PropertyStatus {
@@ -23,22 +22,12 @@ export class Property extends BaseEntity {
   @JoinColumn({ name: 'community_id' })
   community!: Community;
 
-  // ARCHIVE ONLY — Development and Phase were removed from CCB (the hierarchy is Community -> Property -> Unit); nothing reads or
-  // writes this any more. The mapping is kept so TypeORM's metadata stays identical to the database: `properties.phase_id` (nullable,
-  // with its foreign key) still exists and still holds whatever it held, and a schema sync or `migration:generate` must never propose
-  // dropping that column. See docs/DEVELOPMENT_PHASE_RETIREMENT.md.
-  @ManyToOne(() => Phase, (phase) => phase.properties, { nullable: true })
-  @JoinColumn({ name: 'phase_id' })
-  phase?: Phase | null;
-
   @Column({ name: 'property_name', type: 'varchar', length: 160 })
   name!: string;
 
+  /** THE property's code — what its source sends as `fields.propertyCode`, kept exactly as sent; the only code a property has. Column `property_code`. */
   @Column({ name: 'property_code', type: 'varchar', length: 50, unique: true })
-  code!: string;
-
-  @Column({ name: 'business_code', type: 'varchar', length: 20, unique: true, nullable: true })
-  businessCode?: string | null;
+  propertyCode!: string;
 
   @Column({
     name: 'property_type',

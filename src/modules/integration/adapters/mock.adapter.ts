@@ -16,6 +16,10 @@ export interface MockAdapterConfig {
   /** External ids that come back with `parentExternalId` pointing at a parent that does not exist in this
    *  mock dataset at all — exercises "parent reference not yet synced" rejection. */
   mockOrphanExternalIds?: string[];
+  /** Per entity type record count, overriding `mockRecordCount` for that type (e.g. { master_meters: 3 }). */
+  mockEntityCounts?: Partial<Record<MappedEntityType, number>>;
+  /** When true every record's parent is spread round-robin over the parent type's records (`properties-0`, `properties-1` ...) instead of all pointing at `<parent>-0`. */
+  mockSpreadParents?: boolean;
 }
 
 /**
@@ -25,10 +29,16 @@ export interface MockAdapterConfig {
  * config always produces the same dataset, run after run, which is what makes "fetch it twice, assert no
  * duplicate CCB records" and "fetch only what changed since X" actually testable.
  *
- * Never performs network I/O. Selected by `SyncOrchestratorService` only for a `providerKey` reserved for
- * testing — never reachable from the real catalog UI, so a live installation can never accidentally end up
- * "syncing" against fabricated data.
+ * Never performs network I/O. Selected by `SyncOrchestratorService` only for the test source (`sourceType: test_mock`, which is bound BY ITS TYPE to the internal mock provider profile — never listed in
+ * the catalog, never chosen by a provider key), so a live installation can never accidentally end up "syncing" against fabricated data.
  */
+/** How many records the PARENT type of `entityType` has in the mock dataset (the round-robin spread's modulus). */
+function parentTypeCount(entityType: MappedEntityType, config: MockAdapterConfig): number {
+  const parentType = PARENT_ENTITY_TYPE[entityType];
+  if (!parentType) return 1;
+  return Math.max(1, config.mockEntityCounts?.[parentType] ?? config.mockRecordCount ?? 10);
+}
+
 @Injectable()
 export class MockAdapter implements ProviderAdapter {
   readonly supportsIncremental = true;
@@ -67,7 +77,8 @@ export class MockAdapter implements ProviderAdapter {
   }
 
   private buildDataset(entityType: MappedEntityType, config: MockAdapterConfig): NormalizedExternalRecord[] {
-    const count = config.mockRecordCount ?? 10;
+    const count = config.mockEntityCounts?.[entityType] ?? config.mockRecordCount ?? 10;
+    const parentCount = parentTypeCount(entityType, config);
     const baseMs = config.mockBaseTimestampMs ?? 1700000000000;
     const invalid = new Set(config.mockInvalidExternalIds ?? []);
     const orphan = new Set(config.mockOrphanExternalIds ?? []);
@@ -80,7 +91,7 @@ export class MockAdapter implements ProviderAdapter {
       const parentExternalId = parentType
         ? orphan.has(externalId)
           ? `${parentType}-nonexistent`
-          : `${parentType}-0`
+          : `${parentType}-${config.mockSpreadParents ? i % parentCount : 0}`
         : undefined;
       records.push({
         externalId,
@@ -98,8 +109,14 @@ export class MockAdapter implements ProviderAdapter {
     switch (entityType) {
       case MappedEntityType.UNIT:
         return { unitNumber: `U-${index}`, floorNumber: (index % 10) + 1, unitType: 'apartment', bedrooms: 2, bathrooms: 2 };
+      case MappedEntityType.MASTER_METER:
+        return { serialNumber: `MOCK-MM-SN-${index}`, meterMake: 'MockMake', meterModel: 'MM-1', meterType: 'thermal-energy' };
+      case MappedEntityType.SUB_METER:
+        return { serialNumber: `MOCK-SM-SN-${index}`, meterMake: 'MockMake', meterModel: 'SM-1', meterType: 'thermal-energy', communicationType: 'm-bus', floor: (index % 10) + 1 };
+      case MappedEntityType.PROPERTY:
+        return { name: label, propertyCode: code, description: `Deterministic mock ${entityType} record #${index}` };
       default:
-        return { name: label, code, description: `Deterministic mock ${entityType} record #${index}` };
+        return { name: label, communityCode: code, description: `Deterministic mock ${entityType} record #${index}` };
     }
   }
 }

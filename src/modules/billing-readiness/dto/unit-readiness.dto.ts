@@ -28,6 +28,7 @@ export class UnitReadinessItemDto {
   @ApiProperty({ description: 'Why — ordered: what stops the unit, what holds it, then advisories and facts that never change the status.' }) reasons!: UnitReason[];
   @ApiPropertyOptional({ nullable: true }) meter!: UnitMeterFacts | null;
   @ApiProperty() readings!: { total: number; accepted: number; pending: number; rejected: number };
+  @ApiProperty({ description: 'Days of the period a reading was expected and has not arrived (never estimated); the first dates.' }) missingReadings!: { count: number; dates: string[] };
   @ApiProperty() tariffResolved!: boolean;
   @ApiProperty() hasCurrentCustomer!: boolean;
 }

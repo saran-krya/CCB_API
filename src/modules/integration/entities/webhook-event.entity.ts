@@ -39,6 +39,10 @@ export class WebhookEvent extends BaseEntity {
   @Column({ name: 'received_at', type: 'datetime', precision: 6 })
   receivedAt!: Date;
 
+  /** The time the SENDER stamped on the delivery (and signed): a delivery whose timestamp is outside the accepted window, or older than the record it would change, is refused. NULL on a delivery that predates signed timestamps. */
+  @Column({ name: 'event_timestamp', type: 'datetime', precision: 6, nullable: true })
+  eventTimestamp?: Date | null;
+
   @Column({ name: 'processed_at', type: 'datetime', precision: 6, nullable: true })
   processedAt?: Date | null;
 

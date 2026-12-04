@@ -82,6 +82,9 @@ export const ACTION_CODES = {
   VIEW_UNIT: 'VIEW_UNIT',
   CREATE_UNIT: 'CREATE_UNIT',
   IMPORT_UNIT: 'IMPORT_UNIT',
+  /** Confirm that someone moved into / out of a unit — the only way a unit becomes occupied or vacant. */
+  UNIT_MOVE_IN: 'UNIT_MOVE_IN',
+  UNIT_MOVE_OUT: 'UNIT_MOVE_OUT',
 
   // CUSTOMER
   VIEW_CUSTOMER: 'VIEW_CUSTOMER',
@@ -118,10 +121,14 @@ export const ACTION_CODES = {
   METER_EXPORT: 'METER_EXPORT',
   METER_MAPPING: 'METER_MAPPING',
   METER_CREATE: 'METER_CREATE',
-  METER_IMPORT: 'METER_IMPORT',
 
   // DAILY_METER_READINGS
   METER_READING_APPROVE: 'METER_READING_APPROVE',
+  // Re-evaluates STORED readings that could not be linked to a meter or a unit (orphans) once a mapping or an assignment was corrected — one, a selection or a date range. A business approval
+  // in spirit (it decides which unit a reading is billed to), so it is granted on purpose.
+  METER_READING_REPROCESS: 'METER_READING_REPROCESS',
+  // Approving a HIGH or CRITICAL risk reading (risk-based approval: the automatic checks scored it high). A second, senior permission on top of METER_READING_APPROVE — an approval, so SUPER_ADMIN never holds it.
+  METER_READING_APPROVE_HIGH_RISK: 'METER_READING_APPROVE_HIGH_RISK',
 
   // METER_INVENTORY
   METER_INVENTORY_VIEW: 'METER_INVENTORY_VIEW',
@@ -132,9 +139,9 @@ export const ACTION_CODES = {
   // Fills in a reading that was never recorded when a meter took a unit over or came off it: the figure bill generation measures a replaced unit by.
   // Dedicated (not METER_MAPPING / METER_INVENTORY_EDIT): it feeds money, so it is granted on purpose; only SUPER_ADMIN holds it until a policy says otherwise.
   METER_ASSIGNMENT_RECORD_READING: 'METER_ASSIGNMENT_RECORD_READING',
-
-  // IMPORT_CENTER
-  IMPORT_CENTER_VIEW: 'IMPORT_CENTER_VIEW',
+  // A reset / register roll-over / baseline correction of a sub meter: PROPOSED by one person (RECORD) and VERIFIED (or rejected) by another (VERIFY — an approval, so SUPER_ADMIN never holds it).
+  METER_EVENT_RECORD: 'METER_EVENT_RECORD',
+  METER_EVENT_VERIFY: 'METER_EVENT_VERIFY',
 
   // EMAIL_TEMPLATE / EMAIL_PLATFORM — e-mail ownership (docs/EMAIL_ARCHITECTURE.md). One SMTP connection, configured by the platform administrator alone; what is said through it is split:
   //   business (BUSINESS_ADMIN / delegable): the templates and the event assignments of the BUSINESS-owned events (customer, billing, workflow, operations mail);
@@ -197,10 +204,18 @@ export const ACTION_CODES = {
   // External meter master import and automatic mapping — meter mapping data, so the business side (BUSINESS_ADMIN), never the platform administrator's
   READING_SOURCE_METER_IMPORT: 'READING_SOURCE_METER_IMPORT',
   READING_SOURCE_METER_RESOLVE: 'READING_SOURCE_METER_RESOLVE',
+  // Integration Monitoring: the dashboard of every source's health, runs, batches, alerts and the unified exception queue (VIEW); acknowledging / resolving alerts and working the exceptions —
+  // assigning, retrying, reprocessing, dismissing with a reason — (MANAGE). Business permissions: monitoring what the business's data feeds deliver.
+  INTEGRATION_MONITOR_VIEW: 'INTEGRATION_MONITOR_VIEW',
+  INTEGRATION_MONITOR_MANAGE: 'INTEGRATION_MONITOR_MANAGE',
 
   // BILL_REGISTER_SCREEN
   BILLING_VIEW: 'BILLING_VIEW',
   BILLING_CANCEL: 'BILLING_CANCEL',
+  // Post-billing adjustments (credit / debit notes) of an ISSUED bill: view them, prepare and submit one, and approve or reject one (a second person — an approval, so SUPER_ADMIN never holds it).
+  BILL_ADJUSTMENT_VIEW: 'BILL_ADJUSTMENT_VIEW',
+  BILL_ADJUSTMENT_CREATE: 'BILL_ADJUSTMENT_CREATE',
+  BILL_ADJUSTMENT_APPROVE: 'BILL_ADJUSTMENT_APPROVE',
 
   // BILL_RUN_HISTORICAL — live in the database but not in the seeded catalogue (see src/modules/iam/resource-catalog.ts)
   BILL_RUN_HISTORICAL_SUBMIT: 'BILL_RUN_HISTORICAL_SUBMIT',

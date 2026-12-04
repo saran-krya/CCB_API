@@ -85,7 +85,8 @@ describe('GenericRestAdapter (Phase 2 — Integration Synchronization Engine)', 
       expect(url.searchParams.get('pageSize')).toBe('25');
       expect(url.searchParams.get('cursor')).toBe('abc123');
       expect(url.searchParams.get('updatedSince')).toBe('2024-01-15T10:00:00.000Z');
-      expect(calledInit).toEqual({ headers: { 'X-Test': 'yes' } });
+      // a sync page is given its own time limit (20 s: longer than the connection test's few seconds)
+      expect(calledInit).toEqual({ headers: { 'X-Test': 'yes' }, timeoutMs: 20_000 });
     });
 
     it('omits the cursor and updatedSince query params entirely when not provided', async () => {
@@ -223,7 +224,14 @@ describe('GenericRestAdapter (Phase 2 — Integration Synchronization Engine)', 
       expect(result.nextCursor).toBe('cursor-xyz');
       expect(result.hasMore).toBe(true);
       expect(result.records).toEqual([
-        { externalId: '42', externalUpdatedAt: new Date('2024-03-01T00:00:00.000Z'), fields: { name: 'Acme' }, parentExternalId: '7' },
+        {
+          externalId: '42',
+          externalUpdatedAt: new Date('2024-03-01T00:00:00.000Z'),
+          fields: { name: 'Acme' },
+          // the record as the source sent it, whole: it becomes the mapping's source_record
+          sourceRecord: { id: 42, updatedAt: '2024-03-01T00:00:00.000Z', parentId: 7, fields: { name: 'Acme' } },
+          parentExternalId: '7',
+        },
       ]);
     });
 
@@ -240,6 +248,7 @@ describe('GenericRestAdapter (Phase 2 — Integration Synchronization Engine)', 
         externalId: 'ext-2',
         externalUpdatedAt: undefined,
         fields: { name: 'Beta' },
+        sourceRecord: { id: 'ext-2', fields: { name: 'Beta' } },
         parentExternalId: undefined,
       });
     });
@@ -325,6 +334,7 @@ describe('GenericRestAdapter (Phase 2 — Integration Synchronization Engine)', 
         externalId: '99',
         externalUpdatedAt: new Date('2024-05-01T00:00:00.000Z'),
         fields: { unitNumber: 'U-1' },
+        sourceRecord: { id: 99, updatedAt: '2024-05-01T00:00:00.000Z', parentId: 'prop-1', fields: { unitNumber: 'U-1' } },
         parentExternalId: 'prop-1',
       });
     });

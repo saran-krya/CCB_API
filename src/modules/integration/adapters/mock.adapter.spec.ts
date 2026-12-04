@@ -168,7 +168,7 @@ describe('MockAdapter (Phase 2 — Integration Synchronization Engine, controlle
       expect(byId.get('communities-1')?.fields).toEqual({});
       expect(byId.get('communities-0')?.fields).toEqual({
         name: 'Mock communities 0',
-        code: 'MOCK-COM-0',
+        communityCode: 'MOCK-COM-0',
         description: 'Deterministic mock communities record #0',
       });
       for (const id of ['communities-0', 'communities-2', 'communities-3', 'communities-4']) {

@@ -6,7 +6,8 @@ import { MeterMasterImport } from './meter-master-import.entity';
 /** A CCB meter a record may be about (kept on the record so the exception queue shows the candidates without recomputing them). */
 export interface MatchCandidate {
   subMeterId: number;
-  businessCode: string | null;
+  /** The sub meter's code. (Candidates stored before the generic business code was removed carry it as `businessCode`; the query service reads either.) */
+  subMeterCode: string | null;
   serialNumber: string | null;
   status: string;
   unit: string | null;

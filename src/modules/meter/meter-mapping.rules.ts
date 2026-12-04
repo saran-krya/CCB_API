@@ -12,6 +12,21 @@ export interface AssignmentWindow {
   unitId: number;
   effectiveFrom: string;
   effectiveTo: string | null;
+  /** Why the period ended (`replaced`, `unmapped`, `remapped`); absent / null while it is open or when the caller does not need it. */
+  endReason?: string | null;
+}
+
+/**
+ * The day the meter's last assignment ended BECAUSE IT WAS REPLACED, when `date` is on or after that day and no assignment covers `date` — i.e. a reading dated `date` can only come
+ * from the old device, still reporting after it was taken off. Null otherwise (the meter was never replaced, or `date` is before the replacement, or another window covers it).
+ */
+export function replacedOnOrBefore(windows: readonly AssignmentWindow[], date: string): string | null {
+  if (windows.length === 0 || windows.some((w) => windowCovers(w, date))) return null;
+  const ended = windows
+    .filter((w) => w.endReason === 'replaced' && w.effectiveTo !== null && w.effectiveTo <= date)
+    .map((w) => w.effectiveTo as string)
+    .sort();
+  return ended.length > 0 ? ended[ended.length - 1] : null;
 }
 
 /** True when a reading dated `date` (YYYY-MM-DD) falls inside the window. */
@@ -39,7 +54,7 @@ export function assertSameProperty(property: Property | null | undefined, master
   if (!property) return;
   if (masterMeter?.property && masterMeter.property.id !== property.id) {
     throw new BadRequestException(
-      `Master meter ${masterMeter.businessCode ?? `#${masterMeter.id}`} belongs to property "${masterMeter.property.name}", not "${property.name}" — a sub meter must be registered on the same property as its master meter`,
+      `Master meter ${masterMeter.masterMeterCode ?? `#${masterMeter.id}`} belongs to property "${masterMeter.property.name}", not "${property.name}" — a sub meter must be registered on the same property as its master meter`,
     );
   }
   if (unit?.property && unit.property.id !== property.id) {

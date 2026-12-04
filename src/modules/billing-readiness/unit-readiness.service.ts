@@ -70,12 +70,13 @@ export class UnitReadinessService {
     );
     const cycle = await this.billingCycleService.getReadingPeriodForProperty(propertyId);
 
-    const [meterByUnit, tariffs, customers, aggregates, problemRows] = await Promise.all([
+    const [meterByUnit, tariffs, customers, aggregates, problemRows, openGaps] = await Promise.all([
       this.loadMeters(unitIds),
       this.tariffService.resolveForUnits([...billableIds]),
       this.customerService.findByUnitIds(unitIds),
       cycle ? this.loadReadingAggregates(unitIds, cycle.periodStart, cycle.periodEnd) : Promise.resolve(new Map<number, { total: number; accepted: number; pending: number; rejected: number }>()),
       cycle ? this.loadUnresolvedReadings(propertyId, cycle.periodStart, cycle.periodEnd, [...billableIds]) : Promise.resolve([] as Array<ProblemReading & { unitId: number | null }>),
+      cycle ? this.loadOpenGaps(unitIds, cycle.periodStart, cycle.periodEnd) : Promise.resolve(new Map<number, string[]>()),
     ]);
 
     // Addendum (item 13): what bill generation would do with each billable, metered unit's meter data — only once the cycle has closed (its window is still
@@ -126,6 +127,7 @@ export class UnitReadinessService {
         tariffResolved,
         hasCurrentCustomer,
         readings,
+        missingDays: openGaps.has(unit.id) ? { count: (openGaps.get(unit.id) ?? []).length, dates: openGaps.get(unit.id) ?? [] } : undefined,
         meterChange: meterChange.get(unit.id) ?? null,
       });
       return {
@@ -138,6 +140,7 @@ export class UnitReadinessService {
         reasons: evaluation.reasons,
         meter,
         readings: { total: aggregate.total, accepted: aggregate.accepted, pending: aggregate.pending, rejected: aggregate.rejected },
+        missingReadings: { count: (openGaps.get(unit.id) ?? []).length, dates: (openGaps.get(unit.id) ?? []).slice(0, 10) },
         tariffResolved,
         hasCurrentCustomer,
       };
@@ -180,6 +183,37 @@ export class UnitReadinessService {
     };
   }
 
+  /**
+   * The days of the period a reading was EXPECTED from a source and has not arrived, per unit (open records of the missing-reading scan, ReadingGapService). A day a person waived or a
+   * reading filled in is no longer open. Read-only: nothing here estimates or fills anything.
+   */
+  private async loadOpenGaps(unitIds: number[], periodStart: string, periodEnd: string): Promise<Map<number, string[]>> {
+    const byUnit = new Map<number, string[]>();
+    if (unitIds.length === 0) return byUnit;
+    const rows: Array<{ unitId: number; d: string }> = await this.units.manager.query(
+      `SELECT DISTINCT unit_id AS unitId, DATE_FORMAT(reading_date, '%Y-%m-%d') AS d FROM reading_gaps
+        WHERE status = 'open' AND reading_date BETWEEN ? AND ? AND unit_id IN (${unitIds.map(() => '?').join(',')}) ORDER BY reading_date`,
+      [periodStart, periodEnd, ...unitIds],
+    );
+    for (const r of rows) byUnit.set(Number(r.unitId), [...(byUnit.get(Number(r.unitId)) ?? []), r.d]);
+    return byUnit;
+  }
+
+  /** The property's missing readings for its current reading period: open days per unit (for the Billing Readiness screens). Read-only. */
+  async getMissingReadings(propertyId: number) {
+    const property = await this.properties.findOne({ where: { id: propertyId } });
+    if (!property) throw new NotFoundException(ERROR_MESSAGES.PROPERTY_NOT_FOUND);
+    const cycle = await this.billingCycleService.getReadingPeriodForProperty(propertyId);
+    if (!cycle) return { period: null, openDays: 0, units: [] as Array<{ unitId: number; unitNumber: string; days: number; dates: string[] }> };
+    const units = await this.units.find({ where: { property: { id: propertyId } } });
+    const gaps = await this.loadOpenGaps(units.map((u) => u.id), cycle.periodStart, cycle.periodEnd);
+    const rows = units
+      .filter((u) => (gaps.get(u.id) ?? []).length > 0)
+      .sort((a, b) => naturalCompare(a.unitNumber, b.unitNumber))
+      .map((u) => ({ unitId: u.id, unitNumber: u.unitNumber, days: (gaps.get(u.id) ?? []).length, dates: (gaps.get(u.id) ?? []).slice(0, 31) }));
+    return { period: { start: cycle.periodStart, end: cycle.periodEnd, closed: cycle.closed }, openDays: rows.reduce((sum, r) => sum + r.days, 0), units: rows };
+  }
+
   /** Counts by severity; a reading with none (a clean reading rejected later) counts as high, exactly as the property-level count does. */
   private bySeverity(readings: ReadonlyArray<{ anomalySeverity: ProblemReading['anomalySeverity'] }>): { critical: number; high: number; medium: number; low: number } {
     const counts = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -211,7 +245,7 @@ export class UnitReadinessService {
       const o = openBySubMeter.get(m.id);
       result.set(m.unit.id, {
         subMeterId: m.id,
-        code: m.businessCode ?? null,
+        code: m.subMeterCode ?? null,
         serialNumber: m.serialNumber ?? null,
         status: m.status,
         assignedFrom: o?.assignedFrom ?? null,

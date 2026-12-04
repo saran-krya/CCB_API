@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { AuthenticatedUser } from '../../auth/interfaces/authenticated-user.interface';
 import { ACTION_CODES } from '../../common/constants/action-codes.constants';
 import { RolePermissionsService } from '../role-permissions/role-permissions.service';
-import { IntegrationAccess } from './integration-source-access';
+import { IntegrationAccess, MeterReviewAccess, NO_METER_REVIEW_ACCESS } from './integration-source-access';
 
 /**
  * Works out what a caller may do to an integration source, once per request, from the LIVE roles and inline policies of the principal (a role revoked a moment ago stops counting on the next
@@ -27,5 +27,16 @@ export class IntegrationAccessService {
       ),
     ]);
     return { connection: platform || business, platform, business, businessRead };
+  }
+
+  /** What the caller may do to a held external meter beyond running a sync (see MeterReviewAccess): from the same live permission set, so a role revoked a moment ago stops counting at once. */
+  async meterReview(user?: AuthenticatedUser): Promise<MeterReviewAccess> {
+    const roleIds = user ? (user.roleIds ?? [user.roleId]) : [];
+    if (roleIds.length === 0) return NO_METER_REVIEW_ACCESS;
+    const [createMeter, mapMeter] = await Promise.all([
+      this.rolePermissions.rolesHaveAction(roleIds, ACTION_CODES.METER_INVENTORY_CREATE, user?.sub),
+      this.rolePermissions.rolesHaveAction(roleIds, ACTION_CODES.METER_MAPPING, user?.sub),
+    ]);
+    return { createMeter, mapMeter };
   }
 }

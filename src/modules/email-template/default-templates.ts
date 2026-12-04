@@ -132,6 +132,9 @@ interface Copy {
   activationDeposit: Message;
   slaBreach: Message;
   escalation: Message;
+  integrationAlert: Message;
+  /** The labels of the details panel of the integration alert. */
+  alertLabels: { severity: string; source: string; opened: string };
 }
 
 const EN: Copy = {
@@ -147,6 +150,7 @@ const EN: Copy = {
     [SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT]: 'Customer Activation (Security Deposit)',
     [SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH]: 'Approval Overdue',
     [SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION]: 'Approval Escalated',
+    [SYSTEM_TEMPLATE_KEY.INTEGRATION_ALERT]: 'Integration Alert',
   },
   greeting: 'Hello {{firstName}},',
   singleUse: 'This link can be used only once.',
@@ -244,6 +248,15 @@ const EN: Copy = {
     intro3: 'Please review and action it by {{newSlaDueTime}}, the SLA deadline for Level {{toLevel}}, in the relevant approval screen.',
     footnote: '',
   },
+  integrationAlert: {
+    subject: '[{{alertSeverity}}] Integration alert — {{alertTitle}}',
+    heading: 'An integration needs attention',
+    intro: `${strong('{{alertTitle}}')}`,
+    intro2: '{{alertMessage}}',
+    intro3: 'Open Integration Monitoring to acknowledge it, work through the exceptions behind it or resolve it. It is raised once and you are reminded while it stays open.',
+    footnote: 'You receive this because you may monitor integrations and allow meter-reading e-mail in your notification preferences.',
+  },
+  alertLabels: { severity: 'Severity', source: 'Source', opened: 'Raised' },
 };
 
 const AR: Copy = {
@@ -259,6 +272,7 @@ const AR: Copy = {
     [SYSTEM_TEMPLATE_KEY.CUSTOMER_SECURITY_DEPOSIT]: 'تفعيل حساب العميل (وديعة تأمين)',
     [SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH]: 'تأخر الموافقة',
     [SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION]: 'تصعيد الموافقة',
+    [SYSTEM_TEMPLATE_KEY.INTEGRATION_ALERT]: 'تنبيه التكامل',
   },
   greeting: 'مرحباً {{firstName}}،',
   singleUse: 'يمكن استخدام هذا الرابط مرة واحدة فقط.',
@@ -355,6 +369,15 @@ const AR: Copy = {
     intro3: 'يرجى مراجعته واتخاذ الإجراء اللازم قبل {{newSlaDueTime}}، وهو الموعد النهائي لاتفاقية مستوى الخدمة للمستوى {{toLevel}}، في شاشة الاعتماد المعنية.',
     footnote: '',
   },
+  integrationAlert: {
+    subject: 'تنبيه تكامل [{{alertSeverity}}] — {{alertTitle}}',
+    heading: 'يحتاج أحد التكاملات إلى انتباهك',
+    intro: `${strong('{{alertTitle}}')}`,
+    intro2: '{{alertMessage}}',
+    intro3: 'افتح مراقبة التكامل لتأكيد استلام التنبيه أو معالجة الاستثناءات المرتبطة به أو إغلاقه. يُرسل التنبيه مرة واحدة ثم يُذكَّر به ما دام مفتوحاً.',
+    footnote: 'وصلك هذا البريد لأنك مخوّل بمراقبة التكاملات وقد سمحت ببريد قراءات العدادات في تفضيلات الإشعارات.',
+  },
+  alertLabels: { severity: 'الخطورة', source: 'المصدر', opened: 'وقت الإنشاء' },
 };
 
 /** The messages of one language, in the order the Email Templates screen lists them. */
@@ -443,6 +466,24 @@ function compose(locale: EmailLocale, copy: Copy): DefaultEmailTemplate[] {
     ),
     template(SYSTEM_TEMPLATE_KEY.WORKFLOW_SLA_BREACH, copy.slaBreach, notice(copy.slaBreach)),
     template(SYSTEM_TEMPLATE_KEY.WORKFLOW_ESCALATION, copy.escalation, notice(copy.escalation)),
+    template(
+      SYSTEM_TEMPLATE_KEY.INTEGRATION_ALERT,
+      copy.integrationAlert,
+      // No link: like the approval notices, the message names where to go (there is no staff portal address in the values this event carries).
+      [
+        heading(copy.integrationAlert.heading),
+        p(copy.integrationAlert.intro),
+        p(copy.integrationAlert.intro2 ?? ''),
+        details(rtl, [
+          [copy.alertLabels.severity, '{{alertSeverity}}'],
+          [copy.alertLabels.source, '{{alertSource}}'],
+          [copy.alertLabels.opened, '{{alertOpenedAt}}'],
+        ]),
+        p(copy.integrationAlert.intro3 ?? ''),
+        divider(),
+        footnote(rtl, copy.integrationAlert.footnote),
+      ].join('\n'),
+    ),
   ];
 }
 

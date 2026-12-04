@@ -20,6 +20,8 @@ export class AdapterError extends Error {
   constructor(
     public readonly kind: ErrorKind,
     message: string,
+    /** How long the source asked us to wait before asking again (`Retry-After` on a 429 / 503), in milliseconds, bounded. The runner waits at least this long before it retries. */
+    public readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'AdapterError';
@@ -31,6 +33,18 @@ export interface ConfigIssue {
   message: string;
 }
 
+/** "Shown only while another field of the same form has this value" — the form hides what does not apply instead of asking for it (the API key of a source that signs in with a bearer token). */
+export interface FieldCondition {
+  /** The other field: a setting or a credential of the same source. */
+  field: string;
+  /** Shown while that field equals this value (or any of these). */
+  equals?: string | boolean | Array<string | boolean>;
+  /** Shown while that field does NOT equal this value — an unset field counts as its default. */
+  notEquals?: string | boolean;
+  /** Shown while that field has a value. */
+  filled?: boolean;
+}
+
 export interface FieldDescriptor {
   name: string;
   label: string;
@@ -39,6 +53,10 @@ export interface FieldDescriptor {
   /** True for a setting of the source's CONNECTION — where it connects and how securely (server address / URL, port, folder, headers, certificates, topics). Only the platform
    *  administrator (READING_SOURCE_CONNECTION_MANAGE) sets or sees these; every other setting is a business setting of the source. Every secret field is a connection setting by definition. */
   connection?: boolean;
+  /** Needed only now and then (a limit, a timeout, a certificate): the form folds it into "Advanced settings" instead of showing it by default. Where it is shown — never what it means or whether it is checked. */
+  advanced?: boolean;
+  /** The form shows this field only while the condition holds; a field that is hidden is not asked for and is dropped from the form. The adapter still checks what it receives. */
+  showWhen?: FieldCondition;
   help?: string;
   placeholder?: string;
   default?: unknown;

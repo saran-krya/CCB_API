@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThanOrEqual, Repository } from 'typeorm';
 import { TaskRunLogService } from '../../../task-run-log/task-run-log.service';
-import { IntegrationSource, IntegrationSourceType } from '../entities/integration-source.entity';
+import { INGESTION_METHOD, IntegrationSource, IntegrationSourceType } from '../entities/integration-source.entity';
 import { SyncTriggerType, SyncType } from '../entities/sync-execution.entity';
+import { ProviderProfileRegistry } from '../provider-profile/provider-profile.registry';
 import { SyncOrchestratorService } from './sync-orchestrator.service';
 
 /**
@@ -34,6 +35,7 @@ export class SyncSchedulerService {
     @InjectRepository(IntegrationSource) private readonly sources: Repository<IntegrationSource>,
     private readonly orchestrator: SyncOrchestratorService,
     private readonly taskRunLog: TaskRunLogService,
+    private readonly profiles: ProviderProfileRegistry,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -45,10 +47,18 @@ export class SyncSchedulerService {
     const due = await this.sources.find({
       where: { enabled: true, nextScheduledSyncAt: LessThanOrEqual(new Date()) },
     });
-
+    // Sources are independent: each one is started on its own schedule, in the order they were found (no source waits for another).
     let started = 0;
+    let blocked = 0;
     for (const source of due) {
       if (source.sourceType === IntegrationSourceType.INTERNAL_MANUAL) continue; // defensive -- should never have a schedule at all
+      // A source that is fed by uploaded files has nothing to poll: it is never started by the clock (defensive — such a source is never given a schedule).
+      if (source.ingestionMethod === INGESTION_METHOD.FILE) continue;
+      // A source whose provider profile cannot run (a planned or unknown provider) is never started. `runSync` would refuse it too; skipping it here keeps the tick from trying, and logging, every minute.
+      if (!this.profiles.resolve(source).executable) {
+        blocked++;
+        continue;
+      }
       if (this.runningSourceIds.has(source.id)) continue;
 
       this.runningSourceIds.add(source.id);
@@ -56,15 +66,24 @@ export class SyncSchedulerService {
         await this.orchestrator.runSync(source.id, { syncType: SyncType.INCREMENTAL, triggerType: SyncTriggerType.SCHEDULED });
         started++;
       } catch (error) {
-        // One source's scheduled run failing to even START (e.g. "already running" from a slow previous
-        // tick) must never stop the OTHER due sources in this same tick from being attempted. A failure
-        // DURING the run itself is already captured honestly inside that source's own SyncExecution row.
-        this.logger.warn(`Scheduled sync could not start for source ${source.id}: ${error instanceof Error ? error.message : String(error)}`);
+        // One source's scheduled run failing to even START must never stop the OTHER due sources in this same tick from being attempted. A failure DURING the run itself — and a broken
+        // configuration found before it — is already captured honestly inside that source's own SyncExecution row.
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof ConflictException && /already running/i.test(message)) {
+          // A slow previous run still holds the source: not a failure of the source, and nothing to count against it.
+          this.logger.debug(`Scheduled sync of source ${source.id} skipped: ${message}`);
+        } else {
+          this.logger.warn(`Scheduled sync could not start for source ${source.id}: ${message}`);
+          // Counted against the source and pushed out by the back-off — otherwise it is still "due" and is tried again every minute, for ever.
+          await this.orchestrator.noteScheduledStartFailure(source.id, message).catch((noteError: unknown) => {
+            this.logger.warn(`Could not record the failed start of source ${source.id}: ${noteError instanceof Error ? noteError.message : String(noteError)}`);
+          });
+        }
       } finally {
         this.runningSourceIds.delete(source.id);
       }
     }
 
-    return `${started}/${due.length} due source(s) started`;
+    return `${started}/${due.length} due source(s) started${blocked > 0 ? `, ${blocked} skipped (their provider profile cannot run)` : ''}`;
   }
 }

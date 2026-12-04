@@ -78,6 +78,7 @@ describe('audit-scope — which trail a module\'s rows belong to', () => {
       'registration-requests',
       'registration-document-rules',
       'Meter',
+      'MeterAssetMapping',
       'MeterReading',
       'sftp',
       'FieldInspection',

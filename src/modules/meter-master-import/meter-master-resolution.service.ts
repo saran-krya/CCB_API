@@ -77,7 +77,7 @@ export class MeterMasterResolutionService {
     if (!request.subMeterId) throw new BadRequestException('Choose the CCB meter this identifier belongs to.');
     const meter = (await this.matching.metersById(record.source.id, [request.subMeterId])).get(request.subMeterId);
     if (!meter) throw new NotFoundException('That CCB meter does not exist.');
-    if (meter.status !== 'active') throw new BadRequestException(`${meter.businessCode ?? `Meter #${meter.id}`} is ${meter.status}: an inactive meter cannot take a mapping.`);
+    if (meter.status !== 'active') throw new BadRequestException(`${meter.subMeterCode ?? `Meter #${meter.id}`} is ${meter.status}: an inactive meter cannot take a mapping.`);
 
     const result = await this.mappings.map({
       sourceId: record.source.id,
@@ -112,7 +112,7 @@ export class MeterMasterResolutionService {
         sourceId: record.source.id,
         externalMeterId: record.externalMeterId,
         subMeterId: meter.id,
-        meter: meter.businessCode,
+        meter: meter.subMeterCode,
         mappingId: result.mapping.id,
         created: result.created,
         replacedMappingIds: result.closed.map((c) => c.id),

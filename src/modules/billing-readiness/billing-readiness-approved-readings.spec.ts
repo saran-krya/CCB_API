@@ -50,9 +50,9 @@ describe('BillingReadinessService.getReadiness — approved readings', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         BillingReadinessService,
-        { provide: getRepositoryToken(Property), useValue: { find: jest.fn().mockResolvedValue([{ id: 41, name: 'Tower', businessCode: 'PRP-41', community: { id: 14, name: 'Community' } }]) } },
+        { provide: getRepositoryToken(Property), useValue: { find: jest.fn().mockResolvedValue([{ id: 41, name: 'Tower', propertyCode: 'PRP-41', community: { id: 14, name: 'Community' } }]) } },
         { provide: getRepositoryToken(Unit), useValue: { createQueryBuilder: jest.fn().mockReturnValue(unitsQb(units)) } },
-        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(opts.unitIds.map((id) => ({ unit: { id }, businessCode: `SM-${id}` }))) } },
+        { provide: getRepositoryToken(SubMeter), useValue: { find: jest.fn().mockResolvedValue(opts.unitIds.map((id) => ({ unit: { id }, subMeterCode: `SM-${id}` }))) } },
         { provide: getRepositoryToken(MeterReading), useValue: { createQueryBuilder: jest.fn(() => readingsQb(counts, opts.anomalies ?? [], wheres)) } },
         { provide: getRepositoryToken(BillRun), useValue: { findOne: jest.fn() } },
         { provide: BillingCycleService, useValue: { getReadingPeriodForProperty: jest.fn().mockResolvedValue(CYCLE) } },

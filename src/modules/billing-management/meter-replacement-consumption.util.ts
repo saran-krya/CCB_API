@@ -1,4 +1,5 @@
 import { windowCovers } from '../meter/meter-mapping.rules';
+import type { VerifiedMeterEvent } from '../sftp/reading-checks';
 
 /**
  * Consumption of a unit whose meter was REPLACED inside a billing period, and the rules that decide whether a unit's meter data can be billed at all
@@ -55,8 +56,38 @@ export interface PeriodReadingFact {
   readingDate: string;
   /** null = the row has no usable value (blank, not numeric, out of range). */
   readingValue: number | null;
-  /** A reviewer rejected it: it stays on file but is never used. */
+  /** The reading is NOT used: a reviewer rejected it, or it has not been approved (a reading that waits for review never enters a bill). It stays on file. */
   rejected: boolean;
+}
+
+/** A VERIFIED reset / roll-over / baseline correction of a meter's register, as the bill needs it (see meter_events). */
+export type EventPoint = Pick<VerifiedMeterEvent, 'id' | 'eventType' | 'eventDate' | 'readingBefore' | 'baselineAfter'>;
+
+/**
+ * Consumption from `opening` to `closing` on a register that was reset, rolled over or re-baselined in between: every verified event splits the stretch into two registers, each measured on
+ * its own — (the value just BEFORE the event − the stretch's start) + (the next stretch's end − the value the register restarted at, `baselineAfter`) — so the jump itself is never
+ * consumption. Events are taken in date order. An event with no `readingBefore` recorded, or figures that contradict each other (a reading before the event below where the stretch started,
+ * a closing below the restart value), BLOCK the unit with the reason: a wrong bill is worse than a late one.
+ */
+export function consumptionAcrossEvents(opening: number, closing: number, events: readonly EventPoint[]): { kind: 'ok'; consumption: number } | { kind: 'blocked'; reason: string } {
+  let total = 0;
+  let start = opening;
+  for (const e of [...events].sort((a, b) => a.eventDate.localeCompare(b.eventDate))) {
+    const what = e.eventType.replace('_', ' ');
+    if (e.readingBefore === null || !Number.isFinite(e.readingBefore)) {
+      return { kind: 'blocked', reason: `has a ${what} on ${e.eventDate} (event #${e.id}) with no reading before it recorded, so the consumption around it cannot be measured` };
+    }
+    if (e.readingBefore < start) {
+      return { kind: 'blocked', reason: `has a ${what} on ${e.eventDate} (event #${e.id}) whose reading before it (${fmt(e.readingBefore)}) is lower than where the stretch started (${fmt(start)}) — the figures contradict each other` };
+    }
+    total += e.readingBefore - start;
+    start = e.baselineAfter;
+  }
+  if (closing < start) {
+    return { kind: 'blocked', reason: `reads ${fmt(closing)}, lower than the value its register restarted at (${fmt(start)}) — the figures contradict each other` };
+  }
+  total += closing - start;
+  return { kind: 'ok', consumption: round4(total) };
 }
 
 /** Both ends inclusive, like the reading filter of the single-meter calculation. */
@@ -248,7 +279,13 @@ function edgeReading(own: OwnReadings, which: 'earliest' | 'latest'): { value: n
  * The consumption of a planned chain: the sum of each meter's own measurement. Returns `blocked` (with the reason) when a boundary reading
  * is missing, contradicts the meter's other readings or runs backwards; never a guess.
  */
-export function computeChainConsumption(segments: readonly ChainSegment[], readings: readonly PeriodReadingFact[], period: BillingPeriod): ChainConsumption {
+export function computeChainConsumption(
+  segments: readonly ChainSegment[],
+  readings: readonly PeriodReadingFact[],
+  period: BillingPeriod,
+  /** Verified register events by meter: a stretch that contains one is measured around it (consumptionAcrossEvents), never as closing − opening. */
+  events?: ReadonlyMap<number, readonly EventPoint[]>,
+): ChainConsumption {
   const parts: SegmentConsumption[] = [];
   const claimed = new Set<number>();
 
@@ -260,6 +297,9 @@ export function computeChainConsumption(segments: readonly ChainSegment[], readi
     const lastDay = a.effectiveTo !== null && a.effectiveTo <= period.end ? previousDay(a.effectiveTo) : period.end;
     const firstDay = a.effectiveFrom > period.start ? a.effectiveFrom : period.start;
     const span = `${firstDay} to ${lastDay}`;
+    const windowEvents = (events?.get(a.subMeterId) ?? []).filter((e) => e.eventDate >= firstDay && e.eventDate <= lastDay);
+    let openingDate = firstDay;
+    let closingDate = lastDay;
 
     // ── opening ──────────────────────────────────────────────────────────────────────────────────────────────────
     let opening: number;
@@ -274,7 +314,8 @@ export function computeChainConsumption(segments: readonly ChainSegment[], readi
       }
       opening = a.initialReading;
       openingFrom = 'initial reading';
-      const below = own.list.find((r) => (r.readingValue as number) < opening);
+      openingDate = a.effectiveFrom;
+      const below = windowEvents.length > 0 ? undefined : own.list.find((r) => (r.readingValue as number) < opening);
       if (below) {
         return block(
           'READING_BELOW_OPENING',
@@ -300,6 +341,7 @@ export function computeChainConsumption(segments: readonly ChainSegment[], readi
       }
       opening = edge.value;
       openingFrom = 'reading';
+      openingDate = edge.date;
     }
 
     // ── closing ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -315,7 +357,8 @@ export function computeChainConsumption(segments: readonly ChainSegment[], readi
       }
       closing = a.finalReading;
       closingFrom = 'final reading';
-      const above = own.list.find((r) => (r.readingValue as number) > closing);
+      closingDate = a.effectiveTo ?? lastDay;
+      const above = windowEvents.length > 0 ? undefined : own.list.find((r) => (r.readingValue as number) > closing);
       if (above) {
         return block(
           'READING_ABOVE_FINAL',
@@ -341,9 +384,16 @@ export function computeChainConsumption(segments: readonly ChainSegment[], readi
       }
       closing = edge.value;
       closingFrom = 'reading';
+      closingDate = edge.date;
     }
 
-    const consumption = round4(closing - opening);
+    let consumption = round4(closing - opening);
+    const eventsInside = windowEvents.filter((e) => e.eventDate > openingDate && e.eventDate <= closingDate);
+    if (eventsInside.length > 0) {
+      const across = consumptionAcrossEvents(opening, closing, eventsInside);
+      if (across.kind === 'blocked') return block('NEGATIVE_CONSUMPTION', `${label(a)} ${across.reason} (${span}). Correct or re-verify the event, or the readings.`, a);
+      consumption = across.consumption;
+    }
     if (consumption < 0) {
       return block(
         'NEGATIVE_CONSUMPTION',
@@ -428,10 +478,11 @@ export function checkMeterChangeBilling(
   assignments: readonly UnitAssignmentFact[],
   readings: readonly PeriodReadingFact[],
   period: BillingPeriod,
+  events?: ReadonlyMap<number, readonly EventPoint[]>,
 ): MeterChangeCheck {
   const plan = planMeterChain(assignments, period);
   if (plan.kind === 'blocked') return plan;
   if (plan.kind === 'single') return mixedMeterBlock(groupReadingsByMeter(readings, period), period) ?? { kind: 'not_applicable' };
-  const result = computeChainConsumption(plan.segments, readings, period);
+  const result = computeChainConsumption(plan.segments, readings, period, events);
   return result.kind === 'ok' ? { kind: 'ok', consumption: result.consumption } : result;
 }
